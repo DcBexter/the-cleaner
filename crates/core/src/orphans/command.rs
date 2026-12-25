@@ -1,124 +1,188 @@
-//! Entscheidet, ob eine Befehlszeile auf ein Programm zeigt, das fehlt. Im Zweifel gilt: behalten. Nur wenn der Pfad
-//! eindeutig zu lesen ist, auf einem festen Laufwerk liegt, nicht zu Windows gehört und trotzdem fehlt, ist es verwaist.
+//! Decides whether an entry points to something that is surely missing. When in doubt the answer is no: only a path
+//! that can be read in one way, lies on a built-in drive that is connected, does not belong to Windows and is still not
+//! there counts as missing.
 
-/// `Gone` nur bei belegtem Fehlen. Alles andere ist `Keep`, auch wenn wir es nicht sicher lesen können.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Verdict {
-    Gone,
-    Keep,
-}
-
-/// Was das System über einen Pfad sagt. `Unknown` heißt: wir wissen es nicht (etwa Zugriff verweigert), also bleibt
-/// der Eintrag stehen.
-#[derive(Debug, PartialEq, Eq)]
+/// What the system says about a path. `Unknown` means nobody knows (access denied, a link into nowhere), so the entry
+/// stays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presence {
     Here,
     Missing,
     Unknown,
 }
 
-/// Was die Prüfung vom System wissen muss. Im Programm das echte System, in Tests eine feste Liste. `Sync`, weil die
-/// Arten in eigenen Threads laufen.
+/// What has to be asked. In the program that is the real system, in tests a fixed list. `Sync`, because every kind of
+/// entry has its own thread.
 pub trait Probe: Sync {
-    /// Wert einer Umgebungsvariable ohne die %-Zeichen. `None`, wenn es sie nicht gibt.
+    /// The value of a variable as the reader of the entry sees it. `None` when that is not certain.
     fn var(&self, name: &str) -> Option<String>;
-    /// Gibt es unter diesem Pfad einen Eintrag (Datei, Ordner oder Verknüpfung, die selbst zählt)?
-    fn exists(&self, path: &str) -> Presence;
-    /// Ist das Laufwerk mit diesem Buchstaben angeschlossen und fest eingebaut?
+    /// Is there a file, a folder or a link with this path? A link counts itself.
+    fn look(&self, path: &str) -> Presence;
+    /// Is the drive with this letter built in and connected?
     fn fixed_drive(&self, letter: char) -> bool;
 }
 
-/// Prüft eine Befehlszeile aus der Registry, etwa `"C:\Program Files\App\app.exe" --start`.
-pub fn judge(line: &str, probe: &dyn Probe) -> Verdict {
-    let Some((raw, quoted)) = program(line.trim()) else { return Verdict::Keep };
-    let Some(path) = expand(raw, probe) else { return Verdict::Keep };
-    // Nur .exe ist eindeutig. Andere Endungen laufen über Windows selbst (.bat, .cmd, .msi), das deuten wir nicht.
-    if !path.to_ascii_lowercase().ends_with(".exe") {
-        return Verdict::Keep;
+/// The program of a command line such as `"C:\Program Files\App\app.exe" --start`, when it is surely missing. For
+/// `rundll32` that is the library, because Windows itself is always there.
+pub fn missing_program(line: &str, probe: &dyn Probe) -> Option<String> {
+    let (program, rest, quoted) = split(line.trim())?;
+    if is_rundll32(program) {
+        return missing_library(rest, probe);
     }
-    // Ohne Anführungszeichen probiert Windows jeden Teil bis zum nächsten Leerzeichen als Programm (C:\Program.exe,
-    // C:\Program Files\Old.exe, ...). Das ist nicht eindeutig, also im Zweifel behalten.
-    if !quoted && path.contains(' ') {
-        return Verdict::Keep;
+    // Only .exe is clear. Everything else (.bat, .msi, .vbs) runs through another program, and that one is there.
+    if !program.to_ascii_lowercase().ends_with(".exe") {
+        return None;
     }
-    // Nur ein Pfad mit Laufwerksbuchstaben. Relative Namen, UNC und \??\ sind nicht eindeutig.
-    let bytes = path.as_bytes();
-    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
-        return Verdict::Keep;
-    }
-    // Ordner wie „.“ und „..“ lassen sich ohne Dateisystem nicht gegen %SystemRoot% prüfen. Also behalten.
-    if path.split('\\').any(|part| part == "." || part == "..") {
-        return Verdict::Keep;
-    }
-    let lower = path.to_ascii_lowercase();
-    // rundll32 führt eine DLL aus, deren Name in der Zeile steht. Das ist nicht das Programm, also nie verwaist.
-    if lower.contains("rundll32") {
-        return Verdict::Keep;
-    }
-    // Alles unter %SystemRoot% gehört zu Windows. Ohne den Wert wissen wir es nicht, also behalten.
-    match probe.var("SystemRoot") {
-        Some(root) if !root.is_empty() && lower.starts_with(&root.to_ascii_lowercase()) => return Verdict::Keep,
-        Some(_) => {}
-        None => return Verdict::Keep,
-    }
-    if !probe.fixed_drive(char::from(bytes[0]).to_ascii_uppercase()) {
-        return Verdict::Keep;
-    }
-    // Nur „fehlt“ zählt als fehlend. Jeder andere Fehler, etwa Zugriff verweigert, heißt: vorhanden oder unklar.
-    match probe.exists(&path) {
-        Presence::Missing => Verdict::Gone,
-        Presence::Here | Presence::Unknown => Verdict::Keep,
-    }
+    missing(program, !quoted, probe)
 }
 
-/// Das Programm am Anfang der Zeile und ob es in Anführungszeichen steht. Ohne sie endet es bei der ersten Stelle
-/// `.exe` vor einem Leerzeichen oder am Ende. Alles andere ist nicht eindeutig.
-fn program(line: &str) -> Option<(&str, bool)> {
-    if let Some(quoted) = line.strip_prefix('"') {
-        let end = quoted.find('"')?;
-        let inside = &quoted[..end];
-        return (!inside.is_empty()).then_some((inside, true));
+/// The same for entries that hold nothing but a path, with or without quotes: a file or a folder.
+pub fn missing_path(text: &str, probe: &dyn Probe) -> Option<String> {
+    let text = text.trim();
+    let path = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text);
+    // Somebody wrote arguments behind the program, so this is no plain path after all.
+    if path.to_ascii_lowercase().contains(".exe ") {
+        return None;
     }
-    // ASCII-Kleinbuchstaben ändern die Länge nicht, die Stelle passt also auch im Original.
-    let lower = line.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(found) = lower[from..].find(".exe") {
-        let end = from + found + 4;
-        if lower[end..].is_empty() || lower[end..].starts_with(char::is_whitespace) {
-            return Some((&line[..end], false));
-        }
-        from = end;
-    }
-    None
+    missing(path, false, probe)
 }
 
-/// Ersetzt %NAME% durch den Wert. Eine unbekannte Variable oder ein offenes % machen den Pfad unlesbar.
-fn expand(text: &str, probe: &dyn Probe) -> Option<String> {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(start) = rest.find('%') {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
-        let end = after.find('%')?;
-        let name = &after[..end];
-        if name.is_empty() {
+/// `raw` as a full path when it is surely missing. `spaces`: Windows looks for a program at every space as well.
+fn missing(raw: &str, spaces: bool, probe: &dyn Probe) -> Option<String> {
+    let paths: Vec<String> = expand(raw, probe)?.iter().map(|path| plain(path)).collect();
+    for path in &paths {
+        // C:\Program.exe, C:\Program Files\Old.exe, … come first. If one of them is there, that is what runs.
+        let before = path.match_indices(' ').map(|(at, _)| &path[..at]).filter(|_| spaces);
+        let found = |path: &str| probe.look(path) != Presence::Missing;
+        if !is_clear(path)
+            || of_windows(path, probe)
+            || !probe.fixed_drive(char::from(path.as_bytes()[0]).to_ascii_uppercase())
+            || before.into_iter().any(|start| found(start) || found(&format!("{start}.exe")))
+            || found(path)
+        {
             return None;
         }
-        out.push_str(&probe.var(name)?);
-        rest = &after[end + 1..];
     }
-    out.push_str(rest);
-    // Reste wie $VAR oder \SystemRoot sind mit dieser Prüfung nicht zu deuten.
-    (!out.contains('$') && !out.starts_with('\\')).then_some(out)
+    paths.into_iter().next()
 }
 
-/// Nur für Tests: dieselbe Frage an eine feste Liste statt an die Platte.
+/// The program at the start of the line, the rest, and whether it has quotes. Without them it ends at the first `.exe`.
+fn split(line: &str) -> Option<(&str, &str, bool)> {
+    if let Some(quoted) = line.strip_prefix('"') {
+        let (program, rest) = quoted.split_once('"')?;
+        return (!program.is_empty()).then_some((program, rest, true));
+    }
+    let word = line.split_whitespace().next()?;
+    if is_rundll32(word) {
+        return Some((word, &line[word.len()..], false));
+    }
+    // ASCII in lower case has the same length, so the position fits the original too.
+    let end = line.to_ascii_lowercase().find(".exe")? + 4;
+    let rest = &line[end..];
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then_some((&line[..end], rest, false))
+}
+
+fn is_rundll32(program: &str) -> bool {
+    let name = program.rsplit(['\\', '/']).next().unwrap_or(program).to_ascii_lowercase();
+    name == "rundll32.exe" || name == "rundll32"
+}
+
+/// The library `rundll32` would load: up to the comma before the name of the function.
+fn missing_library(rest: &str, probe: &dyn Probe) -> Option<String> {
+    let rest = rest.trim_start();
+    let library = match rest.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"')?.0,
+        // A space ends the name as well. Then only a part of the path is left, and nobody knows what was meant.
+        None => rest.split_once(',').map(|(library, _)| library).filter(|l| !l.contains(char::is_whitespace))?,
+    };
+    let name = library.rsplit(['\\', '/']).next()?;
+    // Without an ending Windows adds .dll
+    if name.contains('.') { missing(library, false, probe) } else { None }
+}
+
+/// The text with its variables filled in. Two answers when it depends on who reads it: for a 32-bit program
+/// `%ProgramFiles%` is another folder. An unknown variable or a single `%` make it unreadable.
+pub fn expand(text: &str, probe: &dyn Probe) -> Option<Vec<String>> {
+    if !text.contains('%') {
+        return Some(vec![text.to_owned()]);
+    }
+    let usual = fill(text, probe, false, 0)?;
+    let narrow = fill(text, probe, true, 0)?;
+    Some(if usual == narrow { vec![usual] } else { vec![usual, narrow] })
+}
+
+fn fill(text: &str, probe: &dyn Probe, narrow: bool, depth: u8) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('%') {
+        let (name, behind) = after.split_once('%')?;
+        let other = ["ProgramFiles", "CommonProgramFiles"].iter().any(|n| narrow && n.eq_ignore_ascii_case(name));
+        let value = other.then(|| probe.var(&format!("{name}(x86)"))).flatten().or_else(|| probe.var(name))?;
+        out.push_str(before);
+        // A variable may be made of others, but not of itself.
+        if value.contains('%') {
+            out.push_str(&(depth < 4).then(|| fill(&value, probe, narrow, depth + 1)).flatten()?);
+        } else {
+            out.push_str(&value);
+        }
+        rest = behind;
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// With `\` everywhere, without `\??\` in front (services) and without `\` at the end (folders).
+fn plain(path: &str) -> String {
+    let path = path.replace('/', "\\");
+    path.strip_prefix(r"\??\").unwrap_or(&path).trim_end_matches('\\').to_owned()
+}
+
+/// A full path on a drive that can be read in one way only. No network, no short names (`PROGRA~1`), no `..`.
+fn is_clear(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let short = |part: &str| part.split('~').skip(1).any(|tail| tail.starts_with(|c: char| c.is_ascii_digit()));
+    bytes.len() > 3
+        && bytes[0].is_ascii_alphabetic()
+        && &bytes[1..3] == br":\"
+        && !path[2..].contains(['"', '<', '>', '|', '*', '?', '%', '$', ':'])
+        && !path.contains(char::is_control)
+        // Windows drops dots and spaces at the end of a name, so "x." is "x". And ".." may lead anywhere.
+        && !path[3..].split('\\').any(|part| part.is_empty() || part.ends_with(['.', ' ']) || short(part))
+}
+
+/// Does this place belong to Windows? Then the entry stays whatever happened to the file: Windows repairs, updates and
+/// removes its parts itself. `path` is clear.
+fn of_windows(path: &str, probe: &dyn Probe) -> bool {
+    let lower = path.to_lowercase();
+    let Some(root) = probe.var("SystemRoot").filter(|root| !root.is_empty()) else { return true };
+    let below = |folder: &str| lower.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'));
+    if below(&root.to_lowercase()) || lower.split('\\').any(|part| part == "windowsapps") {
+        return true;
+    }
+    // On whatever drive
+    let rest = &lower[1..];
+    let programs = [r":\program files\", r":\program files (x86)\"];
+    if let Some(rest) = programs.iter().find_map(|folder| rest.strip_prefix(folder)) {
+        // Windows Defender, Windows NT, Windows Mail … but not the kits for developers
+        return (rest.starts_with("windows ") && !rest.starts_with("windows kits"))
+            || [
+                r"windowspowershell\",
+                r"internet explorer\",
+                r"common files\microsoft shared\",
+                r"common files\system\",
+            ]
+            .iter()
+            .any(|folder| rest.starts_with(folder));
+    }
+    rest.starts_with(r":\programdata\microsoft\windows")
+}
+
+/// The same questions to a fixed list instead of the disk.
 #[cfg(test)]
-struct Fake {
-    vars: Vec<(&'static str, &'static str)>,
-    existing: Vec<&'static str>,
-    unreadable: Vec<&'static str>,
-    fixed: Vec<char>,
+pub struct Fake {
+    pub vars: Vec<(&'static str, &'static str)>,
+    pub here: Vec<&'static str>,
+    pub unknown: Vec<&'static str>,
 }
 
 #[cfg(test)]
@@ -126,27 +190,40 @@ impl Probe for Fake {
     fn var(&self, name: &str) -> Option<String> {
         self.vars.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| (*v).to_owned())
     }
-    fn exists(&self, path: &str) -> Presence {
-        if self.unreadable.iter().any(|p| p.eq_ignore_ascii_case(path)) {
+    fn look(&self, path: &str) -> Presence {
+        let has = |list: &[&str]| list.iter().any(|p| p.eq_ignore_ascii_case(path));
+        if has(&self.unknown) {
             Presence::Unknown
-        } else if self.existing.iter().any(|p| p.eq_ignore_ascii_case(path)) {
+        } else if has(&self.here) {
             Presence::Here
         } else {
             Presence::Missing
         }
     }
     fn fixed_drive(&self, letter: char) -> bool {
-        self.fixed.contains(&letter)
+        letter == 'C'
     }
 }
 
 #[cfg(test)]
-fn fake() -> Fake {
+pub fn fake() -> Fake {
     Fake {
-        vars: vec![("SystemRoot", r"C:\Windows"), ("ProgramFiles", r"C:\Program Files")],
-        existing: vec![r"C:\Program Files\Here Tool\tool.exe", r"C:\Program Files\Old.exe"],
-        unreadable: vec![r"C:\Locked\app.exe"],
-        fixed: vec!['C'],
+        vars: vec![
+            ("SystemRoot", r"C:\Windows"),
+            ("ProgramFiles", r"C:\Program Files"),
+            ("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+            ("Tools", r"%ProgramFiles%\Tools"),
+            ("Loop", "%Loop%"),
+        ],
+        here: vec![
+            r"C:\Program Files\Here Tool\tool.exe",
+            r"C:\Program Files\Old.exe",
+            r"C:\Program Files (x86)\Narrow\app.exe",
+            r"C:\Here",
+            r"C:\Here\app.exe",
+            r"C:\Here\lib.dll",
+        ],
+        unknown: vec![r"C:\Locked\app.exe"],
     }
 }
 
@@ -154,67 +231,106 @@ fn fake() -> Fake {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_missing_program_on_a_fixed_drive_is_gone() {
-        let p = fake();
-        assert_eq!(judge(r#""C:\Old App\app.exe" --start"#, &p), Verdict::Gone);
-        assert_eq!(judge(r"C:\OldApp\app.exe", &p), Verdict::Gone, "ohne Leerzeichen ist es eindeutig");
-        assert_eq!(
-            judge(r#""%ProgramFiles%\OldApp\app.exe" -k x"#, &p),
-            Verdict::Gone,
-            "der Ersatz hat ein Leerzeichen"
-        );
+    fn program(line: &str) -> Option<String> {
+        missing_program(line, &fake())
+    }
+
+    fn path(text: &str) -> Option<String> {
+        missing_path(text, &fake())
     }
 
     #[test]
-    fn an_existing_program_is_kept() {
-        let p = fake();
-        assert_eq!(judge(r#""C:\Program Files\Here Tool\tool.exe" /s"#, &p), Verdict::Keep);
-        assert_eq!(judge(r"%ProgramFiles%\Here Tool\tool.exe", &p), Verdict::Keep);
-    }
-
-    /// Windows probiert bei einem Pfad ohne Anführungszeichen die Teile bis zum Leerzeichen. Hier existiert
-    /// C:\Program Files\Old.exe, also läuft ein Programm. Das darf nie als verwaist gelten.
-    #[test]
-    fn an_unquoted_path_with_a_space_is_kept() {
-        let p = fake();
-        assert_eq!(judge(r"C:\Program Files\Old App\app.exe", &p), Verdict::Keep);
-        assert_eq!(judge(r"%ProgramFiles%\Old App\app.exe", &p), Verdict::Keep);
+    fn a_missing_program_on_a_fixed_drive_is_found() {
+        assert_eq!(program(r#""C:\Old App\app.exe" --start"#).as_deref(), Some(r"C:\Old App\app.exe"));
+        assert_eq!(program(r"C:\OldApp\APP.EXE").as_deref(), Some(r"C:\OldApp\APP.EXE"));
+        assert_eq!(program(r"C:/OldApp/app.exe /x").as_deref(), Some(r"C:\OldApp\app.exe"));
+        assert_eq!(program(r"\??\C:\OldApp\app.exe -k").as_deref(), Some(r"C:\OldApp\app.exe"));
+        let expanded = program(r#""%Tools%\app.exe" "%1""#);
+        assert_eq!(expanded.as_deref(), Some(r"C:\Program Files\Tools\app.exe"), "a variable made of another one");
     }
 
     #[test]
-    fn unreadable_or_unclear_entries_are_kept() {
-        let p = fake();
-        assert_eq!(judge(r"C:\Locked\app.exe", &p), Verdict::Keep, "Zugriff verweigert ist nicht fehlend");
-        assert_eq!(judge("notepad.exe", &p), Verdict::Keep, "relativer Name");
-        assert_eq!(judge(r"rundll32 C:\x\a.dll,Start", &p), Verdict::Keep);
-        assert_eq!(judge(r#""C:\Old\app.exe"#, &p), Verdict::Keep, "Anführungszeichen offen");
-        assert_eq!(judge(r"%NoSuchVar%\app.exe", &p), Verdict::Keep, "Variable unbekannt");
-        assert_eq!(judge(r"\??\C:\Old\app.exe", &p), Verdict::Keep);
-        assert_eq!(judge(r"\\server\share\app.exe", &p), Verdict::Keep, "Netzwerk");
+    fn a_program_that_is_there_or_unclear_stays() {
+        for line in [
+            r#""C:\Program Files\Here Tool\tool.exe" /s"#,
+            r"%ProgramFiles%\Here Tool\tool.exe",
+            r"C:\Locked\app.exe",
+            r"C:\Here\app.exe/x",
+            "notepad.exe",
+            r"cmd /c C:\Old\app.exe",
+            r#""C:\Old\app.exe"#,
+            r"%NoSuchVar%\app.exe",
+            r"%Loop%\app.exe",
+            r"50%\app.exe",
+            r"\\server\share\app.exe",
+            r"C:\PROGRA~1\Old\app.exe",
+            r"C:\Old\.\app.exe",
+            r"C:\Temp\..\Windows\System32\x.exe",
+            r"C:\Old\script.cmd",
+            r#""C:\Old\x.bat""#,
+            r"D:\Old\app.exe",
+            "",
+            "\"",
+            "\"\"",
+            "ä",
+        ] {
+            assert_eq!(program(line), None, "{line}");
+        }
     }
 
-    /// Nur .exe ist eindeutig, mit und ohne Anführungszeichen gleich.
+    /// Without quotes Windows tries every part up to a space.
     #[test]
-    fn only_exe_is_judged_quoted_or_not() {
-        let p = fake();
-        assert_eq!(judge(r"C:\Old\script.cmd", &p), Verdict::Keep);
-        assert_eq!(judge(r#""C:\Old\x.bat""#, &p), Verdict::Keep);
-        assert_eq!(judge(r#""C:\Old\x.EXE""#, &p), Verdict::Gone, "Groß und Klein gleich");
-    }
-
-    /// Ein Pfad mit „..“ kann an %SystemRoot% vorbeiführen, ohne dass der Text darauf passt.
-    #[test]
-    fn paths_with_dot_segments_are_kept() {
-        let p = fake();
-        assert_eq!(judge(r"C:\Temp\..\Windows\System32\x.exe", &p), Verdict::Keep);
-        assert_eq!(judge(r"C:\Old\.\app.exe", &p), Verdict::Keep);
+    fn without_quotes_no_shorter_program_may_be_there() {
+        assert_eq!(program(r"C:\Program Files\Old App\app.exe"), None, r"C:\Program Files\Old.exe runs");
+        assert!(program(r"C:\Program Files\Gone App\app.exe -k").is_some());
+        assert!(program(r#""C:\Program Files\Old App\app.exe""#).is_some(), "with quotes it is clear");
     }
 
     #[test]
-    fn windows_own_and_detached_drives_are_kept() {
-        let p = fake();
-        assert_eq!(judge(r"C:\Windows\System32\gone.exe", &p), Verdict::Keep);
-        assert_eq!(judge(r"D:\Old\app.exe", &p), Verdict::Keep, "Laufwerk nicht fest");
+    fn a_32_bit_program_reads_another_folder() {
+        assert_eq!(program(r"%ProgramFiles%\Narrow\app.exe"), None);
+        assert!(program(r#""C:\Program Files\Narrow\app.exe""#).is_some(), "written out it is the same for all");
+    }
+
+    #[test]
+    fn rundll32_counts_by_its_library() {
+        assert!(program(r"rundll32 C:\Old\a.dll,Start").is_some());
+        assert!(program(r#"C:\Windows\system32\rundll32.exe "C:\Old App\a.dll",Start x"#).is_some());
+        for line in [
+            r"rundll32.exe C:\Here\lib.dll,Start",
+            r"rundll32.exe shell32.dll,Control_RunDLL",
+            r"rundll32.exe C:\Old App\a.dll,Start",
+            r"rundll32.exe C:\Old\a,Start",
+            r"rundll32.exe",
+        ] {
+            assert_eq!(program(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_path_alone_needs_no_quotes() {
+        assert_eq!(path(r"C:\Old App\app.exe").as_deref(), Some(r"C:\Old App\app.exe"));
+        assert_eq!(path(r#""C:\Old App\bin\""#).as_deref(), Some(r"C:\Old App\bin"));
+        for text in [r"C:\Old\app.exe -x", r"C:\Here", r"C:\", "C:", "", r"a\b", r"C:\a|b", r#"C:\a" "b"#] {
+            assert_eq!(path(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn what_belongs_to_windows_stays() {
+        for text in [
+            r"C:\Windows\System32\gone.exe",
+            r"c:\windows",
+            r"C:\Program Files\WindowsApps\Some.App_1.0\app.exe",
+            r"C:\Program Files\Windows Mail\wab.exe",
+            r"C:\Program Files (x86)\Internet Explorer\x.exe",
+            r"C:\Program Files\Common Files\Microsoft Shared\x.dll",
+            r"C:\ProgramData\Microsoft\Windows Defender\Platform\1\x.exe",
+        ] {
+            assert_eq!(path(text), None, "{text}");
+        }
+        assert!(path(r"C:\Windows.old\x.exe").is_some(), "only the same beginning");
+        assert!(path(r"C:\Program Files (x86)\Windows Kits\10\Old").is_some());
+        assert_eq!(missing_path(r"C:\Old\x.exe", &Fake { vars: vec![], ..fake() }), None, "where is Windows?");
     }
 }
