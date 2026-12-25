@@ -1,31 +1,34 @@
-//! Ruft alle Quellen auf, gleichzeitig pro Gruppe. Jeder Fund geht sofort an `found`, sobald er da ist, das Fenster wartet nie.
-//! Nichts wird doppelt gezählt: Eigene Regeln kommen vor winapp2, und ein Ordner gehört dem ersten Fund.
+//! Calls all sources, a group at the same time. Every finding goes to `found` as soon as it is there, the window never
+//! waits. Nothing is counted twice: our own rules come before winapp2, and a folder belongs to the first finding.
 
 use crate::context::Context;
 use crate::finding::{Area, Finding};
 use crate::progress::Progress;
-use crate::{background, browsers, dev, orphans, programs, rules, system};
-use std::collections::HashSet;
+use crate::{browsers, dev, orphans, rules, system};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread;
 
-/// Eine Quelle meldet ihre Funde über `found`. Sie prüft `cx` und liest nie selbst den ganzen Datenträger.
+/// A source reports its findings through `found`. It asks `cx` and never reads the whole drive itself.
 pub type Source = fn(&Context, &(dyn Fn(Finding) + Sync));
 
-/// Die Gruppen laufen nacheinander, eine Gruppe gleichzeitig. Eigene Regeln zuerst, damit sie vor winapp2 gewinnen.
-const GROUPS: &[&[Source]] =
-    &[&[rules::find], &[system::find, orphans::find, dev::find, background::find, programs::find]];
+/// The groups run one after the other, everything in a group at the same time. Rules come first and win. Browsers need
+/// the list of kept sites, so they are not here but run with the last group.
+const GROUPS: &[&[Source]] = &[&[rules::find], &[system::find, orphans::find, dev::find]];
 
-/// Die Browser brauchen die Behaltenliste und laufen deshalb nicht über `Source`, sondern mit der zweiten Gruppe.
-const BROWSER_GROUP: usize = 1;
-
-/// Welche Bereiche gefragt sind. Leer heißt alle.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// What to search for. Also what the helper with administrator rights gets, so it finds the same again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Wanted {
+    /// Empty means all.
     pub areas: Vec<Area>,
-    /// Seiten, deren Cookies bleiben. Leer heißt: alle Cookies gehen.
+    /// Sites whose cookies stay. Empty means all cookies go.
     pub keep: browsers::Keep,
+    /// "Do not suggest again": these IDs are never reported.
+    pub ignored: BTreeSet<String>,
 }
 
 impl Wanted {
@@ -38,27 +41,26 @@ impl Wanted {
     }
 }
 
-/// Was schon gemeldet wurde. Ein Ordner gehört dem ersten Fund. Ein Ordner im anderen (Eltern und Kind) zählt
-/// ebenfalls als vergeben, sonst würden die Größen doppelt zählen.
+/// What was reported already. A folder belongs to the first finding. A folder inside of another one, either way round,
+/// counts as taken too, otherwise its size would count twice.
 #[derive(Default)]
 struct Claims {
     ids: HashSet<String>,
     folders: Vec<PathBuf>,
 }
 
-/// Ordner für den Vergleich: unter Windows ist Groß und Klein gleich.
+/// A folder for comparing: on Windows case does not matter.
 fn key(folder: &Path) -> PathBuf {
     if cfg!(windows) { PathBuf::from(folder.to_string_lossy().to_lowercase()) } else { folder.to_path_buf() }
 }
 
 impl Claims {
-    /// `true`, wenn der Fund neu ist. Dann sind seine Kennung und seine Ordner vergeben.
+    /// `true` when the finding is new. Its ID and its folders are taken then.
     fn take(&mut self, finding: &Finding) -> bool {
         if self.ids.contains(&finding.id) {
             return false;
         }
         let folders: Vec<PathBuf> = finding.plan_files().into_iter().flatten().map(|set| key(&set.folder)).collect();
-        // Liegt ein Ordner im vergebenen oder umgekehrt, ist er schon gezählt.
         let taken = folders.iter().any(|f| self.folders.iter().any(|c| f.starts_with(c) || c.starts_with(f)));
         if taken {
             return false;
@@ -69,17 +71,12 @@ impl Claims {
     }
 }
 
-/// Eine Quelle läuft in einem eigenen Fangnetz. Stürzt sie ab, bleiben ihre bisherigen Funde gemeldet und die anderen
-/// Quellen laufen weiter.
-fn run_source(source: Source, cx: &Context, emit: &(dyn Fn(Finding) + Sync)) {
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source(cx, emit)));
-}
-
-/// Sucht alles, was gefragt ist. Kommt zurück, wenn alle Quellen fertig oder abgebrochen sind.
+/// Searches for everything that is wanted. Returns when all sources are done or cancelled. A source that crashes keeps
+/// what it has reported, and the others go on.
 pub fn scan(cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(Finding) + Sync)) {
     let claims = Mutex::new(Claims::default());
     let emit = |finding: Finding| {
-        if !wanted.has(finding.area) || progress.cancelled() {
+        if !wanted.has(finding.area) || wanted.ignored.contains(&finding.id) || progress.cancelled() {
             return;
         }
         let fresh = claims.lock().unwrap_or_else(|e| e.into_inner()).take(&finding);
@@ -87,25 +84,17 @@ pub fn scan(cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(
             found(finding);
         }
     };
+    let emit: &(dyn Fn(Finding) + Sync) = &emit;
     for (index, group) in GROUPS.iter().enumerate() {
+        if progress.cancelled() {
+            return;
+        }
         thread::scope(|scope| {
             for source in group.iter() {
-                let emit = &emit;
-                scope.spawn(move || {
-                    if !progress.cancelled() {
-                        run_source(*source, cx, emit);
-                    }
-                });
+                scope.spawn(move || catch_unwind(AssertUnwindSafe(|| source(cx, emit))));
             }
-            if index == BROWSER_GROUP {
-                let emit = &emit;
-                scope.spawn(move || {
-                    if !progress.cancelled() {
-                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            browsers::find(cx, &wanted.keep, emit)
-                        }));
-                    }
-                });
+            if index == GROUPS.len() - 1 {
+                scope.spawn(move || catch_unwind(AssertUnwindSafe(|| browsers::find(cx, &wanted.keep, emit))));
             }
         });
     }
@@ -115,15 +104,15 @@ pub fn scan(cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(
 mod tests {
     use super::*;
     use crate::finding::{FileSet, Way};
-    use crate::text::t;
+    use crate::text::{Text, t};
 
     fn files_at(id: &str, folder: &str) -> Finding {
-        let set = FileSet { folder: PathBuf::from(folder), pattern: None, older_than_days: None, way: Way::Bin };
+        let set = FileSet::all(folder.into(), Way::Bin);
         Finding::new(
             id,
             Area::Programs,
             crate::finding::Risk::Safe,
-            id,
+            Text::same(id),
             t("", ""),
             t("", ""),
             crate::finding::Plan::Files(vec![set]),
@@ -133,30 +122,22 @@ mod tests {
     #[test]
     fn the_first_claim_on_a_folder_wins() {
         let mut claims = Claims::default();
-        assert!(claims.take(&files_at("rule:a", "/x/cache")));
-        assert!(!claims.take(&files_at("winapp2:b", "/x/cache")), "gleicher Ordner, anderer Fund");
-        assert!(!claims.take(&files_at("rule:a", "/y")), "gleiche Kennung");
+        assert!(claims.take(&files_at("own:a", "/x/cache")));
+        assert!(!claims.take(&files_at("winapp2:b", "/x/cache")), "the same folder, another finding");
+        assert!(!claims.take(&files_at("own:a", "/y")), "the same ID");
         assert!(claims.take(&files_at("winapp2:c", "/z")));
     }
 
     #[test]
     fn a_folder_is_claimed_once_whatever_its_case_or_depth() {
         let mut claims = Claims::default();
-        assert!(claims.take(&files_at("rule:a", "/x/cache")));
+        assert!(claims.take(&files_at("own:a", "/x/cache")));
         if cfg!(windows) {
-            assert!(!claims.take(&files_at("rule:b", "/x/Cache")), "unter Windows zählt Groß und Klein gleich");
+            assert!(!claims.take(&files_at("own:b", "/x/Cache")), "case does not matter on Windows");
         }
-        assert!(!claims.take(&files_at("rule:c", "/x/cache/inner")), "Unterordner eines vergebenen Ordners");
-        assert!(!claims.take(&files_at("rule:d", "/x")), "Oberordner eines vergebenen Ordners");
-        assert!(claims.take(&files_at("rule:e", "/x/cachey")), "gleicher Anfang, anderer Ordner");
-    }
-
-    #[test]
-    fn a_panicking_source_does_not_stop_the_others() {
-        fn panics(_cx: &Context, _found: &(dyn Fn(Finding) + Sync)) {
-            panic!("kaputt");
-        }
-        run_source(panics, &Context::new(), &|_| {});
+        assert!(!claims.take(&files_at("own:c", "/x/cache/inner")), "a subfolder of a taken one");
+        assert!(!claims.take(&files_at("own:d", "/x")), "a folder above a taken one");
+        assert!(claims.take(&files_at("own:e", "/x/cachey")), "the same beginning, another folder");
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! Große Systemposten über Systembefehle, einzeln bestätigt. Noch ohne Regeln.
-//! Eine Quelle, die noch nichts findet: So muss lib.rs nicht angefasst werden, wenn die Regeln kommen.
+//! The large things of the system, only through its own commands, never ticked.
+// Area system fills this.
 
 use crate::context::Context;
 use crate::finding::Finding;

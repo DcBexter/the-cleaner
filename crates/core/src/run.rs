@@ -1,6 +1,6 @@
-//! Der einzige Ort, der Programme startet. Absoluter Pfad, Argumente einzeln, keine Shell, Zeitlimit,
-//! begrenzte Ausgabe, kein Fenster unter Windows und Abbruch über ein Flag. Beim Abbruch endet der ganze Prozessbaum:
-//! unter Linux die Prozessgruppe, unter Windows ein Job-Objekt mit „beende alles, wenn der Griff schließt“.
+//! The only place that starts programs. An absolute path, every argument on its own, no shell, a time limit, limited
+//! output, no window on Windows, and cancelling through a flag. Cancelling ends the whole tree: the process group on
+//! Linux, on Windows a job object that ends everything when its handle is closed.
 
 use std::io::Read;
 use std::path::Path;
@@ -13,13 +13,13 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub timeout: Duration,
-    /// so viele Bytes Ausgabe bleiben, der Rest wird weggelesen und verworfen
+    /// This many bytes of output are kept, the rest is read and dropped
     pub max_output: usize,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Output {
-    /// Exit-Code, `None` bei Abbruch durch Zeitlimit oder Flag
+    /// Exit code, `None` when the time limit or the flag ended it
     pub code: Option<i32>,
     pub stdout: String,
     pub timed_out: bool,
@@ -34,7 +34,7 @@ impl Output {
 
 #[derive(Debug)]
 pub enum RunError {
-    /// Nur absolute Pfade, damit niemand über den Suchpfad ein fremdes Programm startet
+    /// Only absolute paths, so nobody can slip in another program through the search path
     NotAbsolute,
     Spawn(std::io::Error),
 }
@@ -42,26 +42,26 @@ pub enum RunError {
 impl std::fmt::Display for RunError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotAbsolute => write!(f, "Nur ein absoluter Pfad darf starten"),
-            Self::Spawn(e) => write!(f, "Das Programm ließ sich nicht starten: {e}"),
+            Self::NotAbsolute => write!(f, "only an absolute path may be started"),
+            Self::Spawn(e) => write!(f, "the program could not be started: {e}"),
         }
     }
 }
 
-/// Der Prozessbaum eines Laufs: Gruppe unter Linux, Job-Objekt unter Windows. Er erfasst auch Enkelprozesse.
+/// The process tree of a run: group on Linux, job object on Windows. It covers grandchildren too.
 #[cfg(unix)]
 struct Tree(u32);
 
 #[cfg(unix)]
 impl Tree {
     fn adopt(child: &std::process::Child) -> std::io::Result<Self> {
-        // process_group(0) hat den Prozess zum Gruppenführer gemacht, seine Kennung ist die Gruppe.
+        // process_group(0) made the process the leader of its group, so its ID is the group.
         Ok(Self(child.id()))
     }
 
     fn kill(&self) {
-        // SAFETY: killpg schickt nur ein Signal an die Gruppe mit dieser Kennung. Ist sie leer, kommt ein Fehler zurück, den wir ignorieren.
-        // ponytail: Kennung kann nach dem Ende der Gruppe wiederverwendet werden. Das Fenster ist klein, der Zeitpunkt ist kurz vor dem Abbruch.
+        // SAFETY: killpg only sends a signal to the group with this ID. If it is empty we ignore the error.
+        // ponytail: the ID can be used again once the group has ended. The window is small, right before the end.
         unsafe {
             libc::killpg(self.0 as libc::pid_t, libc::SIGKILL);
         }
@@ -81,12 +81,12 @@ impl Tree {
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
         };
         let io = |e: windows::core::Error| std::io::Error::other(e.message());
-        // SAFETY: CreateJobObjectW ohne Namen und ohne Sicherheitsattribute. Der Griff gehört danach uns, Drop gibt ihn frei.
+        // SAFETY: no name and no security attributes. The handle is ours afterwards, Drop closes it.
         let job = unsafe { CreateJobObjectW(None, windows::core::PCWSTR::null()) }.map_err(io)?;
         let tree = Self(job);
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        // SAFETY: info lebt bis zum Aufruf und hat die Größe, die wir angeben.
+        // SAFETY: `info` lives during the call and has the size we pass.
         unsafe {
             SetInformationJobObject(
                 job,
@@ -96,14 +96,14 @@ impl Tree {
             )
         }
         .map_err(io)?;
-        // SAFETY: der Griff des Kindes lebt, solange das Kind lebt; der Aufrufer hält das Kind bis hierher.
+        // SAFETY: the handle of the child lives as long as the child, which the caller holds.
         unsafe { AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())) }.map_err(io)?;
         Ok(tree)
     }
 
     fn kill(&self) {
         use windows::Win32::System::JobObjects::TerminateJobObject;
-        // SAFETY: der Griff gehört uns, solange `self` lebt. Fehler ignorieren: das Kind kann schon beendet sein.
+        // SAFETY: the handle is ours while `self` lives. Errors are ignored: the child may have ended already.
         let _ = unsafe { TerminateJobObject(self.0, 1) };
     }
 }
@@ -112,12 +112,12 @@ impl Tree {
 impl Drop for Tree {
     fn drop(&mut self) {
         use windows::Win32::Foundation::CloseHandle;
-        // SAFETY: der Griff wird genau hier einmal geschlossen.
+        // SAFETY: the handle is closed only here.
         let _ = unsafe { CloseHandle(self.0) };
     }
 }
 
-/// Startet `program` mit `args`. Läuft die Zeit ab oder wird das Flag `stop` gesetzt, endet der ganze Baum.
+/// Starts `program` with `args`. When the time is up or `stop` is set, the whole tree ends.
 pub fn run(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> Result<Output, RunError> {
     if !program.is_absolute() {
         return Err(RunError::NotAbsolute);
@@ -132,14 +132,14 @@ pub fn run(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> 
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: ein Konsolenfenster würde kurz aufblitzen
+        // CREATE_NO_WINDOW: a console window would flash up
         command.creation_flags(0x0800_0000);
     }
     let mut child = command.spawn().map_err(RunError::Spawn)?;
     let tree = match Tree::adopt(&child) {
         Ok(tree) => tree,
         Err(e) => {
-            // Ohne Baum laufen wir nicht weiter, sonst bliebe ein Enkelprozess ohne Aufsicht.
+            // Without the tree we do not go on, a grandchild would be left alone.
             let _ = child.kill();
             let _ = child.wait();
             return Err(RunError::Spawn(e));
@@ -147,7 +147,7 @@ pub fn run(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> 
     };
     let pipe = child.stdout.take();
     let max = limits.max_output;
-    // Die Ausgabe wird immer weggelesen, sonst bliebe ein volles Rohr hängen. Gelesen wird in einem eigenen Thread.
+    // The output is always read, a full pipe would block. That happens in a thread of its own.
     let (out_tx, out_rx) = mpsc::channel();
     thread::spawn(move || {
         let mut kept = Vec::new();
@@ -163,7 +163,7 @@ pub fn run(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> 
         }
         let _ = out_tx.send(kept);
     });
-    // Ein Wächter wartet auf das Kind. So fragt niemand im Takt nach, das Ende kommt sofort an.
+    // A guard waits for the child, so its end arrives at once.
     let (done_tx, done_rx) = mpsc::channel();
     thread::spawn(move || {
         let code = child.wait().ok().and_then(|status| status.code());
@@ -173,7 +173,7 @@ pub fn run(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> 
     let deadline = Instant::now() + limits.timeout;
     let (mut timed_out, mut stopped) = (false, false);
     let code = loop {
-        // Das Flag wird alle 20 ms gelesen, das Ende des Kindes weckt sofort.
+        // The flag is read every 20 ms, the end of the child wakes us at once.
         match done_rx.recv_timeout(Duration::from_millis(20)) {
             Ok(code) => break code,
             Err(RecvTimeoutError::Disconnected) => break None,
@@ -190,7 +190,7 @@ pub fn run(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> 
             break None;
         }
     };
-    // Die Ausgabe kommt, sobald alle Schreiber des Rohrs weg sind. Ein Enkelprozess, der es offen hält, darf nicht warten lassen.
+    // The output comes when everyone writing to the pipe is gone. A grandchild holding it open must not keep us waiting.
     let kept = out_rx.recv_timeout(Duration::from_millis(500)).unwrap_or_default();
     Ok(Output { code, stdout: String::from_utf8_lossy(&kept).into_owned(), timed_out, stopped })
 }
@@ -237,7 +237,7 @@ mod tests {
         assert!(out.stopped && !out.timed_out);
     }
 
-    /// Ein Enkelprozess, der nach dem Abbruch noch eine Datei schreibt. Ist der Baum weg, bleibt sie aus.
+    /// A grandchild that writes a file after the end. When the tree is gone, the file never appears.
     #[cfg(unix)]
     #[test]
     fn a_grandchild_is_stopped_with_its_parent() {
@@ -248,10 +248,10 @@ mod tests {
         let out = run(Path::new("/bin/sh"), &["-c", &script], limits(300), &stop).unwrap();
         assert!(out.timed_out);
         std::thread::sleep(Duration::from_millis(1500));
-        assert!(!mark.exists(), "der Enkelprozess lebte nach dem Abbruch weiter");
+        assert!(!mark.exists(), "the grandchild lived on");
     }
 
-    /// Wie oben unter Windows: cmd startet PowerShell, PowerShell soll nach dem Abbruch nichts mehr schreiben.
+    /// The same on Windows: cmd starts PowerShell, which must not write anything after the end.
     #[cfg(windows)]
     #[test]
     fn a_grandchild_is_stopped_with_its_parent() {
@@ -267,6 +267,6 @@ mod tests {
         let out = run(&cmd, &["/C", &line], limits(300), &stop).unwrap();
         assert!(out.timed_out);
         std::thread::sleep(Duration::from_millis(5000));
-        assert!(!mark.exists(), "der Enkelprozess lebte nach dem Abbruch weiter");
+        assert!(!mark.exists(), "the grandchild lived on");
     }
 }

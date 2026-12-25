@@ -1,5 +1,5 @@
-//! Entwicklung: Projekte, Caches, alte Fassungen, Abbilder. Noch ohne Regeln.
-//! Eine Quelle, die noch nichts findet: So muss lib.rs nicht angefasst werden, wenn die Regeln kommen.
+//! For developers: build folders of projects, old versions of tools, disk images. Caches of tools are own rules.
+// Area entwickler fills this.
 
 use crate::context::Context;
 use crate::finding::Finding;

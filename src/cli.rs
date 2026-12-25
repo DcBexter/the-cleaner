@@ -3,9 +3,10 @@
 
 use cleaner_core::context::Context;
 use cleaner_core::finding::{Area, Finding, Report, Risk};
-use cleaner_core::journal::{Entry, Journal};
-use cleaner_core::text::t;
-use cleaner_core::{Progress, Wanted, scan, sweep};
+use cleaner_core::journal::{Journal, Run};
+use cleaner_core::settings::Settings;
+use cleaner_core::text::{Text, t};
+use cleaner_core::{Progress, elevate, scan, sweep};
 use serde::Serialize;
 use std::process::ExitCode;
 use std::sync::Mutex;
@@ -81,7 +82,7 @@ struct View<'a> {
     id: &'a str,
     area: Area,
     risk: Risk,
-    title: &'a str,
+    title: &'a Text,
     bytes: u64,
     count: u64,
     ticked: bool,
@@ -104,10 +105,10 @@ fn human(bytes: u64) -> String {
 }
 
 /// Sucht alles und sammelt die Funde ein.
-fn find_all(cx: &Context) -> Vec<Finding> {
+fn find_all(cx: &Context, settings: &Settings) -> Vec<Finding> {
     let found = Mutex::new(Vec::new());
     let progress = Progress::new();
-    scan(cx, &Wanted::all(), &progress, &|finding: Finding| {
+    scan(cx, &settings.wanted(), &progress, &|finding: Finding| {
         found.lock().unwrap_or_else(|e| e.into_inner()).push(finding);
     });
     let mut all = found.into_inner().unwrap_or_else(|e| e.into_inner());
@@ -136,7 +137,7 @@ fn print_scan(findings: &[Finding], json: bool, german: bool) -> Result<(), Stri
     for f in findings {
         let mark = if f.ticked { "[x]" } else { "[ ]" };
         let what = f.what.get(german);
-        println!("{mark} {:>10}  {}  {}  {what}", human(f.bytes), f.id, f.title);
+        println!("{mark} {:>10}  {}  {}  {what}", human(f.bytes), f.id, f.title.get(german));
     }
     let total: u64 = findings.iter().map(|f| f.bytes).sum();
     println!("{} Funde, {} insgesamt", findings.len(), human(total));
@@ -160,14 +161,16 @@ fn print_report(report: &Report, json: bool, german: bool) -> Result<(), String>
 fn run(args: Args) -> Result<(), String> {
     let cx = Context::new();
     let german = german(&cx);
+    // Kaputte oder fehlende Einstellungen halten nichts auf, es gelten die Vorgaben.
+    let settings = Settings::file().and_then(|file| Settings::load(&file).ok()).unwrap_or_default();
     match args.command {
         Command::Help => println!("{HELP}"),
         Command::Scan => {
-            let findings = find_all(&cx);
+            let findings = find_all(&cx, &settings);
             print_scan(&findings, args.json, german)?;
         }
         Command::Clean { dry_run, yes, only } => {
-            let all = find_all(&cx);
+            let all = find_all(&cx, &settings);
             let chosen: Vec<Finding> = match &only {
                 Some(id) => {
                     let picked: Vec<Finding> = all.into_iter().filter(|f| &f.id == id).collect();
@@ -181,7 +184,7 @@ fn run(args: Args) -> Result<(), String> {
                     }
                     picked
                 }
-                None => all.into_iter().filter(|f| f.ticked).collect(),
+                None => all.into_iter().filter(|f| settings.ticked(f)).collect(),
             };
             if dry_run || !yes {
                 print_scan(&chosen, args.json, german)?;
@@ -191,37 +194,42 @@ fn run(args: Args) -> Result<(), String> {
                 return Ok(());
             }
             let dir = Journal::default_dir(&cx).ok_or("Kein Ort für das Protokoll gefunden")?;
-            let journal = Journal::new(dir, true);
+            let journal = Journal::new(dir, settings.log);
             let report = sweep(&chosen, &journal, &Progress::new());
             print_report(&report, args.json, german)?;
         }
         Command::History => {
             let dir = Journal::default_dir(&cx).ok_or("Kein Ort für das Protokoll gefunden")?;
-            let entries = Journal::new(dir, false).history();
-            print_history(&entries, args.json)?;
+            print_history(&Journal::new(dir, false).runs(), args.json)?;
         }
         Command::Undo(run) => {
             let dir = Journal::default_dir(&cx).ok_or("Kein Ort für das Protokoll gefunden")?;
-            let undone = Journal::new(dir, false).undo(run).map_err(|e| e.to_string())?;
-            println!("{undone} Änderungen zurückgeholt");
+            print_report(&Journal::new(dir, false).undo(run), args.json, german)?;
         }
     }
     Ok(())
 }
 
-fn print_history(entries: &[Entry], json: bool) -> Result<(), String> {
+fn print_history(runs: &[Run], json: bool) -> Result<(), String> {
     if json {
-        println!("{}", serde_json::to_string(entries).map_err(|e| e.to_string())?);
+        println!("{}", serde_json::to_string(runs).map_err(|e| e.to_string())?);
         return Ok(());
     }
-    for e in entries {
-        println!("{} {} {} {} {}", e.run, e.time, e.finding, human(e.bytes), e.result);
+    for r in runs {
+        println!("{} {} {:>10} {} Funde, {} umkehrbar", r.run, r.time, human(r.bytes), r.entries.len(), r.undoable);
     }
     Ok(())
 }
 
 fn main() -> ExitCode {
-    let args = match parse(std::env::args().skip(1)) {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    // Der Helfer mit Adminrechten ist dasselbe Programm, siehe cleaner_core::elevate.
+    if let [first, rest @ ..] = words.as_slice()
+        && first == "helper"
+    {
+        return elevate::helper(rest);
+    }
+    let args = match parse(words) {
         Ok(args) => args,
         Err(problem) => {
             eprintln!("{problem}\n\n{HELP}");

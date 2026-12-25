@@ -1,21 +1,25 @@
-//! The Cleaner ohne Oberfläche. Oberfläche (Fenster in `src/main.rs`, Terminal in `src/cli.rs`) ruft nur das hier auf.
+//! The Cleaner without an interface. The window (`src/main.rs`) and the terminal (`src/cli.rs`) only call this.
 //!
-//! Ein Weg zum Löschen: `sweep` ändert etwas. Quellen (`scan`) melden nur Funde. Siehe `tests/guard.rs`.
+//! One way to delete: only `sweep` changes anything. Sources (`scan`) and the views of their own (`background`,
+//! `programs`, `speed`) only report. See `tests/guard.rs`.
 
 pub mod background;
 pub mod browsers;
 pub mod context;
+pub mod demo;
 pub mod dev;
 pub mod elevate;
 pub mod finding;
 pub mod journal;
 pub mod orphans;
+pub mod places;
 pub mod programs;
 pub mod progress;
 pub mod rules;
 pub mod run;
 pub mod scan;
 pub mod schedule;
+pub mod settings;
 pub mod speed;
 pub mod sweep;
 pub mod system;

@@ -1,8 +1,14 @@
-//! Der Vertrag zwischen Quellen (suchen) und `sweep` (löschen). Quellen bauen Funde, nur `sweep` führt sie aus.
+//! The contract between the sources (they search) and `sweep` (it deletes). Sources build findings, only `sweep`
+//! carries them out.
 
+use crate::places;
+use crate::sweep;
 use crate::text::Text;
+use rust_bausteine::files;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+
+const DAY: i64 = 24 * 60 * 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Area {
@@ -13,138 +19,266 @@ pub enum Area {
     Orphans,
 }
 
-/// Sicher, Kostet etwas, Heikel. Vorausgewählt wird nur Sicher.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Safe, costs something, touchy. Only safe things are ever ticked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Risk {
     Safe,
     Costs,
     Touchy,
 }
 
-/// Ein Beispiel für die Erklärung: Pfad oder Eintrag mit Größe.
+/// An example for the explanation: a path or an entry with its size.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Part {
     pub name: String,
     pub bytes: u64,
 }
 
-/// Wohin eine Löschung geht.
+/// Where deleted files go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Way {
     Bin,
     ForGood,
 }
 
-/// Ein Ordner mit Muster und Alter. Wird beim Löschen neu ausgewertet, nicht die Liste von der Suche.
+/// Files in a folder, by name and age. Search and `sweep` decide with the same [`FileSet::accepts`]; `sweep` looks
+/// again and never works from the list of the search.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileSet {
     pub folder: PathBuf,
-    /// Glob-Muster für Dateinamen, leer heißt alles
-    pub pattern: Option<String>,
-    /// nur Einträge, die so viele Tage nicht geändert wurden
+    /// Patterns for file names (`*`, `?`, case does not matter). Empty means all.
+    pub only: Vec<String>,
+    /// Patterns for file names that stay, stronger than `only`.
+    pub keep: Vec<String>,
+    /// Subfolders as well (winapp2: RECURSE). When everything goes (no pattern, no age), emptied subfolders go too.
+    pub deep: bool,
+    /// Every empty subfolder, and at the end the folder itself if it is empty (winapp2: REMOVESELF).
+    pub whole: bool,
     pub older_than_days: Option<u32>,
     pub way: Way,
 }
 
-/// Ein fester Befehl aus unserem Code oder unseren Regeln. Nie aus winapp2.
+impl FileSet {
+    /// Everything in a folder with all subfolders. The folder itself stays. Start from here and change fields.
+    pub(crate) fn all(folder: PathBuf, way: Way) -> Self {
+        Self { folder, only: Vec::new(), keep: Vec::new(), deep: true, whole: false, older_than_days: None, way }
+    }
+
+    /// One single file.
+    pub(crate) fn file(folder: PathBuf, name: &str, way: Way) -> Self {
+        Self { only: vec![name.to_owned()], deep: false, ..Self::all(folder, way) }
+    }
+
+    /// Does this file belong to the set? `folder` must be written like the one that is walked, `sweep::files` sees to
+    /// that. Links never belong, nor files the system says nothing about.
+    pub(crate) fn accepts(&self, entry: &files::Entry, now: i64) -> bool {
+        !entry.is_folder
+            && !entry.is_link
+            && !entry.denied
+            && (self.deep || entry.folder == self.folder)
+            && self.takes(&entry.name.to_string_lossy(), entry.modified, now)
+    }
+
+    /// The part of [`FileSet::accepts`] about one file: name and age.
+    pub(crate) fn takes(&self, name: &str, modified: i64, now: i64) -> bool {
+        (self.only.is_empty() || self.only.iter().any(|pattern| wildcard(pattern, name)))
+            && !self.keep.iter().any(|pattern| wildcard(pattern, name))
+            && self.older_than_days.is_none_or(|days| modified < now - i64::from(days) * DAY)
+    }
+}
+
+/// `*` for any number of characters, `?` for one. Case does not matter.
+pub(crate) fn wildcard(pattern: &str, name: &str) -> bool {
+    let p: Vec<char> = pattern.chars().flat_map(char::to_lowercase).collect();
+    let n: Vec<char> = name.chars().flat_map(char::to_lowercase).collect();
+    let (mut pi, mut ni, mut star, mut mark) = (0, 0, None, 0);
+    while ni < n.len() {
+        if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ni;
+            pi += 1;
+        } else if pi < p.len() && (p[pi] == '?' || p[pi] == n[ni]) {
+            pi += 1;
+            ni += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ni = mark;
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|&c| c == '*')
+}
+
+/// A fixed command from our code or our own rules. Never from winapp2, never through a shell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fixed {
-    /// absoluter Pfad, sonst lehnt `run` ihn ab
+    /// An absolute path, `run` refuses anything else.
     pub program: PathBuf,
-    /// jedes Argument einzeln, keine Shell
+    /// Every argument on its own.
     pub args: Vec<String>,
+    /// For uninstallers: they open their own window, there is no time limit, and we wait for the end.
+    pub interactive: bool,
 }
 
-/// Ein Registry-Ziel: Schlüssel mit Hive, z. B. `HKCU\Software\…`, optional ein Wert darin.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RegTarget {
-    pub key: String,
-    pub value: Option<String>,
+/// The data of a registry value: type and bytes as Windows stores them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegData {
+    pub kind: u32,
+    pub data: Vec<u8>,
 }
 
-/// Eine umkehrbare Änderung. `sweep` sichert sie im Journal, bevor sie angewendet wird.
+/// How a Windows service starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Start {
+    Auto,
+    /// Auto, but some time after the start of Windows.
+    Delayed,
+    Manual,
+    Disabled,
+}
+
+/// A change that can be undone. `sweep` saves the state from before in the journal and only then makes it. When the
+/// state is no longer the one from the search (`before`), nothing happens and the finding stays open.
+///
+/// Keys are written with a short hive: `HKCU\Software\…`, `HKLM\…`. Which keys may be changed at all is a fixed list in
+/// `sweep::registry`, not a matter of the caller.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
-    /// Datei verschieben; Zurückholen verschiebt sie zurück
+    /// Never replaces a file that is already there.
     MoveFile { from: PathBuf, to: PathBuf },
-    /// Textdatei ersetzen, etwa eine Autostart-Datei mit `Hidden=true`. Der alte Inhalt kommt erst beim Sichern dazu,
-    /// damit die Sicherung den Stand von jetzt hat und nicht den von der Suche.
-    WriteText { path: PathBuf, after: String },
+    /// Replaces a text file. `before` is the content from the search, `None` when there was no file.
+    WriteText { path: PathBuf, before: Option<String>, after: String },
+    /// Writes a value (PATH, StartupApproved). `before` is `None` when there was no value.
+    RegSet { key: String, name: String, before: Option<RegData>, after: RegData },
+    /// Deletes a value.
+    RegValue { key: String, name: String },
+    /// Deletes a key with everything below it. More than 5,000 values or 4 MB is refused, not saved by halves.
+    RegKey { key: String },
+    /// Sets how a service starts, through the service manager.
+    Service { name: String, start: Start },
+    /// Removes a service whose program is gone.
+    ServiceGone { name: String },
+    /// Switches a scheduled task on or off. `path` as in the task scheduler: `\Folder\Name`.
+    Task { path: String, on: bool },
+    /// Removes a scheduled task whose program is gone.
+    TaskGone { path: String },
+    /// Switches a systemd unit on or off, of the user or of the system.
+    Unit { name: String, user: bool, on: bool },
 }
 
-/// Zeilen in einer SQLite-Datei. `sweep` sichert die ganze Datei, bevor es löscht.
+/// Rows in an SQLite file of a browser. They are traces, so there is never a copy: one transaction, `secure_delete`,
+/// then the WAL is emptied.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Rows {
-    /// Alle Zeilen dieser Tabellen weg, etwa der Verlauf. Eine Tabelle, die es nicht gibt, wird übergangen.
+    /// All rows of these tables, such as the history. A table that does not exist is skipped.
     Clear { db: PathBuf, tables: Vec<&'static str> },
-    /// Nur Zeilen weg, deren Host nicht auf der Liste steht. Die Liste behält Seiten samt Unterseiten.
+    /// Only rows whose host is not on the list. The list keeps sites with their subdomains.
     Unkept { db: PathBuf, table: &'static str, column: &'static str, keep: Vec<String> },
 }
 
-/// Was `sweep` ausführt. Von außen nicht zu bauen, nur über die Konstruktoren unten.
+/// What `sweep` carries out. Nobody outside of this crate can build one.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code, reason = "die Quellen bauen die Pläne, sie kommen mit den Regeln")]
 pub(crate) enum Plan {
     Files(Vec<FileSet>),
-    Command(Fixed),
-    Registry(Vec<RegTarget>),
-    Changes(Vec<Change>),
+    /// One after the other, the first failure stops the rest.
+    #[allow(dead_code, reason = "built by the areas regeln, system, programme and entwickler")]
+    Command(Vec<Fixed>),
     Rows(Rows),
+    Changes(Vec<Change>),
+}
+
+/// What is left to get something back after `sweep`. The interface says it beforehand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum WayBack {
+    /// "Undo" in the history
+    History,
+    Bin,
+    None,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finding {
-    /// gleich bei jedem Lauf, z. B. `rule:npm-cache`, `winapp2:7-Zip *`, `orphan:firewall`
+    /// The same in every run and unique: `own:npm-cache`, `winapp2:7-Zip *#cache`, `orphan:firewall`
     pub id: String,
     pub area: Area,
     pub risk: Risk,
-    pub title: String,
-    /// ein Satz: was ist das
+    /// Names of programs with `Text::same("7-Zip")`
+    pub title: Text,
+    /// One sentence: what is this
     pub what: Text,
-    /// ein Satz: was ist danach anders
+    /// One sentence: what is different afterwards
     pub after: Text,
-    /// wird auf dem Laufwerk frei
+    /// Where this comes from: "Winapp2: 7-Zip *" or the address in the rule
+    pub source: Option<String>,
     pub bytes: u64,
     pub count: u64,
-    /// größte zuerst, höchstens 50
+    /// The largest first, at most [`MAX_PARTS`]
     pub parts: Vec<Part>,
-    /// vorausgewählt
+    /// Chosen beforehand: only what is safe, never traces, projects after 14 quiet days, never when `fresh`
     pub ticked: bool,
-    /// braucht Adminrechte, sonst meldet `sweep` es als offen
+    /// The rule is new or has changed, and nobody has reviewed it yet
+    pub fresh: bool,
+    /// Needs administrator rights, otherwise `sweep` leaves it open
     pub admin: bool,
-    /// läuft gerade und muss vorher zu
+    /// Programs that must not run, as process names without `.exe`. Always filled, running or not: compare with
+    /// `context::is_running`. `sweep` asks again right before it starts.
     pub busy: Vec<String>,
     pub(crate) plan: Plan,
 }
 
-/// Höchstens so viele Beispiele je Fund, damit ein Fund klein bleibt.
+/// At most this many examples per finding, so a finding stays small.
 pub const MAX_PARTS: usize = 50;
 
-#[allow(dead_code, reason = "die Quellen bauen die Funde, sie kommen mit den Regeln")]
 impl Finding {
-    /// Ein Fund mit einem Plan. Vorausgewählt wird nur, was sicher ist und weder zu den Spuren noch zur Entwicklung
-    /// gehört. Projekte bekommen den Haken erst nach 14 Tagen Ruhe, das prüfen ihre Quellen, wenn sie es bauen.
-    /// Der Aufrufer setzt Größe, Beispiele und Adminrechte danach.
-    pub(crate) fn new(id: &str, area: Area, risk: Risk, title: &str, what: Text, after: Text, plan: Plan) -> Self {
-        let ticked = risk == Risk::Safe && !matches!(area, Area::Traces | Area::Developer);
+    /// A finding with its plan. Size, examples, source, rights and `busy` are set by the caller afterwards. Traces are
+    /// never saved, neither in the recycle bin nor in the journal, so their files always go for good.
+    pub(crate) fn new(id: &str, area: Area, risk: Risk, title: Text, what: Text, after: Text, mut plan: Plan) -> Self {
+        if let (Area::Traces, Plan::Files(sets)) = (area, &mut plan) {
+            sets.iter_mut().for_each(|set| set.way = Way::ForGood);
+        }
         Self {
             id: id.to_owned(),
             area,
             risk,
-            title: title.to_owned(),
+            title,
             what,
             after,
+            source: None,
             bytes: 0,
             count: 0,
             parts: Vec::new(),
-            ticked,
+            ticked: risk == Risk::Safe && !matches!(area, Area::Traces | Area::Developer),
+            fresh: false,
             admin: false,
             busy: Vec::new(),
             plan,
         }
     }
 
-    /// Setzt Größe und Beispiele. Die Beispiele werden größte zuerst sortiert und gekürzt.
+    /// The usual way for files: asks `places` for every set, measures what `sweep` would delete, and fills size,
+    /// examples and `admin`. `None` when nothing is left.
+    pub(crate) fn of_files(
+        id: &str,
+        area: Area,
+        risk: Risk,
+        title: Text,
+        what: Text,
+        after: Text,
+        sets: Vec<FileSet>,
+    ) -> Option<Self> {
+        let found = sweep::files::measure_all(sets);
+        if found.count == 0 {
+            return None;
+        }
+        let admin = found.sets.iter().any(|set| places::needs_admin(&set.folder));
+        let mut finding = Self::new(id, area, risk, title, what, after, Plan::Files(found.sets));
+        finding.admin = admin;
+        Some(finding.measured(found.bytes, found.count, found.parts))
+    }
+
+    /// Sets size and examples. The examples are sorted, the largest first, and cut.
     pub(crate) fn measured(mut self, bytes: u64, count: u64, mut parts: Vec<Part>) -> Self {
         self.bytes = bytes;
         self.count = count;
@@ -154,17 +288,36 @@ impl Finding {
         self
     }
 
+    /// The rule is new or changed: never ticked, and the interface says "new".
+    pub(crate) fn unreviewed(mut self) -> Self {
+        self.fresh = true;
+        self.ticked = false;
+        self
+    }
+
+    /// The folders of the plan, for "open folder" and so nothing is counted twice.
     pub fn plan_files(&self) -> Option<&[FileSet]> {
         match &self.plan {
             Plan::Files(sets) => Some(sets),
             _ => None,
         }
     }
+
+    pub fn way_back(&self) -> WayBack {
+        match &self.plan {
+            _ if self.area == Area::Traces => WayBack::None,
+            Plan::Changes(_) => WayBack::History,
+            Plan::Files(sets) if sets.iter().all(|set| set.way == Way::Bin) => WayBack::Bin,
+            _ => WayBack::None,
+        }
+    }
 }
 
-/// Das Ergebnis von `sweep`: was getan wurde und was offen blieb.
+/// The result of `sweep` and of undoing: what was done and what stayed open.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
+    /// The number of the run, for "Undo". 0 when nothing was started.
+    pub run: u64,
     pub done: Vec<Done>,
     pub open: Vec<Open>,
 }
@@ -188,14 +341,49 @@ mod tests {
     use crate::text::t;
 
     fn make(area: Area, risk: Risk) -> Finding {
-        Finding::new("rule:x", area, risk, "x", t("", ""), t("", ""), Plan::Files(Vec::new()))
+        let sets = vec![FileSet::all("x".into(), Way::Bin)];
+        Finding::new("own:x", area, risk, Text::same("x"), t("", ""), t("", ""), Plan::Files(sets))
     }
 
     #[test]
     fn only_safe_programs_and_system_are_ticked_by_default() {
         assert!(make(Area::Programs, Risk::Safe).ticked);
-        assert!(!make(Area::Developer, Risk::Safe).ticked, "Projekte erst nach 14 Tagen Ruhe");
+        assert!(!make(Area::Developer, Risk::Safe).ticked, "projects only after 14 quiet days");
         assert!(!make(Area::Traces, Risk::Safe).ticked);
         assert!(!make(Area::Programs, Risk::Costs).ticked);
+        assert!(!make(Area::Programs, Risk::Safe).unreviewed().ticked);
+    }
+
+    #[test]
+    fn traces_are_never_kept_anywhere() {
+        let traces = make(Area::Traces, Risk::Costs);
+        assert_eq!(traces.plan_files().unwrap()[0].way, Way::ForGood);
+        assert_eq!(traces.way_back(), WayBack::None);
+        assert_eq!(make(Area::Programs, Risk::Safe).way_back(), WayBack::Bin);
+    }
+
+    #[test]
+    fn patterns_match_names() {
+        assert!(wildcard("*.log", "Setup.LOG"));
+        assert!(wildcard("cache?", "cache1"));
+        assert!(wildcard("a*b*c", "axxbyyc"));
+        assert!(wildcard("*", "*"));
+        assert!(!wildcard("*.log", "log.txt"));
+        assert!(!wildcard("cache?", "cache"));
+    }
+
+    #[test]
+    fn keep_is_stronger_than_only_and_age_counts() {
+        let set = FileSet {
+            only: vec!["*.log".into(), "*.tmp".into()],
+            keep: vec!["last.*".into()],
+            older_than_days: Some(2),
+            ..FileSet::all("x".into(), Way::Bin)
+        };
+        let now = 10 * DAY;
+        assert!(set.takes("a.log", 7 * DAY, now) && set.takes("b.tmp", 7 * DAY, now));
+        assert!(!set.takes("last.log", 7 * DAY, now), "kept");
+        assert!(!set.takes("a.txt", 7 * DAY, now), "other name");
+        assert!(!set.takes("a.log", 9 * DAY, now), "too young");
     }
 }

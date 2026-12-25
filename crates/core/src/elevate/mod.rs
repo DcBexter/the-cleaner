@@ -1,1 +1,26 @@
-//! Helfer mit Adminrechten: nur Kennungen von Funden, sucht selbst neu. Noch nicht gebaut.
+//! The helper with administrator rights: the same terminal program, started as `the-cleaner-cli helper …`. It gets only
+//! IDs, searches again itself and carries out only what it finds itself.
+// Area helfer fills this.
+
+use crate::finding::Report;
+use crate::progress::Progress;
+use crate::scan::Wanted;
+use crate::text::{Text, not_built};
+use std::process::ExitCode;
+
+/// Asks for administrator rights once and cleans the findings with these IDs. IDs of `background` and `programs` work
+/// as well.
+pub fn sweep(_ids: &[String], _wanted: &Wanted, _progress: &Progress) -> Result<Report, Text> {
+    Err(not_built())
+}
+
+/// Undoes a run whose backups need administrator rights.
+pub fn undo(_run: u64) -> Result<Report, Text> {
+    Err(not_built())
+}
+
+/// The other side: what `the-cleaner-cli helper` does, with the arguments after `helper`.
+pub fn helper(_args: &[String]) -> ExitCode {
+    eprintln!("{}", not_built().en);
+    ExitCode::FAILURE
+}
