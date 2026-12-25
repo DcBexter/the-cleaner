@@ -685,5 +685,8 @@ fn system_the_window_searches_cleans_undoes_and_forgets() {
     rig.get_by_role_and_label(Role::Button, "Leeren").click();
     rig.run_steps(3);
     until(&mut rig, "the empty history", |app| app.job.is_none() && !app.history.loading());
-    rig.get_by_label("Noch nichts aufgeräumt");
+    // Other tests may have left runs of the administrators. Without their rights those stay, and the window says so.
+    let left = work::journal(true).unwrap().runs();
+    assert!(left.iter().all(|run| run.admin && !cleaner_core::context::is_elevated()));
+    rig.get_by_label(if left.is_empty() { "Noch nichts aufgeräumt" } else { "Der Verlauf ist nicht ganz leer" });
 }
