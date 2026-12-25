@@ -2,6 +2,7 @@
 //! only.
 
 use super::winapp2::{software, starts};
+use crate::sweep::registry;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_SUCCESS, HANDLE, HLOCAL, LocalFree};
@@ -15,7 +16,7 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile,
-    FOLDERID_Videos, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
+    FOLDERID_Videos, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath, SHLoadIndirectString,
 };
 use windows::core::{HSTRING, PWSTR};
 
@@ -81,7 +82,11 @@ fn open(hive: &str, rest: &str) -> Option<Key> {
 
 /// The names of the subkeys, in lower case.
 fn children(hive: &str, rest: &str) -> HashSet<String> {
-    let mut names = HashSet::new();
+    subkeys(hive, rest).iter().map(|name| name.to_lowercase()).collect()
+}
+
+fn subkeys(hive: &str, rest: &str) -> Vec<String> {
+    let mut names = Vec::new();
     let Some(key) = open(hive, rest).filter(|key| !key.0.is_invalid()) else { return names };
     // Windows allows 255 letters.
     let mut buffer = [0u16; 256];
@@ -93,7 +98,7 @@ fn children(hive: &str, rest: &str) -> HashSet<String> {
         if asked != ERROR_SUCCESS {
             break;
         }
-        names.insert(String::from_utf16_lossy(&buffer[..len as usize]).to_lowercase());
+        names.push(String::from_utf16_lossy(&buffer[..len as usize]));
     }
     names
 }
@@ -118,6 +123,39 @@ pub fn library(name: &str) -> Option<String> {
         CoTaskMemFree(Some(text.0.cast()));
         path
     }
+}
+
+/// What Windows calls an app from the Store: `Microsoft.ScreenSketch_8wekyb3d8bbwe` is "Snipping Tool". The first
+/// question takes some milliseconds for each app, so ask only for what is shown.
+pub fn app_title(family: &str) -> Option<String> {
+    const APPS: &str = "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\\
+        Repository\\Packages";
+    static INSTALLED: OnceLock<Vec<String>> = OnceLock::new();
+    let installed = INSTALLED.get_or_init(|| subkeys("HKCU", APPS));
+    // Name_1.2.3.0_x64__publisher. Old versions may still be listed, only one of them knows its name.
+    let (name, publisher) = family.rsplit_once('_')?;
+    let ours = |full: &&String| {
+        full.strip_prefix(name).is_some_and(|rest| rest.starts_with('_')) && full.ends_with(&format!("_{publisher}"))
+    };
+    installed.iter().filter(ours).rev().find_map(|full| {
+        let title = registry::value(&format!("HKCU\\{APPS}\\{full}"), "DisplayName").ok().flatten()?;
+        let title = registry::text_of(&title);
+        // The name in the language of Windows is in a file of the app: "ms-resource:AppName".
+        let place = match title.strip_prefix("ms-resource:") {
+            None if title.starts_with('@') => title,
+            None => return Some(title).filter(|title| !title.is_empty()),
+            Some(whole) if whole.starts_with("//") => format!("@{{{full}?ms-resource:{whole}}}"),
+            Some(part) if part.contains('/') => {
+                format!("@{{{full}?ms-resource://{name}/{}}}", part.trim_start_matches('/'))
+            }
+            Some(part) => format!("@{{{full}?ms-resource://{name}/resources/{part}}}"),
+        };
+        let mut text = [0u16; 256];
+        // SAFETY: the name ends with zero and lives through the call, the buffer goes along with its length.
+        unsafe { SHLoadIndirectString(&HSTRING::from(place), &mut text, None) }.ok()?;
+        let end = text.iter().position(|c| *c == 0)?;
+        Some(String::from_utf16_lossy(&text[..end])).filter(|title| !title.is_empty())
+    })
 }
 
 /// The recycle bin of this user on every drive. The folders of others stay out of it, also for an administrator.

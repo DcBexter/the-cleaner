@@ -38,6 +38,13 @@ pub(crate) fn held(lock: &Path) -> bool {
     answer == 0 && asked.l_type != libc::F_UNLCK as libc::c_short
 }
 
+/// Holds a file as a running Chromium does: others may read it, not write. Until the result is dropped.
+#[cfg(all(windows, test))]
+pub(crate) fn hold(lock: &Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::File::options().write(true).share_mode(1).open(lock).expect("test file")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,9 +58,7 @@ mod tests {
         assert!(!held(&lock), "Firefox leaves its file behind");
         #[cfg(windows)]
         {
-            use std::os::windows::fs::OpenOptionsExt;
-            // As Chromium does it: others may read, not write
-            let browser = std::fs::File::options().write(true).share_mode(1).open(&lock).unwrap();
+            let browser = hold(&lock);
             assert!(held(&lock));
             drop(browser);
             assert!(!held(&lock));

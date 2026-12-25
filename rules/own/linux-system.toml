@@ -4,7 +4,7 @@
 
 [[rule]]
 id = "system-rotated-logs"
-title = "Alte Protokolle"
+title = ["Alte Protokolle", "Old logs"]
 area = "system"
 risk = "costs"
 what = ["Alte, gepackte Protokolle, die logrotate schon verdichtet hat", "Old compressed logs that logrotate already packed"]
@@ -16,7 +16,7 @@ source = "https://man7.org/linux/man-pages/man8/logrotate.8.html"
 
 [[rule]]
 id = "system-coredumps"
-title = "Absturzberichte von systemd"
+title = ["Absturzberichte von systemd", "Crash reports of systemd"]
 area = "system"
 risk = "costs"
 what = ["Gespeicherte Speicherabbilder abgestürzter Programme", "Saved memory images of crashed programs"]
@@ -27,7 +27,7 @@ source = "https://www.freedesktop.org/software/systemd/man/latest/systemd-coredu
 
 [[rule]]
 id = "system-crash-reports"
-title = "Absturzberichte der Anwendungen"
+title = ["Absturzberichte der Anwendungen", "Crash reports of programs"]
 area = "system"
 risk = "costs"
 what = ["Gesammelte Absturzberichte von Programmen", "Collected crash reports of programs"]
@@ -38,7 +38,7 @@ source = "https://manpages.debian.org/bookworm/apport/apport.8.en.html"
 
 [[rule]]
 id = "system-support-archives"
-title = "Support-Archive und ABRT-Berichte"
+title = ["Support-Archive und ABRT-Berichte", "Support archives and ABRT reports"]
 area = "system"
 risk = "costs"
 what = ["Archive von sosreport und ABRT-Absturzberichte", "Archives made by sosreport and ABRT crash reports"]

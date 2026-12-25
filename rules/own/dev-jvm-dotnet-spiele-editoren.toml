@@ -1,9 +1,9 @@
 # Entwicklerwerkzeuge: Java, .NET, C/C++ (belegt aus Herstellerdoku)
-# Nicht enthalten: JetBrains (Toolbox liegt im selben Ordner), VS Code, Unity, Unreal, Android Studio und Android SDK (Pfade nicht belegt).
+# JetBrains: nur die genannten Unterordner. LocalHistory daneben ist der lokale Verlauf des Quelltexts und bleibt.
 
 [[rule]]
 id = "gradle-build-cache"
-title = "Gradle Build-Cache"
+title = ["Gradle Build-Cache", "Gradle build cache"]
 area = "developer"
 risk = "safe"
 what = ["Ausgaben früherer Gradle-Builds", "Outputs of earlier Gradle builds"]
@@ -15,7 +15,7 @@ source = "https://docs.gradle.org/current/userguide/directory_layout.html"
 
 [[rule]]
 id = "gradle-dependencies"
-title = "Gradle Abhängigkeiten"
+title = ["Gradle Abhängigkeiten", "Gradle dependencies"]
 area = "developer"
 risk = "costs"
 what = ["Heruntergeladene Java-Bibliotheken für Gradle", "Downloaded Java libraries for Gradle"]
@@ -27,7 +27,7 @@ source = "https://docs.gradle.org/current/userguide/dependency_caching.html"
 
 [[rule]]
 id = "gradle-jars-transforms"
-title = "Gradle Zwischenstände"
+title = ["Gradle Zwischenstände", "Gradle intermediate files"]
 area = "developer"
 risk = "safe"
 what = ["Instrumentierte Jars und Ergebnisse von Artifact-Transforms", "Instrumented jars and artifact transform results"]
@@ -39,7 +39,7 @@ source = "https://docs.gradle.org/current/userguide/directory_layout.html"
 
 [[rule]]
 id = "gradle-daemon"
-title = "Gradle Daemon-Ordner"
+title = ["Gradle Daemon-Ordner", "Gradle daemon folder"]
 area = "developer"
 risk = "safe"
 what = ["Registry und Logs der Gradle-Daemons", "Registry and logs of the Gradle daemons"]
@@ -52,7 +52,7 @@ source = "https://docs.gradle.org/current/userguide/directory_layout.html"
 
 [[rule]]
 id = "maven-repository"
-title = "Maven Repository"
+title = ["Maven Repository", "Maven repository"]
 area = "developer"
 risk = "touchy"
 what = ["Heruntergeladene Java-Bibliotheken und mit mvn install eigene installierte Pakete", "Downloaded Java libraries and your own packages installed with mvn install"]
@@ -63,7 +63,7 @@ source = "https://maven.apache.org/settings.html"
 
 [[rule]]
 id = "flutter-pub-cache"
-title = "Flutter und Dart Pakete"
+title = ["Flutter und Dart Pakete", "Flutter and Dart packages"]
 area = "developer"
 risk = "costs"
 what = ["Heruntergeladene Dart- und Flutter-Pakete", "Downloaded Dart and Flutter packages"]
@@ -76,7 +76,7 @@ source = "https://dart.dev/tools/pub/environment-variables"
 
 [[rule]]
 id = "nuget-packages"
-title = "NuGet Paketordner"
+title = ["NuGet Paketordner", "NuGet packages"]
 area = "developer"
 risk = "costs"
 what = ["Alle NuGet-Pakete, die Projekte geladen haben", "All NuGet packages that projects have loaded"]
@@ -89,7 +89,7 @@ source = "https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-
 
 [[rule]]
 id = "nuget-http-cache"
-title = "NuGet HTTP-Cache"
+title = ["NuGet HTTP-Cache", "NuGet HTTP cache"]
 area = "developer"
 risk = "safe"
 what = ["Zwischenspeicher der Antworten von NuGet-Quellen", "Cached answers from NuGet feeds"]
@@ -102,7 +102,7 @@ source = "https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-
 
 [[rule]]
 id = "nuget-plugins-cache"
-title = "NuGet Plugin-Cache"
+title = ["NuGet Plugin-Cache", "NuGet plugin cache"]
 area = "developer"
 risk = "safe"
 what = ["Ergebnisse der Anfragen an NuGet-Plugins", "Results of requests to NuGet plugins"]
@@ -115,7 +115,7 @@ source = "https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-
 
 [[rule]]
 id = "vcpkg-archives"
-title = "vcpkg Binär-Cache"
+title = ["vcpkg Binär-Cache", "vcpkg binary cache"]
 area = "developer"
 risk = "costs"
 what = ["Fertig gebaute Bibliotheken von vcpkg", "Ready built libraries from vcpkg"]
@@ -127,7 +127,7 @@ source = "https://learn.microsoft.com/en-us/vcpkg/users/binarycaching"
 
 [[rule]]
 id = "nuget-temp"
-title = "NuGet Arbeitsordner"
+title = ["NuGet Arbeitsordner", "NuGet working folder"]
 area = "developer"
 risk = "safe"
 what = ["Arbeitsordner von NuGet für Installation und Restore", "NuGet working folder for installs and restores"]
@@ -138,3 +138,50 @@ env = ["NUGET_SCRATCH"]
 min_age_days = 1
 busy = ["dotnet"]
 source = "https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders"
+
+[[rule]]
+id = "jetbrains-caches"
+title = ["JetBrains (Zwischenspeicher)", "JetBrains (caches)"]
+area = "developer"
+risk = "costs"
+what = ["Zwischenspeicher, Suchindex und Protokolle der JetBrains-Programme", "Caches, search index and logs of the JetBrains programs"]
+after = ["Der Index wird beim nächsten Öffnen neu gebaut, das dauert. Der lokale Verlauf bleibt.", "The index is built again when you open a project, that takes a while. The local history stays."]
+windows = ["%LOCALAPPDATA%/JetBrains/*/caches", "%LOCALAPPDATA%/JetBrains/*/index", "%LOCALAPPDATA%/JetBrains/*/tmp", "%LOCALAPPDATA%/JetBrains/*/jcef_cache", "%LOCALAPPDATA%/JetBrains/*/compile-server"]
+linux = ["$XDG_CACHE_HOME/JetBrains/*/caches", "$XDG_CACHE_HOME/JetBrains/*/index", "$XDG_CACHE_HOME/JetBrains/*/tmp", "$XDG_CACHE_HOME/JetBrains/*/jcef_cache", "$XDG_CACHE_HOME/JetBrains/*/compile-server", "$XDG_CACHE_HOME/JetBrains/*/log", "~/.var/app/*/cache/JetBrains/*/caches", "~/.var/app/*/cache/JetBrains/*/index", "~/.var/app/*/cache/JetBrains/*/tmp", "~/.var/app/*/cache/JetBrains/*/jcef_cache", "~/.var/app/*/cache/JetBrains/*/compile-server", "~/.var/app/*/cache/JetBrains/*/log"]
+busy = ["idea64", "idea", "pycharm64", "pycharm", "webstorm64", "webstorm", "phpstorm64", "phpstorm", "rider64", "rider", "clion64", "clion", "goland64", "goland", "rubymine64", "rubymine", "datagrip64", "datagrip", "rustrover64", "rustrover", "dataspell64", "dataspell"]
+source = "https://www.jetbrains.com/help/idea/directories-used-by-the-ide-to-store-settings-caches-plugins-and-logs.html"
+
+[[rule]]
+id = "android-studio-caches"
+title = ["Android Studio (Zwischenspeicher)", "Android Studio (caches)"]
+area = "developer"
+risk = "costs"
+what = ["Zwischenspeicher, Suchindex und Protokolle von Android Studio", "Caches, search index and logs of Android Studio"]
+after = ["Der Index wird beim nächsten Öffnen neu gebaut, das dauert. Der lokale Verlauf bleibt.", "The index is built again when you open a project, that takes a while. The local history stays."]
+windows = ["%LOCALAPPDATA%/Google/AndroidStudio*/caches", "%LOCALAPPDATA%/Google/AndroidStudio*/index", "%LOCALAPPDATA%/Google/AndroidStudio*/tmp", "%LOCALAPPDATA%/Google/AndroidStudio*/jcef_cache", "%LOCALAPPDATA%/Google/AndroidStudio*/compile-server", "%LOCALAPPDATA%/Google/AndroidStudio*/log"]
+linux = ["$XDG_CACHE_HOME/Google/AndroidStudio*/caches", "$XDG_CACHE_HOME/Google/AndroidStudio*/index", "$XDG_CACHE_HOME/Google/AndroidStudio*/tmp", "$XDG_CACHE_HOME/Google/AndroidStudio*/jcef_cache", "$XDG_CACHE_HOME/Google/AndroidStudio*/compile-server", "$XDG_CACHE_HOME/Google/AndroidStudio*/log"]
+busy = ["studio64", "studio"]
+source = "https://developer.android.com/studio/troubleshoot"
+
+[[rule]]
+id = "coursier-cache"
+title = "Coursier (Scala)"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Pakete von Coursier und sbt", "Downloaded packages of Coursier and sbt"]
+after = ["Das nächste Bauen lädt sie neu.", "The next build downloads them again."]
+windows = ["%LOCALAPPDATA%/Coursier/Cache/v1"]
+linux = ["$XDG_CACHE_HOME/coursier/v1"]
+env = ["COURSIER_CACHE"]
+source = "https://get-coursier.io/docs/cache"
+
+[[rule]]
+id = "ivy-cache"
+title = "Apache Ivy"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Pakete von Ivy und sbt", "Downloaded packages of Ivy and sbt"]
+after = ["Das nächste Bauen lädt sie neu.", "The next build downloads them again."]
+windows = ["%USERPROFILE%/.ivy2/cache"]
+linux = ["~/.ivy2/cache"]
+source = "https://ant.apache.org/ivy/history/latest-milestone/settings/caches.html"

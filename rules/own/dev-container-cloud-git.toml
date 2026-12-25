@@ -8,8 +8,10 @@ area = "developer"
 risk = "safe"
 what = ["Heruntergeladene Chart-Indizes und Chart-Archive", "Downloaded chart indexes and chart archives"]
 after = ["Das nächste helm repo update oder install lädt sie neu.", "The next helm repo update or install loads them again."]
+windows = ["%TEMP%/helm"]
 linux = ["~/.cache/helm/repository", "~/.cache/helm/content"]
-source = "https://helm.sh/docs/helm/helm_env/"
+env = ["HELM_CACHE_HOME/repository", "HELM_CACHE_HOME/content"]
+source = "https://helm.sh/docs/helm/helm/"
 
 [[rule]]
 id = "pre-commit-hooks"
@@ -18,13 +20,14 @@ area = "developer"
 risk = "safe"
 what = ["Heruntergeladene Hook-Umgebungen je Repo-Revision", "Downloaded hook environments per repo revision"]
 after = ["Der nächste Commit baut sie neu.", "The next commit builds them again."]
+windows = ["%USERPROFILE%/.cache/pre-commit"]
 linux = ["$XDG_CACHE_HOME/pre-commit"]
 env = ["PRE_COMMIT_HOME"]
 source = "https://pre-commit.com/"
 
 [[rule]]
 id = "terraform-plugin-cache"
-title = "Terraform Plugin-Cache"
+title = ["Terraform Plugin-Cache", "Terraform plugin cache"]
 area = "developer"
 risk = "safe"
 what = ["Provider-Dateien, die Terraform sonst je Projekt neu lädt", "Provider files Terraform would otherwise download again for each project"]
@@ -34,7 +37,7 @@ source = "https://developer.hashicorp.com/terraform/cli/config/config-file"
 
 [[rule]]
 id = "ansible-tmp"
-title = "Ansible Zwischenablage"
+title = ["Ansible Zwischenablage", "Ansible temporary files"]
 area = "developer"
 risk = "safe"
 what = ["Temporäre Dateien von Ansible-Läufen", "Temporary files of Ansible runs"]
@@ -45,7 +48,7 @@ source = "https://docs.ansible.com/ansible/latest/reference_appendices/config.ht
 
 [[rule]]
 id = "vagrant-boxes"
-title = "Vagrant Boxen"
+title = ["Vagrant Boxen", "Vagrant boxes"]
 area = "developer"
 risk = "costs"
 what = ["Heruntergeladene Basis-Images für Vagrant-VMs", "Downloaded base images for Vagrant VMs"]
@@ -57,7 +60,7 @@ source = "https://developer.hashicorp.com/vagrant/docs/other/environmental-varia
 
 [[rule]]
 id = "packer-cache"
-title = "Packer Cache"
+title = ["Packer Cache", "Packer cache"]
 area = "developer"
 risk = "costs"
 what = ["Heruntergeladene Basis-ISOs und Plugins für Packer", "Downloaded base ISOs and plugins for Packer"]

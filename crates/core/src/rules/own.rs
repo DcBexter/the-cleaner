@@ -1,11 +1,10 @@
 //! Our own rules from `rules/own`, reviewed and built into the program. They delete for good.
 
 use super::paths::{all, all_below};
-use super::{Draft, add, area, pair, par_map, risk};
+use super::{Draft, Title, add, area, pair, par_map, risk};
 use crate::context::{self, Context};
 use crate::finding::{Change, FileSet, Fixed, Spared, Way, wildcard};
 use crate::places;
-use crate::text::Text;
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -31,7 +30,7 @@ struct File {
 #[serde(deny_unknown_fields)]
 struct Rule {
     id: String,
-    title: String,
+    title: Title,
     area: String,
     risk: String,
     what: Vec<String>,
@@ -127,7 +126,7 @@ fn draft(cx: &Context, rule: &Rule) -> Result<Draft, Why> {
         id: format!("own:{}", rule.id),
         area: area(&rule.area).ok_or(Why::Broken)?,
         risk: risk(&rule.risk).ok_or(Why::Broken)?,
-        title: Text::same(&rule.title),
+        title: rule.title.text(),
         what: pair(&rule.what).ok_or(Why::Broken)?,
         after: pair(&rule.after).ok_or(Why::Broken)?,
         source: Some(rule.source.clone()),
@@ -138,6 +137,7 @@ fn draft(cx: &Context, rule: &Rule) -> Result<Draft, Why> {
         command: command(cx, rule, &sets),
         sets,
         changes,
+        app: None,
     })
 }
 

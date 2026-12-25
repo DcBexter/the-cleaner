@@ -139,7 +139,6 @@ const OPEN_WINDOWS: &[&str] = &[
     "Panther",
     "pchealth/ERRORREP",
     "Prefetch",
-    "SoftwareDistribution/DataStore/Logs",
     "SoftwareDistribution/Download",
     "ServiceProfiles/LocalService/AppData/Local/CrashDumps",
     "ServiceProfiles/LocalService/AppData/Local/FontCache",

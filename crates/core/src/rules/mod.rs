@@ -28,6 +28,10 @@ mod ask {
     pub fn recycle_bins() -> Vec<String> {
         Vec::new()
     }
+
+    pub fn app_title(_family: &str) -> Option<String> {
+        None
+    }
 }
 
 use crate::claims::Claims;
@@ -36,6 +40,7 @@ use crate::finding::{Area, Change, FileSet, Finding, Fixed, Part, Plan, Risk, wa
 use crate::places;
 use crate::sweep;
 use crate::text::{Text, t};
+use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
@@ -158,6 +163,22 @@ struct Draft {
     /// Instead of deleting the files. They are measured then, and the command decides what goes.
     command: Option<Fixed>,
     changes: Vec<Change>,
+    /// What `{app}` in the texts stands for
+    app: Option<App>,
+}
+
+/// A program that was found by how its folder looks.
+#[derive(Clone, Debug)]
+struct App {
+    name: String,
+    /// An app of the Store: Windows knows a better name, but it takes a moment to ask.
+    family: Option<String>,
+}
+
+impl App {
+    fn title(&self) -> String {
+        self.family.as_deref().and_then(ask::app_title).unwrap_or_else(|| self.name.clone())
+    }
 }
 
 impl Draft {
@@ -196,7 +217,12 @@ impl Draft {
                 out.push(finding);
             }
         }
+        let app = self.app.as_ref().filter(|_| !out.is_empty()).map(App::title);
         for finding in &mut out {
+            for text in [&mut finding.title, &mut finding.what, &mut finding.after] {
+                let Some(app) = &app else { break };
+                *text = t(&text.de.replace("{app}", app), &text.en.replace("{app}", app));
+            }
             finding.source.clone_from(&self.source);
             finding.busy.clone_from(&self.busy);
             finding.admin |= self.admin;
@@ -276,6 +302,23 @@ fn pair(values: &[String]) -> Option<Text> {
     match values {
         [de, en] if !de.trim().is_empty() && !en.trim().is_empty() => Some(t(de, en)),
         _ => None,
+    }
+}
+
+/// The title of a rule: the name of a program, or a text in both languages.
+#[derive(Clone, Deserialize)]
+#[serde(untagged)]
+enum Title {
+    Name(String),
+    Both([String; 2]),
+}
+
+impl Title {
+    fn text(&self) -> Text {
+        match self {
+            Self::Name(name) => Text::same(name),
+            Self::Both([de, en]) => t(de, en),
+        }
     }
 }
 

@@ -3,7 +3,7 @@
 
 [[rule]]
 id = "cargo-registry"
-title = "Rust Cargo Registry"
+title = ["Rust Cargo Registry", "Rust Cargo registry"]
 area = "developer"
 risk = "safe"
 what = ["Heruntergeladene Rust-Pakete und Git-Abhängigkeiten", "Downloaded Rust packages and git dependencies"]
@@ -41,7 +41,7 @@ source = "https://raw.githubusercontent.com/mozilla/sccache/main/docs/Local.md"
 
 [[rule]]
 id = "go-build-cache"
-title = "Go Build-Cache"
+title = ["Go Build-Cache", "Go build cache"]
 area = "developer"
 risk = "safe"
 what = ["Kompilierte Go-Pakete", "Compiled Go packages"]
@@ -54,7 +54,7 @@ source = "https://pkg.go.dev/cmd/go"
 
 [[rule]]
 id = "ghcup-cache"
-title = "Haskell ghcup Cache"
+title = ["Haskell ghcup Cache", "Haskell ghcup cache"]
 area = "developer"
 risk = "safe"
 what = ["Heruntergeladene Archive von ghcup", "Downloaded archives from ghcup"]
@@ -65,7 +65,7 @@ source = "https://www.haskell.org/ghcup/guide/"
 
 [[rule]]
 id = "opam-download-cache"
-title = "OCaml opam Download-Cache"
+title = ["OCaml opam Download-Cache", "OCaml opam download cache"]
 area = "developer"
 risk = "safe"
 what = ["Heruntergeladene Quellpakete von opam", "Downloaded source packages from opam"]
@@ -77,7 +77,7 @@ source = "https://opam.ocaml.org/doc/man/opam-clean.html"
 
 [[rule]]
 id = "composer-cache"
-title = "PHP Composer Cache"
+title = ["PHP Composer Cache", "PHP Composer cache"]
 area = "developer"
 risk = "safe"
 what = ["Heruntergeladene PHP-Pakete und Metadaten", "Downloaded PHP packages and metadata"]
@@ -90,7 +90,7 @@ source = "https://getcomposer.org/doc/03-cli.md"
 
 [[rule]]
 id = "homebrew-cache"
-title = "Homebrew Download-Cache"
+title = ["Homebrew Download-Cache", "Homebrew download cache"]
 area = "developer"
 risk = "safe"
 what = ["Heruntergeladene Flaschen und Quellarchive von Homebrew", "Downloaded bottles and source archives from Homebrew"]
@@ -101,7 +101,7 @@ source = "https://docs.brew.sh/Manpage"
 
 [[rule]]
 id = "conan-2"
-title = "Conan 2 Paket-Cache"
+title = ["Conan 2 Paket-Cache", "Conan 2 package cache"]
 area = "developer"
 risk = "costs"
 what = ["Heruntergeladene Conan-Pakete und Rezept-Cache", "Downloaded Conan packages and recipe cache"]
@@ -113,7 +113,7 @@ source = "https://docs.conan.io/2/reference/environment.html"
 
 [[rule]]
 id = "mise-cache"
-title = "mise Cache"
+title = ["mise Cache", "mise cache"]
 area = "developer"
 risk = "safe"
 what = ["Downloads und Zwischendateien von mise", "Downloads and temporary files of mise"]
@@ -125,7 +125,7 @@ source = "https://mise.jdx.dev/directories.html"
 
 [[rule]]
 id = "npm-cache"
-title = "npm Download-Cache"
+title = ["npm Download-Cache", "npm download cache"]
 area = "developer"
 risk = "safe"
 what = ["Heruntergeladene npm-Pakete und Metadaten", "Downloaded npm packages and metadata"]
@@ -138,7 +138,7 @@ source = "https://docs.npmjs.com/cli/v10/commands/npm-cache"
 
 [[rule]]
 id = "npm-npx-logs"
-title = "npm npx und Protokolle"
+title = ["npm npx und Protokolle", "npm npx and logs"]
 area = "developer"
 risk = "safe"
 what = ["Pakete, die npx nur zum Ausführen geladen hat, und Protokolle von npm", "Packages npx downloaded only to run them, and logs of npm"]
@@ -151,7 +151,7 @@ source = "https://docs.npmjs.com/cli/v10/commands/npm-cache"
 
 [[rule]]
 id = "pip-cache"
-title = "pip Cache"
+title = ["pip Cache", "pip cache"]
 area = "developer"
 risk = "safe"
 what = ["Heruntergeladene Python-Pakete von pip", "Downloaded Python packages from pip"]
@@ -164,7 +164,7 @@ source = "https://pip.pypa.io/en/stable/topics/caching/"
 
 [[rule]]
 id = "uv-cache"
-title = "uv Cache"
+title = ["uv Cache", "uv cache"]
 area = "developer"
 risk = "safe"
 what = ["Python-Paket-Cache des Installers uv", "Python package cache of the uv installer"]
@@ -177,7 +177,7 @@ source = "https://docs.astral.sh/uv/concepts/cache/"
 
 [[rule]]
 id = "gradle-caches"
-title = "Gradle Caches"
+title = ["Gradle Caches", "Gradle caches"]
 area = "developer"
 risk = "touchy"
 what = ["Heruntergeladene Abhängigkeiten und Build-Caches von Gradle", "Downloaded dependencies and build caches of Gradle"]
@@ -186,3 +186,48 @@ windows = ["%USERPROFILE%/.gradle/caches"]
 linux = ["~/.gradle/caches"]
 env = ["GRADLE_USER_HOME/caches"]
 source = "https://docs.gradle.org/current/userguide/directory_layout.html"
+
+[[rule]]
+id = "scoop-cache"
+title = "Scoop"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Installationsdateien von Scoop", "Downloaded installers of Scoop"]
+after = ["Scoop lädt sie bei einer neuen Installation wieder.", "Scoop downloads them again for a new install."]
+windows = ["%USERPROFILE%/scoop/cache"]
+env = ["SCOOP_CACHE", "SCOOP/cache"]
+source = "https://github.com/ScoopInstaller/Scoop/wiki/Scoop-Folder-Layout"
+
+[[rule]]
+id = "bazel-cache"
+title = "Bazel"
+area = "developer"
+risk = "costs"
+what = ["Ergebnisse und Pakete aller Bauvorgänge von Bazel", "Results and packages of all Bazel builds"]
+after = ["Der nächste Bau fängt von vorn an.", "The next build starts from the beginning."]
+windows = ["%USERPROFILE%/_bazel_*"]
+linux = ["$XDG_CACHE_HOME/bazel"]
+busy = ["bazel"]
+source = "https://bazel.build/remote/output-directories"
+
+[[rule]]
+id = "zig-cache"
+title = "Zig"
+area = "developer"
+risk = "safe"
+what = ["Zwischenspeicher von Zig", "Cache of Zig"]
+after = ["Zig baut ihn beim nächsten Übersetzen neu auf.", "Zig builds it again with the next compile."]
+windows = ["%LOCALAPPDATA%/zig"]
+linux = ["$XDG_CACHE_HOME/zig"]
+env = ["ZIG_GLOBAL_CACHE_DIR"]
+source = "https://raw.githubusercontent.com/ziglang/zig/master/src/introspect.zig"
+
+[[rule]]
+id = "cabal-packages"
+title = ["Haskell Cabal (Pakete)", "Haskell Cabal (packages)"]
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Pakete von Cabal", "Downloaded packages of Cabal"]
+after = ["Das nächste „cabal update“ lädt sie neu.", "The next “cabal update” downloads them again."]
+linux = ["$XDG_CACHE_HOME/cabal/packages", "~/.cabal/packages"]
+source = "https://cabal.readthedocs.io/en/stable/config.html"

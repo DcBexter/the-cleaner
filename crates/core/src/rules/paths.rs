@@ -179,6 +179,11 @@ pub fn all_below(cx: &Context, base: &Path, rest: &str) -> Vec<PathBuf> {
     below(cx, base, rest, false)
 }
 
+/// Like [`all_below`], folders only.
+pub fn folders_below(cx: &Context, base: &Path, rest: &str) -> Vec<PathBuf> {
+    below(cx, base, rest, true)
+}
+
 fn below(cx: &Context, base: &Path, rest: &str, only_folders: bool) -> Vec<PathBuf> {
     let mut walk = Walk { cx, limit: usize::MAX, only_folders, out: Vec::new() };
     let base = written_out(base);

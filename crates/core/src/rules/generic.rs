@@ -1,12 +1,12 @@
 //! Generic rules from `rules/generic.toml`: caches known by how a folder is built instead of by the name of the program.
 //! A folder only counts when its proof lies there. That covers programs no list knows.
 
-use super::paths::folders_wide;
-use super::{Draft, area, pair, par_map, risk};
+use super::paths::{folders_below, folders_wide};
+use super::{App, Draft, Title, area, pair, par_map, risk};
 use crate::context::Context;
 use crate::finding::{FileSet, Way};
-use crate::text::Text;
 use serde::Deserialize;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,17 +15,19 @@ use std::time::SystemTime;
 
 const FILE: &str = include_str!("../../../../rules/generic.toml");
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
     generic: Vec<Rule>,
+    /// What a program is called whose folder has a name nobody knows, by that name in lower case
+    names: HashMap<String, String>,
 }
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rule {
     id: String,
-    title: String,
+    title: Title,
     area: String,
     risk: String,
     what: Vec<String>,
@@ -37,7 +39,7 @@ struct Rule {
     /// Files or folders that must lie in the folder that was found (`../Update.exe`: beside it)
     #[serde(default)]
     proof: Vec<String>,
-    /// These subfolders go (`Default/Cache`). Without the list it is the folder itself.
+    /// These subfolders go (`Default/Cache`, `Partitions/*/Cache`). Without the list it is the folder itself.
     #[serde(default)]
     folders: Vec<String>,
     /// Only these files in the folder, not the folder
@@ -46,15 +48,24 @@ struct Rule {
     /// The newest folder of a row stays (what Squirrel leaves behind)
     #[serde(default)]
     keep_newest: bool,
+    #[serde(default)]
+    min_age_days: u32,
+    /// Into the recycle bin: somebody may have something of their own there
+    #[serde(default)]
+    bin: bool,
     /// Names of folders, or ends of paths such as `Google/Chrome/User Data`, that are never reported
     #[serde(default)]
     not: Vec<String>,
     source: String,
 }
 
+fn file() -> &'static File {
+    static RULES: OnceLock<File> = OnceLock::new();
+    RULES.get_or_init(|| toml::from_str(FILE).unwrap_or_default())
+}
+
 fn rules() -> &'static [Rule] {
-    static RULES: OnceLock<Vec<Rule>> = OnceLock::new();
-    RULES.get_or_init(|| toml::from_str::<File>(FILE).map(|f| f.generic).unwrap_or_default())
+    &file().generic
 }
 
 pub(super) fn drafts(cx: &Context) -> Vec<Draft> {
@@ -68,9 +79,7 @@ fn drafts_of(cx: &Context, rule: &Rule) -> Vec<Draft> {
         par_map(patterns, |pattern| Some(folders_wide(cx, pattern))).into_iter().flatten().collect();
     hits.retain(|folder| seen.insert(folder.clone()) && !excluded(rule, folder));
     hits = par_map(&hits, |folder| rule.proof.iter().all(|p| is_there(&folder.join(p))).then(|| folder.clone()));
-    if rule.keep_newest {
-        drop_newest(&mut hits);
-    }
+    let newest_first = if rule.keep_newest { drop_newest(&mut hits) } else { Vec::new() };
     // One finding for each program, also when it has several such folders.
     let mut out: Vec<Draft> = Vec::new();
     let mut known: HashMap<String, usize> = HashMap::new();
@@ -81,19 +90,23 @@ fn drafts_of(cx: &Context, rule: &Rule) -> Vec<Draft> {
             deep: rule.only.is_empty(),
             // An old version goes with its folder, a cache keeps its own.
             whole: rule.keep_newest,
-            ..FileSet::all(folder.clone(), Way::ForGood)
+            older_than_days: (rule.min_age_days > 0).then_some(rule.min_age_days),
+            ..FileSet::all(folder.clone(), if rule.bin { Way::Bin } else { Way::ForGood })
         };
         let sets: Vec<FileSet> = if rule.folders.is_empty() {
             vec![set]
         } else {
-            let subfolders =
-                rule.folders.iter().map(|sub| folder.join(sub)).filter(|sub| is_there(sub) && sub.is_dir());
+            let subfolders = rule.folders.iter().flat_map(|sub| folders_below(cx, &folder, sub));
             subfolders.map(|folder| FileSet { folder, ..set.clone() }).collect()
         };
-        let id = format!("generic:{}:{app}", rule.id);
+        // Some programs write themselves with a capital letter in one place and without in another.
+        let id = format!("generic:{}:{}", rule.id, app.to_lowercase());
         if let Some(&index) = known.get(&id) {
             out[index].sets.extend(sets);
-        } else if let Some(draft) = draft(rule, &app, &id, sets) {
+        } else if let Some(mut draft) = draft(rule, app_of(&folder, app), &id, sets) {
+            if rule.keep_newest {
+                draft.busy = programs_in(cx, folder.parent(), &newest_first);
+            }
             known.insert(id, out.len());
             out.push(draft);
         }
@@ -101,15 +114,14 @@ fn drafts_of(cx: &Context, rule: &Rule) -> Vec<Draft> {
     out
 }
 
-fn draft(rule: &Rule, app: &str, id: &str, sets: Vec<FileSet>) -> Option<Draft> {
-    let fill = |values: &[String]| pair(&values.iter().map(|v| v.replace("{app}", app)).collect::<Vec<_>>());
+fn draft(rule: &Rule, app: App, id: &str, sets: Vec<FileSet>) -> Option<Draft> {
     Some(Draft {
         id: id.to_owned(),
         area: area(&rule.area)?,
         risk: risk(&rule.risk)?,
-        title: Text::same(rule.title.replace("{app}", app)),
-        what: fill(&rule.what)?,
-        after: fill(&rule.after)?,
+        title: rule.title.text(),
+        what: pair(&rule.what)?,
+        after: pair(&rule.after)?,
         source: Some(rule.source.clone()),
         reviewed: true,
         fresh: false,
@@ -118,26 +130,62 @@ fn draft(rule: &Rule, app: &str, id: &str, sets: Vec<FileSet>) -> Option<Draft> 
         sets,
         command: None,
         changes: Vec::new(),
+        app: Some(app),
     })
 }
 
-/// Takes the newest folder of every row (same parent) off the list, so the version in use stays.
-fn drop_newest(hits: &mut Vec<PathBuf>) {
-    let mut newest: HashMap<PathBuf, ((Vec<u64>, SystemTime), PathBuf)> = HashMap::new();
-    for folder in hits.iter() {
-        let Some(parent) = folder.parent() else { continue };
-        // The number in the name says more than the date: an older version may have been touched later.
-        let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let number = name.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect();
+/// Takes the newest folder of every row (same parent) off the list, so the version in use stays. All folders there were
+/// come back, the newest first.
+fn drop_newest(hits: &mut Vec<PathBuf>) -> Vec<PathBuf> {
+    // The number in the name says more than the date: an older version may have been touched later.
+    hits.sort_by_cached_key(|folder| {
         let changed = fs::metadata(folder).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
-        let rank = (number, changed);
-        let entry = newest.entry(parent.to_path_buf()).or_insert_with(|| (rank.clone(), folder.clone()));
-        if rank > entry.0 {
-            *entry = (rank, folder.clone());
+        Reverse((version(&folder.file_name().unwrap_or_default().to_string_lossy()), changed))
+    });
+    let all = hits.clone();
+    let mut seen = HashSet::new();
+    hits.retain(|folder| !seen.insert(folder.parent().map(Path::to_path_buf)));
+    all
+}
+
+/// The order of `app-3.4.0`: the numbers, then a finished one before `3.4.0-beta2`, then `beta10` before `beta2`.
+fn version(name: &str) -> (Vec<u64>, bool, Vec<(String, u64)>) {
+    let name = name.trim_start_matches(|c: char| !c.is_ascii_digit()).to_lowercase();
+    let (numbers, early) = name.split_once('-').unwrap_or((&name, ""));
+    let numbers = numbers.split('.').map(|part| part.parse().unwrap_or(0)).collect();
+    let mut words: Vec<(String, u64)> = vec![Default::default()];
+    for letter in early.chars() {
+        let last = words.len() - 1;
+        match letter.to_digit(10) {
+            Some(digit) => words[last].1 = words[last].1.saturating_mul(10).saturating_add(digit.into()),
+            // A word after a number begins the next pair.
+            None if words[last].1 > 0 => words.push((letter.to_string(), 0)),
+            None => words[last].0.push(letter),
         }
     }
-    let stay: HashSet<PathBuf> = newest.into_values().map(|(_, folder)| folder).collect();
-    hits.retain(|folder| !stay.contains(folder));
+    (numbers, early.is_empty(), words)
+}
+
+/// The programs in the folders of all versions and the one above. An update puts the new version beside the old one while
+/// that is still running.
+fn programs_in(cx: &Context, above: Option<&Path>, versions: &[PathBuf]) -> Vec<String> {
+    // Many programs bring these along, one that runs may belong to any of them.
+    const HELPERS: &[&str] = &["update", "squirrel", "crashpad_handler", "elevate"];
+    let versions = versions.iter().map(PathBuf::as_path).filter(|folder| folder.parent() == above);
+    let mut names = Vec::new();
+    for folder in above.into_iter().chain(versions) {
+        for entry in cx.listing(folder).iter().filter(|entry| !entry.is_dir) {
+            let name = entry.name.to_string_lossy().into_owned();
+            let Some(stem) = name.get(..name.len().saturating_sub(4)).filter(|_| name.to_lowercase().ends_with(".exe"))
+            else {
+                continue;
+            };
+            if !HELPERS.contains(&stem.to_lowercase().as_str()) && !names.iter().any(|n| n == stem) {
+                names.push(stem.to_owned());
+            }
+        }
+    }
+    names
 }
 
 fn is_there(path: &Path) -> bool {
@@ -168,6 +216,9 @@ const LAYOUT: &[&str] = &[
     "common",
     "current",
     "default",
+    "editor",
+    "webview",
+    "webview2",
 ];
 
 /// The name for `{app}`. That is the folder, or the first one above that is not only a part of the layout. For packages
@@ -180,8 +231,7 @@ fn app_name(folder: &Path) -> String {
         names.get(at + above.len()).cloned()
     };
     if let Some(package) = after(&["AppData", "Local", "Packages"]) {
-        // Microsoft.WindowsStore_8wekyb3d8bbwe: the end is the number of the publisher.
-        return package.rsplit_once('_').map_or(package.clone(), |(name, _)| name.to_owned());
+        return without_publisher(&package).to_owned();
     }
     if let Some(package) = after(&[".var", "app"]).or_else(|| after(&["snap"])) {
         return package;
@@ -189,7 +239,25 @@ fn app_name(folder: &Path) -> String {
     let is_layout = |name: &str| {
         LAYOUT.contains(&name.to_lowercase().as_str()) || name.starts_with("app-") || name.starts_with("webcache")
     };
-    names.iter().rev().find(|name| !is_layout(name)).cloned().unwrap_or_default()
+    let name = names.iter().rev().find(|name| !is_layout(name)).map_or("", |name| without_publisher(name));
+    // Some use the name of their program file.
+    name.strip_suffix(".exe").unwrap_or(name).to_owned()
+}
+
+/// `Microsoft.WindowsStore_8wekyb3d8bbwe` without the number of the publisher at the end.
+fn without_publisher(name: &str) -> &str {
+    let is_number = |end: &str| end.len() == 13 && end.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    name.rsplit_once('_').filter(|(_, end)| is_number(end)).map_or(name, |(name, _)| name)
+}
+
+/// What people call the program: from our short list, otherwise the folder. For an app of the Store Windows knows it.
+fn app_of(folder: &Path, name: String) -> App {
+    if let Some(known) = file().names.get(&name.to_lowercase()) {
+        return App { name: known.clone(), family: None };
+    }
+    let parts = folder.iter().map(|part| part.to_string_lossy());
+    let family = parts.into_iter().find(|part| without_publisher(part) == name && part.len() > name.len());
+    App { family: family.map(|family| family.into_owned()), name }
 }
 
 /// Does another module or rule take care of this folder? By its name or the end of its path.
@@ -206,6 +274,7 @@ mod tests {
     #[test]
     fn no_rule_is_missing_and_every_one_is_sound() {
         assert_eq!(rules().len(), FILE.matches("[[generic]]").count(), "the file does not parse");
+        assert!(file().names.keys().all(|name| *name == name.to_lowercase()));
         for rule in rules() {
             assert!(area(&rule.area).is_some() && risk(&rule.risk).is_some(), "{}", rule.id);
             assert!(
@@ -228,7 +297,13 @@ mod tests {
                 };
                 let mut folder = dir.path().to_path_buf();
                 folder.extend(rest.split('/').filter(|p| !p.is_empty()).map(|p| p.replace('*', "5.0")));
-                let below = rule.folders.first().map_or(folder.clone(), |sub| folder.join(sub));
+                for sub in &rule.folders {
+                    let below = folder.join(sub.replace('*', "x"));
+                    fs::create_dir_all(&below).unwrap();
+                    write_fixture(&below.join("one more"), "content");
+                }
+                let more = rule.folders.len() as u64;
+                let below = rule.folders.first().map_or(folder.clone(), |sub| folder.join(sub.replace('*', "x")));
                 fs::create_dir_all(&below).unwrap();
                 let file = rule.only.first().map_or("a.bin".to_owned(), |only| only.replace('*', "x"));
                 write_fixture(&below.join(file), "content");
@@ -251,7 +326,7 @@ mod tests {
                         write_fixture(&folder.join(proof), "");
                     }
                 }
-                let expected = 1 + u64::from(rule.proof.iter().any(|p| p == "Player.log"));
+                let expected = 1 + more + u64::from(rule.proof.iter().any(|p| p == "Player.log"));
                 assert_eq!(count(), expected, "{}: {raw}", rule.id);
             }
         }
@@ -269,6 +344,9 @@ mod tests {
             ("/h/Documents/Unreal Projects/Game/Saved/Logs", "Game"),
             ("/h/AppData/Local/Foo/Saved/webcache_7727", "Foo"),
             ("/h/.cache/some", "some"),
+            ("/h/AppData/Local/some_pzs8sxrjxfjjc", "some"),
+            ("/h/AppData/Local/some app.exe/EBWebView", "some app"),
+            ("/h/AppData/Local/some_other_name", "some_other_name"),
         ] {
             assert_eq!(app_name(Path::new(folder)), name, "{folder}");
         }
@@ -276,10 +354,31 @@ mod tests {
 
     #[test]
     fn the_newest_version_stays_by_its_number() {
+        let left = |names: &[&str]| {
+            let mut hits: Vec<_> = names.iter().map(|name| Path::new("/x").join(name)).collect();
+            drop_newest(&mut hits);
+            hits.iter().map(|folder| folder.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(left(&["app-1.2.0", "app-1.10.0", "app-1.9.0"]), ["app-1.9.0", "app-1.2.0"]);
+        assert_eq!(left(&["app-3.4.0-beta2", "app-3.4.0"]), ["app-3.4.0-beta2"], "a finished one is newer");
+        assert_eq!(left(&["app-3.4.0-beta2", "app-3.4.0-beta10", "app-3.3.9"]), ["app-3.4.0-beta2", "app-3.3.9"]);
+        assert_eq!(left(&["app-3.4.1-alpha1", "app-3.4.0"]), ["app-3.4.0"]);
+        assert!(version("app-1.0.0-rc.1") > version("app-1.0.0-beta.9"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_old_version_waits_for_the_program_and_goes_into_the_bin() {
         let dir = tempfile::tempdir().unwrap();
-        let mut hits: Vec<_> = ["app-1.10.0", "app-1.9.0", "app-1.2.0"].iter().map(|n| dir.path().join(n)).collect();
-        hits.iter().rev().for_each(|folder| fs::create_dir_all(folder).unwrap());
-        drop_newest(&mut hits);
-        assert_eq!(hits, [dir.path().join("app-1.9.0"), dir.path().join("app-1.2.0")]);
+        for file in ["Tool/Update.exe", "Tool/app-1.0.0/Tool.exe", "Tool/app-1.1.0/Tool.exe", "Tool/app-1.1.0/Squirrel.exe"] {
+            let path = dir.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            write_fixture(&path, "content");
+        }
+        let cx = Context::fake(&[("LOCALAPPDATA", dir.path().to_str().unwrap())], &[]);
+        let rule = rules().iter().find(|rule| rule.keep_newest).unwrap();
+        let drafts = drafts_of(&cx, rule);
+        assert_eq!((drafts.len(), &drafts[0].busy), (1, &vec!["Tool".to_owned()]));
+        assert!(drafts[0].sets.iter().all(|set| set.folder.ends_with("app-1.0.0") && set.way == Way::Bin));
     }
 }

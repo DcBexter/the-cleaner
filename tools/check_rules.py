@@ -73,10 +73,17 @@ DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
 
 errors = []
 counts = {}
+NAMES = set()
 
 
 def err(path, msg):
     errors.append(f"{path}: {msg}")
+
+
+def winapp_names():
+    if not NAMES:
+        NAMES.update(e["name"] for e in read_ini())
+    return NAMES
 
 
 def norm(p):
@@ -144,8 +151,13 @@ def check_table(path, table, entry, seen_ids):
         src = entry.get("source")
         if table != "project" and (not isinstance(src, str) or not src.strip()):
             err(path, f"{table} {eid}: source is required")
-        if isinstance(src, str) and src.startswith("http://"):
-            err(path, f"{table} {eid}: source must use https")
+        if table != "project" and isinstance(src, str) and not src.startswith("https://") \
+                and not (src.startswith("Winapp2: ") and src[9:] in winapp_names()):
+            err(path, f"{table} {eid}: source must be an https address or 'Winapp2: <entry>' ({src})")
+    title = entry.get("title")
+    if table in ("rule", "generic") and not (isinstance(title, str) or (
+            isinstance(title, list) and len(title) == 2 and all(isinstance(t, str) and t.strip() for t in title))):
+        err(path, f"{table} {eid}: title must be a name or [deutsch, englisch]")
     for key in PLACE_KEYS:
         for value in entry.get(key, []) if isinstance(entry.get(key), list) else []:
             check_place(path, table, entry, key, value)

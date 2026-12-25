@@ -647,6 +647,7 @@ fn plan(cx: &Context, registry: &Registry, rules: &Rules, entry: Entry, fresh: b
             sets,
             command: None,
             changes,
+            app: None,
         })
         .collect()
 }
