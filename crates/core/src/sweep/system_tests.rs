@@ -20,6 +20,7 @@ fn there_and_back<T: PartialEq + Debug>(change: Change, state: impl Fn() -> T) {
     let text = t("", "");
     let plan = Plan::Changes(vec![change]);
     let finding = Finding::new("own:test", Area::System, Risk::Touchy, Text::same("Test"), text.clone(), text, plan);
+    let _shared = journal::REAL.read();
     let unused = tempfile::tempdir().unwrap();
     let journal = Journal::new(unused.path().join("history"), true);
 

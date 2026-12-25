@@ -90,6 +90,10 @@ pub struct Journal {
     ready: OnceLock<()>,
 }
 
+/// For tests that use the folder of the administrators, which is one for all: who clears it takes it alone.
+#[cfg(test)]
+pub(crate) static REAL: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 impl Journal {
     /// `log` switches the log off. Backups are still made, otherwise nothing could be undone. With administrator
     /// rights `dir` is not used, but the folder of the administrators.
