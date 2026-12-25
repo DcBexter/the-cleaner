@@ -8,6 +8,7 @@ mod changes;
 mod command;
 pub(crate) mod files;
 pub(crate) mod registry;
+pub(crate) mod rights;
 mod rows;
 mod services;
 mod tasks;
@@ -53,8 +54,8 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
             Outcome::stuck(t("Abgebrochen, nichts mehr angefasst", "Cancelled, nothing more touched"))
         } else if finding.admin && !context::is_elevated() {
             Outcome::stuck(t("Braucht Adminrechte", "Needs administrator rights"))
-        } else if let Some(program) = running(finding, &mut processes) {
-            Outcome::stuck(t(&format!("{program} läuft noch"), &format!("{program} is still running")))
+        } else if let Some(why) = running(finding, &mut processes) {
+            Outcome::stuck(why)
         } else {
             apply(finding, journal, report.run, &mut backups, progress)
         };
@@ -86,12 +87,12 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
     report
 }
 
-/// For so long the list of processes serves the next findings too. Asking takes some milliseconds, with many processes
-/// more, and hundreds of small findings may follow each other.
-const FRESH: Duration = Duration::from_millis(200);
+/// For so long the list of processes serves the next findings too: it takes some milliseconds, and hundreds of small
+/// findings may follow each other.
+const FRESH: Duration = Duration::from_millis(50);
 
-/// The first program that has to be closed and is not. Asked right before the work, not at the search.
-fn running<'a>(finding: &'a Finding, processes: &mut Option<(Instant, HashSet<String>)>) -> Option<&'a str> {
+/// Why this finding has to wait: a program it belongs to is open. Asked right before the work, not at the search.
+fn running(finding: &Finding, processes: &mut Option<(Instant, HashSet<String>)>) -> Option<Text> {
     if finding.busy.is_empty() {
         return None;
     }
@@ -99,7 +100,16 @@ fn running<'a>(finding: &'a Finding, processes: &mut Option<(Instant, HashSet<St
         *processes = Some((Instant::now(), context::running_now()));
     }
     let (_, now) = processes.as_ref()?;
-    finding.busy.iter().find(|program| context::is_running(now, program)).map(String::as_str)
+    in_use(&finding.busy, now)
+}
+
+fn in_use(busy: &[String], now: &HashSet<String>) -> Option<Text> {
+    // This program itself is always there. So nobody told us, and that does not mean that nothing runs.
+    if now.is_empty() {
+        return Some(t("Laufende Programme ließen sich nicht prüfen", "Could not check which programs are running"));
+    }
+    let program = busy.iter().find(|program| context::is_running(now, program))?;
+    Some(t(&format!("{program} läuft noch"), &format!("{program} is still running")))
 }
 
 fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, progress: &Progress) -> Outcome {
@@ -141,4 +151,17 @@ fn first_path(finding: &Finding) -> String {
 /// A message of the system, the same in both languages.
 fn failed(error: &impl Display) -> Text {
     Text::same(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn when_nobody_knows_what_runs_the_finding_waits() {
+        let busy = ["chrome".to_owned()];
+        assert!(in_use(&busy, &HashSet::new()).is_some());
+        assert!(in_use(&busy, &HashSet::from(["chrome".to_owned()])).is_some());
+        assert_eq!(in_use(&busy, &HashSet::from(["other".to_owned()])), None);
+    }
 }

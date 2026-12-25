@@ -3,14 +3,14 @@
 //!
 //! The system is asked once per run. After that every question is only a comparison of texts.
 
-use crate::context::{self, Context};
+use crate::context;
 use crate::finding::FileSet;
 use crate::sweep;
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
-/// What was written to a temp folder in the last day stays: a program may still use it. winapp2 asks for 7 days.
+/// What came into a temp folder in the last day stays: a program may still use it. winapp2 asks for 7 days.
 pub(crate) const TEMP_DAYS: u32 = 1;
 
 /// Libraries by their name in a profile, whoever it belongs to. They stay protected when Windows or `user-dirs.dirs`
@@ -39,7 +39,16 @@ const LIBRARIES: &[&str] = &[
     "Vorlagen",
 ];
 
-/// Keys, passwords and logins in a profile. Nothing below them is ever deleted, whatever a rule says.
+/// What lies in libraries and below the folders of programs is never emptied as a whole. These names are the exception:
+/// whatever program made them, what is in them comes again or is only a report. "SetupMetrics" are numbers about updates,
+/// every browser made from Chromium has them beside its program.
+#[rustfmt::skip]
+const CACHES: &[&str] = &[
+    "log", "logs", "cache", "caches", "shadercache", "gpucache", "httpcache", "temp", "crashes", "crashreports",
+    "crashdumps", "dumps", "setupmetrics",
+];
+
+/// Folders for keys, passwords and logins in a profile. Nothing below them is ever deleted, whatever a rule says.
 const SECRETS: &[&str] = if cfg!(windows) {
     &[
         ".ssh",
@@ -49,13 +58,74 @@ const SECRETS: &[&str] = if cfg!(windows) {
         "AppData/Roaming/Microsoft/Crypto",
         "AppData/Roaming/Microsoft/Protect",
         "AppData/Roaming/Microsoft/SystemCertificates",
+        "AppData/Roaming/Microsoft/UserSecrets",
         "AppData/Roaming/Microsoft/Vault",
         "AppData/Local/Microsoft/Credentials",
         "AppData/Local/Microsoft/Vault",
     ]
 } else {
-    &[".ssh", ".gnupg", ".pki", ".password-store", ".local/share/keyrings", ".local/share/kwalletd"]
+    &[
+        ".ssh",
+        ".gnupg",
+        ".pki",
+        ".password-store",
+        ".local/share/keyrings",
+        ".local/share/kwalletd",
+        ".microsoft/usersecrets",
+    ]
 };
+
+/// Tools keep their login right in these folders of a profile, and caches in folders below. So they are never emptied
+/// as a whole, but what is below them may go.
+const LOGINS: &[&str] =
+    &[".aws", ".azure", ".docker", ".kube", ".config/gcloud", ".config/gh", "AppData/Roaming/gcloud"];
+
+/// Keys of the computer below %ProgramData%
+#[cfg(windows)]
+const SECRETS_OF_ALL: &[&str] = &["Microsoft/Crypto", "Microsoft/Vault", "ssh"];
+
+/// Files with passwords, private keys or money in them, whatever folder they are in. `*` stands only at the beginning
+/// or at the end. "Local State" has the key for all passwords of a Chromium browser, without it they are lost.
+const SECRET_FILES: &[&str] = &[
+    "key3.db",
+    "key4.db",
+    "logins*.json",
+    "signons*",
+    "login data*",
+    "local state",
+    "*.kdbx",
+    "*.kdb",
+    "*.psafe3",
+    "*.ppk",
+    "*.pfx",
+    "*.p12",
+    "*.jks",
+    "*.keystore",
+    "*.keyring",
+    "*.kwl",
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ecdsa_sk",
+    "id_ed25519",
+    "id_ed25519_sk",
+    "secring.gpg",
+    "wallet.dat",
+];
+
+/// Does a file with this name hold passwords or keys? Then nobody deletes it, `FileSet::accepts` asks for every file.
+pub(crate) fn is_secret(name: &str) -> bool {
+    let (name, same) = (name.as_bytes(), <[u8]>::eq_ignore_ascii_case);
+    SECRET_FILES.iter().any(|pattern| {
+        let (start, end) = pattern.split_once('*').unwrap_or((pattern, ""));
+        let (start, end) = (start.as_bytes(), end.as_bytes());
+        // Written out for speed: this is asked for every file there is.
+        name.len() >= start.len() + end.len()
+            && (name.len() == start.len() || pattern.contains('*'))
+            && same(&name[..start.len()], start)
+            && same(&name[name.len() - end.len()..], end)
+    })
+}
 
 /// The short list below %WinDir%: only reports, logs, caches and leftovers. Everything else there is never touched.
 #[cfg(windows)]
@@ -71,8 +141,10 @@ const OPEN_WINDOWS: &[&str] = &[
     "Prefetch",
     "SoftwareDistribution/DataStore/Logs",
     "SoftwareDistribution/Download",
+    "ServiceProfiles/LocalService/AppData/Local/CrashDumps",
     "ServiceProfiles/LocalService/AppData/Local/FontCache",
     "ServiceProfiles/LocalService/AppData/Local/Temp",
+    "ServiceProfiles/NetworkService/AppData/Local/CrashDumps",
     "ServiceProfiles/NetworkService/AppData/Local/Microsoft/Windows/DeliveryOptimization",
     "ServiceProfiles/NetworkService/AppData/Local/Temp",
     "System32/config/systemprofile/AppData/Local/CrashDumps",
@@ -80,6 +152,10 @@ const OPEN_WINDOWS: &[&str] = &[
     "System32/config/systemprofile/AppData/Local/Temp",
     "System32/LogFiles",
     "System32/SleepStudy",
+    // The same system profile, for programs with 32 bits
+    "SysWOW64/config/systemprofile/AppData/Local/CrashDumps",
+    "SysWOW64/config/systemprofile/AppData/Local/D3DSCache",
+    "SysWOW64/config/systemprofile/AppData/Local/Temp",
 ];
 
 /// Of these, files must have some age, see [`TEMP_DAYS`].
@@ -90,7 +166,11 @@ const TEMP_WINDOWS: &[&str] = &[
     "ServiceProfiles/LocalService/AppData/Local/Temp",
     "ServiceProfiles/NetworkService/AppData/Local/Temp",
     "System32/config/systemprofile/AppData/Local/Temp",
+    "SysWOW64/config/systemprofile/AppData/Local/Temp",
 ];
+
+/// Folders below %WinDir% where only logs and the like may go, as in %WinDir% itself. Here with all folders below.
+const LOGS_WINDOWS: &[&str] = &["microsoft.net", "performance/winsat", "softwaredistribution"];
 
 /// In %WinDir% itself (not below it) only files with these endings may go, such as `MEMORY.DMP` and `*.log`.
 const WINDIR_ENDINGS: &[&str] = &[".log", ".dmp", ".etl", ".tmp", ".bak", ".old"];
@@ -111,8 +191,10 @@ pub(crate) struct Asked {
     pub users: Vec<PathBuf>,
     /// Only the folder itself and everything above it is protected
     pub exact: Vec<PathBuf>,
-    /// The folder and everything below it is protected
+    /// The folder and everything below it is protected, except for [`CACHES`]
     pub libraries: Vec<PathBuf>,
+    /// The same, for the folders programs are installed in
+    pub programs: Vec<PathBuf>,
     /// Folders of the system: nothing in them is touched, except for `open`
     pub system: Vec<PathBuf>,
     pub open: Vec<PathBuf>,
@@ -121,6 +203,8 @@ pub(crate) struct Asked {
     /// Where other drives are mounted. The kernel names the real place, so they are not looked at: a server that does
     /// not answer would hold us up.
     pub mounts: Vec<PathBuf>,
+    /// Nobody could say where the libraries are. Then only these folders in the profile are free, and temp folders.
+    pub only: Option<Vec<PathBuf>>,
 }
 
 /// The same, ready to compare: every folder as it was named and, where that differs, where it really is.
@@ -130,13 +214,16 @@ pub(crate) struct Places {
     users: Vec<String>,
     exact: Vec<String>,
     libraries: Vec<String>,
+    programs: Vec<String>,
+    only: Option<Vec<String>>,
     system: Vec<String>,
     open: Vec<String>,
     windir: Vec<String>,
     temp: Vec<String>,
-    /// [`LIBRARIES`] and [`SECRETS`], written like the rest
+    /// [`LIBRARIES`], [`SECRETS`] and [`LOGINS`], written like the rest
     names: Vec<String>,
     secrets: Vec<String>,
+    logins: Vec<String>,
 }
 
 /// How far a folder is protected.
@@ -146,9 +233,9 @@ enum Level {
     /// A profile, a folder many programs share, or anything above a protected folder. Its files may go by a real
     /// pattern (`*.log`, not `*`), its subfolders not.
     Shared,
-    /// Somewhere below a library: only by a real pattern.
-    InLibrary,
-    /// %WinDir% itself: only logs and the like.
+    /// Somewhere below a library or the folder of programs: only by a real pattern.
+    Inside,
+    /// %WinDir% itself and [`LOGS_WINDOWS`]: only logs and the like.
     Windir,
     Never,
 }
@@ -161,7 +248,7 @@ pub(crate) fn now() -> Arc<Places> {
         return Arc::clone(places);
     }
     let mut slot = NOW.write().unwrap_or_else(|e| e.into_inner());
-    Arc::clone(slot.get_or_insert_with(|| Arc::new(Places::of(ask(&Context::default())))))
+    Arc::clone(slot.get_or_insert_with(|| Arc::new(Places::of(ask()))))
 }
 
 /// A new run begins: the next question asks the system again. The window may stay open for days, and meanwhile a
@@ -180,6 +267,8 @@ impl Places {
             users: forms(asked.users.iter()),
             exact: forms(asked.exact.iter()).into_iter().chain(asked.mounts.iter().map(|m| norm(m))).collect(),
             libraries,
+            programs: forms(asked.programs.iter()),
+            only: asked.only.map(|only| forms(only.iter())),
             system: forms(asked.system.iter().chain(&asked.windir)),
             open: forms(asked.open.iter()),
             windir: forms(asked.windir.iter()),
@@ -187,6 +276,7 @@ impl Places {
             home,
             names: LIBRARIES.iter().map(|name| norm(Path::new(name))).collect(),
             secrets: SECRETS.iter().map(|name| norm(Path::new(name))).collect(),
+            logins: LOGINS.iter().map(|name| norm(Path::new(name))).collect(),
         }
     }
 
@@ -205,21 +295,31 @@ impl Places {
             return Level::Never;
         }
         let below = |list: &[String]| list.iter().any(|place| is_in(&key, place));
-        if self.windir.contains(&key) {
-            return Level::Windir;
-        }
+        // The rest of the path below the nearest of these folders
+        let inside = |list: &[String]| {
+            let rests = list.iter().filter(|place| is_in(&key, place)).map(|place| &key[place.len()..]);
+            rests.min_by_key(|rest| rest.len()).map(|rest| rest.trim_start_matches('/').to_owned())
+        };
         if below(&self.system) && !below(&self.open) {
+            let logs = |rest: String| rest.is_empty() || LOGS_WINDOWS.iter().any(|name| is_in(&rest, name));
+            return if inside(&self.windir).is_some_and(logs) { Level::Windir } else { Level::Never };
+        }
+        let of_user = self.in_profile(&key);
+        let hidden =
+            |only: &Vec<String>| !below(only) && !below(&self.temp) && self.home.iter().any(|h| is_in(&key, h));
+        if self.only.as_ref().is_some_and(hidden) {
             return Level::Never;
         }
-        if self.libraries.contains(&key) {
-            return Level::Never;
-        }
-        if below(&self.libraries) {
-            return Level::InLibrary;
-        }
-        let level = self.in_profile(&key).map_or(Level::Free, |rest| self.level_in_profile(rest));
+        let level = match (inside(&self.libraries), inside(&self.programs), of_user) {
+            (Some(rest), ..) if rest.is_empty() => return Level::Never,
+            (Some(rest), ..) => level_inside(&rest),
+            (_, Some(rest), _) if rest.is_empty() => Level::Shared,
+            (_, Some(rest), _) => level_inside(&rest),
+            (.., Some(rest)) => self.level_in_profile(rest),
+            _ => Level::Free,
+        };
         let above = || {
-            let all = [&self.home, &self.users, &self.exact, &self.libraries, &self.system];
+            let all = [&self.home, &self.users, &self.exact, &self.libraries, &self.programs, &self.system];
             all.into_iter().flatten().any(|place| is_in(place, &key))
         };
         if level == Level::Free && above() { Level::Shared } else { level }
@@ -244,16 +344,27 @@ impl Places {
             return Level::Never;
         }
         let first = rest.split('/').next().unwrap_or(rest);
-        // "OneDrive", "OneDrive - Company"
-        let one_drive = first.get(..8).is_some_and(|start| start.eq_ignore_ascii_case("onedrive"));
-        if one_drive || self.names.iter().any(|name| name == first) {
-            return if rest == first { Level::Never } else { Level::InLibrary };
+        if self.names_library(first) {
+            return if rest == first { Level::Never } else { level_inside(rest.strip_prefix(first).unwrap_or(rest)) };
         }
-        if self.secrets.iter().any(|secret| is_in(secret, rest)) { Level::Shared } else { Level::Free }
+        let holds = |list: &[String]| list.iter().any(|name| is_in(name, rest));
+        if holds(&self.secrets) || holds(&self.logins) { Level::Shared } else { Level::Free }
     }
 
     pub(crate) fn protected(&self, folder: &Path) -> bool {
         self.level(folder) != Level::Free
+    }
+
+    /// `first` is the name of a folder in a profile: `Documents`, `OneDrive`, `OneDrive - Company`
+    fn names_library(&self, first: &str) -> bool {
+        let one_drive = first.get(..8).is_some_and(|start| start.eq_ignore_ascii_case("onedrive"));
+        one_drive || self.names.iter().any(|name| name == first)
+    }
+
+    fn in_library(&self, folder: &Path) -> bool {
+        let key = norm(folder);
+        let named = |rest: &str| rest.split('/').next().is_some_and(|first| self.names_library(first));
+        self.libraries.iter().any(|library| is_in(&key, library)) || self.in_profile(&key).is_some_and(named)
     }
 
     pub(crate) fn temp_root(&self, folder: &Path) -> bool {
@@ -270,7 +381,7 @@ impl Places {
         match self.level(&set.folder) {
             Level::Free => {}
             Level::Shared if real_pattern && flat => {}
-            Level::InLibrary if real_pattern => set.whole = false,
+            Level::Inside if real_pattern => set.whole = false,
             Level::Windir if flat && !set.only.is_empty() && set.only.iter().all(|p| ends_with(p, WINDIR_ENDINGS)) => {}
             _ if flat && self.orphaned_installers(&set) => {}
             _ => return None,
@@ -290,6 +401,15 @@ impl Places {
         self.windir.iter().any(|windir| key.strip_prefix(windir.as_str()) == Some("/installer"))
             && !set.only.is_empty()
             && set.only.iter().all(|name| !name.contains(['*', '?']) && ends_with(name, &[".msi", ".msp"]))
+    }
+}
+
+/// `rest` is the path below a library or below the folder programs are installed in.
+fn level_inside(rest: &str) -> Level {
+    if rest.split('/').any(|name| CACHES.iter().any(|cache| cache.eq_ignore_ascii_case(name))) {
+        Level::Free
+    } else {
+        Level::Inside
     }
 }
 
@@ -354,46 +474,58 @@ pub fn needs_admin(real: &Path) -> bool {
     !now().home.iter().any(|home| is_in(&key, home)) && (context::is_elevated() || !sweep::files::may_delete_in(real))
 }
 
-/// Can nobody but an administrator change this folder or any folder above it? Only then may a program with
-/// administrator rights work with a path there: nobody can exchange a folder on the way. When in doubt, no.
+/// Lies this in a library, such as Documents? There even the cache of a program goes into the recycle bin when nobody has
+/// reviewed the rule.
+pub(crate) fn in_library(folder: &Path) -> bool {
+    now().in_library(folder)
+}
+
+/// Whom this program works for, when that is not who runs it: on Windows the token, on Linux the number.
+#[cfg(windows)]
+pub(crate) type User = std::os::windows::io::OwnedHandle;
 #[cfg(unix)]
-pub fn only_admins_write(real: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    real.is_absolute()
-        && real.ancestors().all(|folder| {
-            std::fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0)
-        })
+pub(crate) type User = libc::uid_t;
+
+static USER: OnceLock<User> = OnceLock::new();
+
+/// The helper with administrator rights says once, at its start, whose folders count.
+#[allow(dead_code, reason = "for the area helfer")]
+pub(crate) fn work_for(user: User) {
+    let _ = USER.set(user);
+    forget();
 }
 
-/// Can nobody but an administrator change this folder or any folder above it? Only then may a program with
-/// administrator rights work with a path there: nobody can exchange a folder on the way. When in doubt, no.
+/// A folder that has a name everywhere, such as `LOCALAPPDATA`, `TEMP` or `HOME`: the one source for them.
 ///
-/// Being allowed to add something, as everybody is on `C:\` and in many folders of `C:\ProgramData`, is no way to
-/// exchange what is there.
-#[cfg(windows)]
-pub fn only_admins_write(real: &Path) -> bool {
-    real.is_absolute() && real.ancestors().all(system::only_admins_change)
+/// Every program of the user can change the environment. So with administrator rights it does not count: the system
+/// names the folders it knows, and a variable only a tool knows (`CARGO_HOME`) does not exist.
+pub(crate) fn var(name: &str) -> Option<PathBuf> {
+    let name = if cfg!(windows) { name.to_uppercase() } else { name.to_owned() };
+    if context::is_elevated() {
+        return system::folder(&name);
+    }
+    let value = PathBuf::from(std::env::var_os(&name).filter(|value| !value.is_empty())?);
+    (!matches!(name.as_str(), "TEMP" | "TMP" | "TMPDIR") || is_temp(&value, &system::homes_of_temp())).then_some(value)
 }
 
-#[cfg(windows)]
+/// A variable for temporary files that leads somewhere else would have that emptied.
+fn is_temp(folder: &Path, homes: &[PathBuf]) -> bool {
+    let (key, named) =
+        (norm(folder), |name: &std::ffi::OsStr| name.eq_ignore_ascii_case("temp") || name.eq_ignore_ascii_case("tmp"));
+    folder.file_name().is_some_and(named)
+        || homes.iter().map(|home| norm(home)).any(|home| key != home && is_in(&key, &home))
+}
+
 use system::{ask, is_remote, long_name};
 
 #[cfg(windows)]
 mod system {
-    use super::{Asked, LIBRARIES, OPEN_WINDOWS, TEMP_WINDOWS};
-    use crate::context::Context;
+    use super::{Asked, LIBRARIES, OPEN_WINDOWS, SECRETS_OF_ALL, TEMP_WINDOWS, USER, var};
     use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
     use std::path::{Component, Path, PathBuf, Prefix};
-    use windows::Win32::Foundation::{ERROR_SUCCESS, HLOCAL, LocalFree};
-    use windows::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
-    use windows::Win32::Security::{
-        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce, GetSidSubAuthority,
-        GetSidSubAuthorityCount, INHERIT_ONLY_ACE, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-        PSID, WinBuiltinAdministratorsSid, WinLocalSystemSid,
-    };
-    use windows::Win32::Storage::FileSystem::{
-        DELETE, FILE_DELETE_CHILD, GetDriveTypeW, GetLongPathNameW, WRITE_DAC, WRITE_OWNER,
-    };
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLongPathNameW};
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{
         FOLDERID_CameraRoll, FOLDERID_Contacts, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads,
@@ -443,38 +575,34 @@ mod system {
         FOLDERID_RoamingAppData,
         FOLDERID_LocalAppData,
         FOLDERID_LocalAppDataLow,
-        FOLDERID_UserProgramFiles,
         FOLDERID_ProgramData,
-        FOLDERID_ProgramFiles,
-        FOLDERID_ProgramFilesX86,
         FOLDERID_ProgramFilesCommon,
         FOLDERID_ProgramFilesCommonX86,
         FOLDERID_Public,
     ];
 
+    const PROGRAM_IDS: &[GUID] = &[FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_UserProgramFiles];
+
     /// Both the environment and Windows itself are asked. A variable can be wrong, a folder can have moved since the
     /// program was started: what either of them names is protected.
-    pub(super) fn ask(cx: &Context) -> Asked {
-        let vars = |names: &[&str]| names.iter().filter_map(|name| cx.var(name)).map(PathBuf::from).collect::<Vec<_>>();
+    pub(super) fn ask() -> Asked {
+        let vars = |names: &[&str]| names.iter().filter_map(|name| var(name)).collect::<Vec<_>>();
         let known = |ids: &[GUID]| ids.iter().filter_map(known_folder).collect::<Vec<_>>();
-        let home = known_folder(&FOLDERID_Profile).or_else(|| cx.var("USERPROFILE").map(PathBuf::from));
-        let windir = known_folder(&FOLDERID_Windows).or_else(|| cx.var("WINDIR").map(PathBuf::from));
-        let local = known_folder(&FOLDERID_LocalAppData).or_else(|| cx.var("LOCALAPPDATA").map(PathBuf::from));
+        let home = known_folder(&FOLDERID_Profile).or_else(|| var("USERPROFILE"));
+        let windir = known_folder(&FOLDERID_Windows).or_else(|| var("WINDIR"));
+        let local = known_folder(&FOLDERID_LocalAppData).or_else(|| var("LOCALAPPDATA"));
+        let data = known_folder(&FOLDERID_ProgramData).or_else(|| var("PROGRAMDATA"));
 
         let mut exact = known(EXACT_IDS);
-        exact.extend(vars(&[
-            "USERPROFILE",
-            "APPDATA",
-            "LOCALAPPDATA",
-            "PROGRAMDATA",
-            "PROGRAMFILES",
-            "PROGRAMFILES(X86)",
-            "PUBLIC",
-        ]));
+        exact.extend(vars(&["USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PUBLIC"]));
         exact.extend(home.iter().map(|home| home.join("AppData")));
         let mut libraries = known(LIBRARY_IDS);
         libraries.extend(vars(&["OneDrive", "OneDriveConsumer", "OneDriveCommercial"]));
         libraries.extend(home.iter().flat_map(|home| LIBRARIES.iter().map(|name| home.join(name))));
+        let mut programs = known(PROGRAM_IDS);
+        programs.extend(vars(&["PROGRAMFILES", "PROGRAMFILES(X86)"]));
+        let mut system = vars(&["WINDIR", "SystemRoot"]);
+        system.extend(data.iter().flat_map(|data| SECRETS_OF_ALL.iter().map(|name| data.join(name))));
         let mut temp = vars(&["TEMP", "TMP"]);
         temp.extend(local.map(|local| local.join("Temp")));
         temp.extend(windir.iter().flat_map(|windir| TEMP_WINDOWS.iter().map(|name| windir.join(name))));
@@ -482,8 +610,10 @@ mod system {
             users: known(&[FOLDERID_UserProfiles]),
             exact,
             libraries,
-            system: vars(&["WINDIR", "SystemRoot"]),
+            programs,
+            system,
             mounts: Vec::new(),
+            only: None,
             open: windir.iter().flat_map(|windir| OPEN_WINDOWS.iter().map(|name| windir.join(name))).collect(),
             temp,
             home,
@@ -491,12 +621,43 @@ mod system {
         }
     }
 
+    /// A folder by the name of its variable, in upper case, as Windows has it for the user of `work_for`.
+    pub(super) fn folder(name: &str) -> Option<PathBuf> {
+        let id = match name {
+            "SYSTEMDRIVE" => {
+                let windows = known_folder(&FOLDERID_Windows)?;
+                return Some(windows.components().next()?.as_os_str().into());
+            }
+            "TEMP" | "TMP" => return Some(known_folder(&FOLDERID_LocalAppData)?.join("Temp")),
+            "WINDIR" | "SYSTEMROOT" => FOLDERID_Windows,
+            "PROGRAMFILES" | "PROGRAMW6432" => FOLDERID_ProgramFiles,
+            "PROGRAMFILES(X86)" => FOLDERID_ProgramFilesX86,
+            "COMMONPROGRAMFILES" | "COMMONPROGRAMW6432" => FOLDERID_ProgramFilesCommon,
+            "COMMONPROGRAMFILES(X86)" => FOLDERID_ProgramFilesCommonX86,
+            "PROGRAMDATA" | "ALLUSERSPROFILE" => FOLDERID_ProgramData,
+            "PUBLIC" => FOLDERID_Public,
+            "USERPROFILE" => FOLDERID_Profile,
+            "APPDATA" => FOLDERID_RoamingAppData,
+            "LOCALAPPDATA" => FOLDERID_LocalAppData,
+            "ONEDRIVE" => FOLDERID_SkyDrive,
+            _ => return None,
+        };
+        known_folder(&id)
+    }
+
+    /// Where a temp folder may be, whatever its name.
+    pub(super) fn homes_of_temp() -> Vec<PathBuf> {
+        [FOLDERID_LocalAppData, FOLDERID_Windows].iter().filter_map(known_folder).collect()
+    }
+
     /// Where Windows has this folder now, also when it was moved to another drive, to OneDrive or to a server.
     pub(super) fn known_folder(id: &GUID) -> Option<PathBuf> {
-        // SAFETY: `id` lives through the call. The text belongs to us and is freed once, after it was copied. The flag
-        // says not to look whether the folder exists, which could wait for a server.
+        let user = USER.get().map(|token| HANDLE(token.as_raw_handle()));
+        // SAFETY: `id` lives through the call, and so does the token, which nobody ever closes. The text belongs to us
+        // and is freed once, after it was copied. The flag says not to look whether the folder exists, which could wait
+        // for a server.
         unsafe {
-            let text = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None).ok()?;
+            let text = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, user).ok()?;
             let path = PathBuf::from(std::ffi::OsString::from_wide(text.as_wide()));
             CoTaskMemFree(Some(text.0.cast()));
             Some(path)
@@ -531,190 +692,185 @@ mod system {
         let long = long.get(..len).filter(|long| !long.is_empty())?;
         Some(PathBuf::from(std::ffi::OsString::from_wide(long)))
     }
+}
 
-    /// Frees what Windows allocated for a question about rights.
-    struct Descriptor(PSECURITY_DESCRIPTOR);
+#[cfg(unix)]
+mod system {
+    use super::{Asked, LIBRARIES, OPEN_LINUX, USER, mount_points, settled, user_libraries, var};
+    use std::ffi::{CStr, OsStr};
+    use std::io::ErrorKind;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
 
-    impl Drop for Descriptor {
-        fn drop(&mut self) {
-            // SAFETY: the memory comes from GetNamedSecurityInfoW, which asks for it to be freed like this, once
-            let _ = unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
-        }
-    }
-
-    /// Owned by the system or the administrators, and nobody else may delete, rename or hand on anything in it.
-    pub(super) fn only_admins_change(folder: &Path) -> bool {
-        const GENERIC_ALL: u32 = 0x1000_0000;
-        const GENERIC_WRITE: u32 = 0x4000_0000;
-        const CHANGES: u32 = DELETE.0 | FILE_DELETE_CHILD.0 | WRITE_DAC.0 | WRITE_OWNER.0 | GENERIC_ALL | GENERIC_WRITE;
-        const ALLOWED: u8 = 0;
-        const DENIED: u8 = 1;
-        let name = HSTRING::from(folder.as_os_str());
-        let (mut owner, mut list) = (PSID::default(), std::ptr::null_mut::<ACL>());
-        let mut descriptor = Descriptor(PSECURITY_DESCRIPTOR::default());
-        // SAFETY: the name lives through the call, all places for results are valid. Owner and list point into the
-        // descriptor, which is freed at the end of this function.
-        let asked = unsafe {
-            GetNamedSecurityInfoW(
-                &name,
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-                Some(&mut owner),
-                None,
-                Some(&mut list),
-                None,
-                &mut descriptor.0,
-            )
+    pub(super) fn ask() -> Asked {
+        let home = var("HOME").or_else(|| folder("HOME"));
+        let below = |names: &[&str]| -> Vec<PathBuf> {
+            home.iter().flat_map(|home| names.iter().map(move |name| home.join(name))).collect()
         };
-        // No list at all means everybody may do everything.
-        if asked != ERROR_SUCCESS || list.is_null() || !is_admin(owner) {
-            return false;
-        }
-        // SAFETY: the list was just returned and is not null
-        let count = unsafe { (*list).AceCount };
-        (0..u32::from(count)).all(|index| {
-            let mut entry = std::ptr::null_mut();
-            // SAFETY: the index is below the count. An entry that is given lies in the list and starts with its header.
-            // Entries of the kind "allowed" have the shape of ACCESS_ALLOWED_ACE, with the SID beginning at SidStart.
-            unsafe {
-                if GetAce(list, index, &mut entry).is_err() {
-                    return false;
-                }
-                let header = *entry.cast::<ACE_HEADER>();
-                // Only meant for what is created in it later
-                if u32::from(header.AceFlags) & INHERIT_ONLY_ACE.0 != 0 || header.AceType == DENIED {
-                    return true;
-                }
-                let allowed = entry.cast::<ACCESS_ALLOWED_ACE>();
-                header.AceType == ALLOWED
-                    && ((*allowed).Mask & CHANGES == 0 || is_admin(PSID((&raw mut (*allowed).SidStart).cast())))
+        let own = |name: &str, usual: &str| var(name).or_else(|| Some(home.as_ref()?.join(usual)));
+        let mut libraries = below(LIBRARIES);
+        let mut only = None;
+        if let (Some(config), Some(home)) = (own("XDG_CONFIG_HOME", ".config"), &home) {
+            match std::fs::read(config.join("user-dirs.dirs")) {
+                Ok(text) => libraries.extend(user_libraries(&text, home)),
+                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+                Err(_) => only = Some(own("XDG_CACHE_HOME", ".cache").into_iter().collect()),
             }
-        })
-    }
-
-    /// The administrators, the system, or the installer of Windows.
-    fn is_admin(sid: PSID) -> bool {
-        /// S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464
-        const TRUSTED_INSTALLER: [u32; 6] = [80, 956008885, 3418522649, 1831038044, 1853292631, 2271478464];
-        if sid.is_invalid() {
-            return false;
         }
-        // SAFETY: the SID comes from Windows and is valid. The parts are only read up to their count.
-        unsafe {
-            IsWellKnownSid(sid, WinBuiltinAdministratorsSid).as_bool()
-                || IsWellKnownSid(sid, WinLocalSystemSid).as_bool()
-                || (usize::from(*GetSidSubAuthorityCount(sid)) == TRUSTED_INSTALLER.len()
-                    && (0..).zip(TRUSTED_INSTALLER).all(|(index, part)| *GetSidSubAuthority(sid, index) == part))
+
+        let mut exact: Vec<PathBuf> = [
+            "/home",
+            "/root",
+            "/var",
+            "/var/lib",
+            "/var/cache",
+            "/var/log",
+            "/var/spool",
+            "/srv",
+            "/run",
+            "/run/user",
+            "/tmp",
+            "/var/tmp",
+            "/mnt",
+            "/media",
+        ]
+        .map(PathBuf::from)
+        .into();
+        exact.extend(below(&[
+            ".config",
+            ".cache",
+            ".local",
+            ".local/bin",
+            ".local/share",
+            ".local/state",
+            ".var",
+            ".var/app",
+            "snap",
+        ]));
+        let xdg = ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"];
+        exact.extend(xdg.iter().filter_map(|name| var(name)));
+        let system = [
+            "/usr",
+            "/usr/local",
+            "/etc",
+            "/boot",
+            "/bin",
+            "/sbin",
+            "/lib",
+            "/lib32",
+            "/lib64",
+            "/dev",
+            "/proc",
+            "/sys",
+            "/lost+found",
+        ];
+        let mut temp = homes_of_temp();
+        temp.extend(var("TMPDIR"));
+        Asked {
+            users: vec!["/home".into()],
+            exact,
+            libraries,
+            programs: vec!["/opt".into()],
+            system: system.map(PathBuf::from).into(),
+            open: OPEN_LINUX.iter().map(PathBuf::from).collect(),
+            windir: None,
+            mounts: mount_points(&std::fs::read("/proc/self/mountinfo").unwrap_or_default()),
+            only,
+            temp,
+            home,
         }
     }
-}
 
-#[cfg(unix)]
-fn ask(cx: &Context) -> Asked {
-    let var = |name: &str| cx.var(name).map(PathBuf::from);
-    let home = var("HOME").or_else(std::env::home_dir);
-    let below = |names: &[&str]| -> Vec<PathBuf> {
-        home.iter().flat_map(|home| names.iter().map(move |name| home.join(name))).collect()
-    };
-    let config = var("XDG_CONFIG_HOME").or_else(|| Some(home.as_ref()?.join(".config")));
-    let user_dirs = config.and_then(|config| std::fs::read_to_string(config.join("user-dirs.dirs")).ok());
-    let mounts = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
-
-    let mut exact: Vec<PathBuf> = [
-        "/home",
-        "/root",
-        "/var",
-        "/var/lib",
-        "/var/cache",
-        "/var/log",
-        "/var/spool",
-        "/opt",
-        "/srv",
-        "/run",
-        "/run/user",
-        "/tmp",
-        "/var/tmp",
-        "/mnt",
-        "/media",
-    ]
-    .map(PathBuf::from)
-    .into();
-    exact.extend(below(&[
-        ".config",
-        ".cache",
-        ".local",
-        ".local/bin",
-        ".local/share",
-        ".local/state",
-        ".var",
-        ".var/app",
-        "snap",
-    ]));
-    let xdg = ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"];
-    exact.extend(xdg.iter().filter_map(|name| var(name)));
-    let mut libraries = below(LIBRARIES);
-    if let (Some(text), Some(home)) = (&user_dirs, &home) {
-        libraries.extend(user_libraries(text, home));
+    /// A folder by the name of its variable, as the list of users has it for the user of `work_for`. The folders of
+    /// `XDG_…_HOME` are not there, so they are at their usual places.
+    pub(super) fn folder(name: &str) -> Option<PathBuf> {
+        // SAFETY: only returns a number
+        let user = USER.get().copied().unwrap_or_else(|| unsafe { libc::geteuid() });
+        match name {
+            "HOME" => Some(settled(&home_of(user)?, Path::new("/"))),
+            "XDG_RUNTIME_DIR" => Some(format!("/run/user/{user}").into()),
+            _ => None,
+        }
     }
-    let system = [
-        "/usr",
-        "/usr/local",
-        "/etc",
-        "/boot",
-        "/bin",
-        "/sbin",
-        "/lib",
-        "/lib32",
-        "/lib64",
-        "/dev",
-        "/proc",
-        "/sys",
-        "/lost+found",
-    ];
-    Asked {
-        users: vec!["/home".into()],
-        exact,
-        libraries,
-        system: system.map(PathBuf::from).into(),
-        open: OPEN_LINUX.iter().map(PathBuf::from).collect(),
-        windir: None,
-        mounts: mount_points(&mounts),
-        temp: [Some("/tmp".into()), Some("/var/tmp".into()), var("TMPDIR")].into_iter().flatten().collect(),
-        home,
+
+    fn home_of(user: libc::uid_t) -> Option<PathBuf> {
+        // SAFETY: a passwd of zeros is valid, the call fills it.
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found = std::ptr::null_mut();
+        // No account needs more, and larger ones are answered with an error.
+        let mut texts = vec![0; 64 * 1024];
+        // SAFETY: all pointers are valid memory, `texts` is passed with its length.
+        let error = unsafe { libc::getpwuid_r(user, &mut entry, texts.as_mut_ptr(), texts.len(), &mut found) };
+        if error != 0 || found.is_null() || entry.pw_dir.is_null() {
+            return None;
+        }
+        // SAFETY: the call filled the entry. Its texts lie in `texts`, which still lives, and end with zero.
+        let home = PathBuf::from(OsStr::from_bytes(unsafe { CStr::from_ptr(entry.pw_dir) }.to_bytes()));
+        home.is_absolute().then_some(home)
+    }
+
+    /// Where a temp folder may be, whatever its name.
+    pub(super) fn homes_of_temp() -> Vec<PathBuf> {
+        vec!["/tmp".into(), "/var/tmp".into()]
+    }
+
+    /// Only Windows has other computers in its paths. For mounted ones see `Asked::mounts`.
+    pub(super) fn is_remote(_: &Path) -> bool {
+        false
+    }
+
+    pub(super) fn long_name(_: &Path) -> Option<PathBuf> {
+        None
     }
 }
 
-/// Only Windows has other computers in its paths. For mounted ones see `Asked::mounts`.
-#[cfg(unix)]
-fn is_remote(_: &Path) -> bool {
-    false
-}
-
-#[cfg(unix)]
-fn long_name(_: &Path) -> Option<PathBuf> {
-    None
-}
-
-/// The libraries from `user-dirs.dirs`: lines such as `XDG_PICTURES_DIR="$HOME/Bilder"`.
+/// Fedora Atomic has `/home` and `/root` as links into `/var`. Only root can make a link in the root of the system, so
+/// this one is followed: with administrator rights no other link is, see `sweep::files`. `top` is the root.
 #[cfg_attr(windows, allow(dead_code, reason = "only for Linux, but tested on both"))]
-fn user_libraries(text: &str, home: &Path) -> Vec<PathBuf> {
-    let one = |line: &str| {
-        let (name, value) = line.trim().split_once('=')?;
-        if !name.starts_with("XDG_") || !name.ends_with("_DIR") {
+fn settled(folder: &Path, top: &Path) -> PathBuf {
+    let mut rest = folder.strip_prefix(top).unwrap_or(folder).components();
+    match rest.next().map(|first| std::fs::canonicalize(top.join(first))) {
+        Some(Ok(real)) if real != top => real.components().chain(rest).collect(),
+        _ => folder.to_path_buf(),
+    }
+}
+
+/// A path as the system writes it: Linux knows only bytes.
+#[cfg(unix)]
+fn from_bytes(bytes: Vec<u8>) -> PathBuf {
+    <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes).into()
+}
+
+#[cfg(windows)]
+#[allow(dead_code, reason = "only for Linux, but tested on both")]
+fn from_bytes(bytes: Vec<u8>) -> PathBuf {
+    String::from_utf8_lossy(&bytes).into_owned().into()
+}
+
+/// The libraries from `user-dirs.dirs`: lines such as `XDG_PICTURES_DIR="$HOME/Bilder"`. In bytes, because a name may be
+/// in an old encoding. A line that makes no sense costs only itself.
+#[cfg_attr(windows, allow(dead_code, reason = "only for Linux, but tested on both"))]
+fn user_libraries(text: &[u8], home: &Path) -> Vec<PathBuf> {
+    let one = |line: &[u8]| {
+        let line = line.trim_ascii();
+        let (name, value) = line.split_at(line.iter().position(|b| *b == b'=')?);
+        if !name.starts_with(b"XDG_") || !name.ends_with(b"_DIR") {
             return None;
         }
         // Written for a shell: a backslash takes the next character as it is.
-        let mut plain = String::new();
-        let mut chars = value.trim().trim_matches('"').chars();
-        while let Some(c) = chars.next() {
-            plain.extend(if c == '\\' { chars.next() } else { Some(c) });
+        let value = value[1..].trim_ascii();
+        let value = value.strip_prefix(b"\"").unwrap_or(value);
+        let mut bytes = value.strip_suffix(b"\"").unwrap_or(value).iter();
+        let mut plain = Vec::with_capacity(value.len());
+        while let Some(&b) = bytes.next() {
+            plain.extend(if b == b'\\' { bytes.next().copied() } else { Some(b) });
         }
-        match plain.strip_prefix("$HOME") {
-            Some(rest) => Some(home.join(rest.trim_matches('/'))),
-            None => plain.starts_with('/').then(|| PathBuf::from(plain)),
+        match plain.strip_prefix(b"$HOME") {
+            Some(rest) => Some(home.join(from_bytes(rest.iter().copied().skip_while(|b| *b == b'/').collect()))),
+            None => plain.starts_with(b"/").then(|| from_bytes(plain)),
         }
     };
-    text.lines().filter_map(one).collect()
+    text.split(|b| *b == b'\n').filter_map(one).collect()
 }
 
 /// The folders other drives are mounted on: the fifth field of every line. Spaces and the like are written as `\040`.
@@ -730,7 +886,7 @@ fn mount_points(text: &[u8]) -> Vec<PathBuf> {
             plain.push(code.unwrap_or(byte));
             rest = if code.is_some() { &after[3..] } else { after };
         }
-        Some(PathBuf::from(String::from_utf8_lossy(&plain).into_owned()))
+        Some(from_bytes(plain))
     };
     text.split(|b| *b == b'\n').filter_map(one).collect()
 }
@@ -820,11 +976,19 @@ mod tests {
         assert!(places.guard(only(library.join("Game"), "*.*")).is_none());
         let set = FileSet { deep: true, whole: true, ..only(library.join("Game"), "*.log") };
         assert!(!places.guard(set).expect("logs of a game").whole, "the folder stays");
+        // Except for folders that are only a cache by their name
+        let all = |folder: &str| places.guard(FileSet::all(library.join(folder), Way::Bin)).is_some();
+        assert!(all("Game/ShaderCache") && all("Game/Saved/Logs/2024"));
+        assert!(!all("Game/Screenshots") && !all("Game/Backups"));
+        assert!(places.guard(FileSet::all(other("users/me/Documents/Game/crashes"), Way::Bin)).is_some());
+        assert!(places.in_library(&library.join("Game/Cache")) && places.in_library(&other("users/you/OneDrive/x")));
+        assert!(!places.in_library(&other("users/me/cache")));
     }
 
     #[test]
     fn temp_folders_keep_what_is_new_also_further_down() {
-        let set = now().guard(FileSet::all(std::env::temp_dir().join("a").join("b"), Way::ForGood)).expect("allowed");
+        let temp = if cfg!(windows) { var("TEMP").unwrap() } else { "/tmp".into() };
+        let set = now().guard(FileSet::all(temp.join("a").join("b"), Way::ForGood)).expect("allowed");
         assert_eq!(set.older_than_days, Some(TEMP_DAYS));
 
         let places = moved();
@@ -845,19 +1009,105 @@ mod tests {
     }
 
     #[test]
-    fn folders_that_only_administrators_change() {
-        assert!(only_admins_write(Path::new(if cfg!(windows) { r"C:\Windows\System32" } else { "/etc" })));
-        let dir = tempfile::tempdir().unwrap();
-        assert!(!only_admins_write(&std::fs::canonicalize(dir.path()).unwrap()));
-        assert!(!only_admins_write(Path::new("relative")) && !only_admins_write(&other("surely-missing")));
+    fn libraries_from_user_dirs() {
+        // One name is in an old encoding, as everything was before UTF-8.
+        let text = b"# written by xdg-user-dirs-update, f\xfcr alle\nXDG_DOCUMENTS_DIR=\"$HOME/Meine Doku\"\n\
+                    XDG_PICTURES_DIR=\"/data/pic\\\"s\"\nXDG_MUSIC_DIR=\"$HOME/\"\nOTHER=\"/x\"\nXDG_BAD_DIR=\"x\"\n\
+                    XDG_VIDEOS_DIR=\"/data/f\xfcr\"\nXDG_DOWNLOAD_DIR=\"/data/last\"";
+        let home = Path::new("/home/me");
+        let expected: [PathBuf; 5] = [
+            home.join("Meine Doku"),
+            "/data/pic\"s".into(),
+            home.join(""),
+            from_bytes(b"/data/f\xfcr".to_vec()),
+            "/data/last".into(),
+        ];
+        assert_eq!(user_libraries(text, home), expected);
     }
 
     #[test]
-    fn libraries_from_user_dirs() {
-        let text = "# written by xdg-user-dirs-update\nXDG_DOCUMENTS_DIR=\"$HOME/Meine Doku\"\n\
-                    XDG_PICTURES_DIR=\"/data/pic\\\"s\"\nXDG_MUSIC_DIR=\"$HOME/\"\nOTHER=\"/x\"\nXDG_BAD_DIR=\"x\"\n";
-        let home = Path::new("/home/me");
-        assert_eq!(user_libraries(text, home), [home.join("Meine Doku"), "/data/pic\"s".into(), home.join("")]);
+    fn without_a_word_about_the_libraries_only_caches_are_free() {
+        let home = other("users/me");
+        let places = Places::of(Asked {
+            home: Some(home.clone()),
+            only: Some(vec![home.join(".cache")]),
+            temp: vec![home.join("tmp")],
+            ..Asked::default()
+        });
+        let all = |folder: PathBuf| places.guard(FileSet::all(folder, Way::Bin));
+        assert!(all(home.join("Téléchargements")).is_none() && all(home.join(".mozilla/x")).is_none());
+        assert!(places.guard(only(home.join("Images"), "*.log")).is_none(), "not even by a pattern");
+        assert!(all(home.join(".cache/x")).is_some() && all(home.join("tmp/x")).is_some());
+        assert!(all(other("else")).is_some());
+    }
+
+    #[test]
+    fn programs_are_never_emptied_but_their_caches_are() {
+        let programs = other("Programs");
+        let places = Places::of(Asked { programs: vec![programs.clone()], ..Asked::default() });
+        let all = |folder: &str| places.guard(FileSet::all(programs.join(folder), Way::Bin)).is_some();
+        assert!(!all("") && !all("Tool") && !all("Tool/data") && !all("Tool/Logs2"));
+        assert!(all("Tool/Logs") && all("Tool/cache/x"));
+        assert!(places.guard(only(programs.join("Tool"), "*.log")).is_some());
+        assert!(places.guard(FileSet::all(programs.join("Tool"), Way::Bin)).is_none());
+        assert!(places.protected(programs.parent().unwrap()) && places.protected(&programs));
+        let real = if cfg!(windows) { system::folder("PROGRAMFILES").unwrap() } else { "/opt".into() };
+        assert!(protected(&real) && protected(&real.join("Common Files")) && !protected(&real.join("x/cache")));
+    }
+
+    #[test]
+    fn a_variable_for_temp_does_not_lead_just_anywhere() {
+        let home = other("local");
+        let is_temp = |folder: &str| is_temp(&other(folder), std::slice::from_ref(&home));
+        assert!(is_temp("Temp") && is_temp("x/TMP") && is_temp("local/other"));
+        assert!(!is_temp("local") && !is_temp("Programs/Virus Scanner") && !is_temp("Temp/x"));
+    }
+
+    #[test]
+    fn the_system_names_folders_and_nothing_else() {
+        // What counts with administrator rights
+        for name in if cfg!(windows) { ["USERPROFILE", "LOCALAPPDATA", "TEMP"] } else { ["HOME"; 3] } {
+            assert!(system::folder(name).is_some_and(|folder| folder.is_absolute()), "{name}");
+        }
+        for name in ["PATH", "CARGO_HOME", "XDG_CACHE_HOME", "npm_config_cache"] {
+            assert_eq!(system::folder(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn passwords_and_keys_by_their_names() {
+        for name in ["key4.db", "logins.json", "logins-backup.json", "Login Data", "Login Data For Account-journal"] {
+            assert!(is_secret(name), "{name}");
+        }
+        for name in ["Meine.KDBX", "ID_RSA", "Local State", "signons.sqlite", "wallet.dat", "server.pfx"] {
+            assert!(is_secret(name), "{name}");
+        }
+        for name in ["", "id_rsa.pub", "xkey4.db", "login.json", "kdbx", "data_1", "login data".get(..9).unwrap(), "ä"]
+        {
+            assert!(!is_secret(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn logins_of_tools_stay_and_their_caches_go() {
+        let places = moved();
+        let all = |folder: &str| places.guard(FileSet::all(other("users/me").join(folder), Way::Bin)).is_some();
+        assert!(!all(".aws") && !all(".docker") && !all(".kube") && !all(".azure") && !all(".config/gcloud"));
+        assert!(all(".kube/cache") && all(".azure/logs"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_home_behind_a_link_of_root_is_named_as_it_is() {
+        // As on Fedora Atomic: /home -> var/home, /root -> var/roothome
+        let dir = tempfile::tempdir().unwrap();
+        let top = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(top.join("var/home/me/deep")).unwrap();
+        std::os::unix::fs::symlink("var/home", top.join("home")).unwrap();
+        std::os::unix::fs::symlink("deep", top.join("var/home/me/link")).unwrap();
+        assert_eq!(settled(&top.join("home/me"), &top), top.join("var/home/me"));
+        assert_eq!(settled(&top.join("home/me/link"), &top), top.join("var/home/me/link"), "only the first one");
+        assert_eq!(settled(&top.join("gone/me"), &top), top.join("gone/me"));
     }
 
     #[test]
@@ -880,6 +1130,16 @@ mod tests {
         assert!(places.guard(only(win("Installer"), "1a2b.msi")).is_some());
         assert!(places.guard(only(win("Installer"), "*.msi")).is_none());
         assert!(places.guard(FileSet { deep: true, ..only(win("Installer"), "1a2b.msi") }).is_none());
+        assert!(places.guard(only(win("SoftwareDistribution"), "*.log")).is_some());
+        assert!(places.guard(only(win(r"Microsoft.NET\Framework64\v4.0.30319"), "*.log")).is_some());
+        assert!(places.guard(only(win(r"Microsoft.NET\Framework64\v4.0.30319"), "*.dll")).is_none());
+        assert!(places.guard(FileSet::all(win("SoftwareDistribution"), Way::Bin)).is_none());
+        assert!(!places.protected(&win(r"SysWOW64\config\systemprofile\AppData\Local\CrashDumps")));
+        assert!(places.temp_root(&win(r"SysWOW64\config\systemprofile\AppData\Local\Temp\x")));
+        let data = system::folder("PROGRAMDATA").unwrap();
+        for keys in [r"Microsoft\Crypto\RSA\MachineKeys", r"Microsoft\Vault", "ssh"] {
+            assert!(places.guard(only(data.join(keys), "a*")).is_none(), "{keys}");
+        }
     }
 
     #[cfg(windows)]

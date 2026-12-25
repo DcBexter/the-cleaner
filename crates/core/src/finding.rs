@@ -6,7 +6,8 @@ use crate::sweep;
 use crate::text::Text;
 use rust_bausteine::files;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 const DAY: i64 = 24 * 60 * 60;
 
@@ -27,11 +28,21 @@ pub enum Risk {
     Touchy,
 }
 
-/// An example for the explanation: a path or an entry with its size.
+/// What a finding consists of, for the explanation: a path or an entry with its size. Of files these are examples. Of
+/// changes there is one for each, in the same order as in the plan.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Part {
+    /// The same in every run and unique, for "Do not suggest again". [`Finding::measured`] makes it from the ID of the
+    /// finding and the name, unless the source has a better one.
+    pub id: String,
     pub name: String,
     pub bytes: u64,
+}
+
+impl Part {
+    pub(crate) fn new(name: impl Into<String>, bytes: u64) -> Self {
+        Self { id: String::new(), name: name.into(), bytes }
+    }
 }
 
 /// Where deleted files go.
@@ -52,9 +63,10 @@ pub struct FileSet {
     pub keep: Vec<String>,
     /// Subfolders as well (winapp2: RECURSE). When all files go (no pattern), empty subfolders go too.
     pub deep: bool,
-    /// Every empty subfolder, and at the end the folder itself if it is empty (winapp2: REMOVESELF).
+    /// Every empty subfolder, every link (never what it leads to), and at the end the folder itself if it is empty
+    /// (winapp2: REMOVESELF).
     pub whole: bool,
-    /// Files and empty subfolders that were changed later than that stay.
+    /// Files and empty subfolders that were created, changed or put there later than that stay.
     pub older_than_days: Option<u32>,
     pub way: Way,
 }
@@ -72,26 +84,32 @@ impl FileSet {
 
     /// Does this file belong to the set? `folder` must be written like the one that is walked, `sweep::files` sees to
     /// that. Links never belong, nor files the system says nothing about, nor files a cloud keeps: they would be gone on
-    /// every other device too.
+    /// every other device too. Nor do passwords and keys, whatever the rule says.
     pub(crate) fn accepts(&self, entry: &files::Entry, now: i64) -> bool {
-        !entry.is_folder
-            && !entry.is_link
-            && !entry.is_cloud
-            && !entry.denied
-            && (self.deep || entry.folder == self.folder)
-            && self.takes(&entry.name.to_string_lossy(), entry.modified, now)
+        !entry.is_folder && !entry.is_link && self.fits(entry, now)
     }
 
-    /// The part of [`FileSet::accepts`] about one file: name and age.
-    pub(crate) fn takes(&self, name: &str, modified: i64, now: i64) -> bool {
+    /// Everything about a file or link except what it is.
+    pub(crate) fn fits(&self, entry: &files::Entry, now: i64) -> bool {
+        !entry.is_cloud
+            && !entry.denied
+            && !entry.special()
+            && (self.deep || entry.folder == self.folder)
+            && self.takes(&entry.name.to_string_lossy(), entry.touched(), now)
+    }
+
+    /// The part of [`FileSet::accepts`] about one file: name and age. `touched` is the latest time there is, not only
+    /// that of the content: what is unpacked or copied brings an old one along.
+    pub(crate) fn takes(&self, name: &str, touched: i64, now: i64) -> bool {
         (self.only.is_empty() || self.only.iter().any(|pattern| wildcard(pattern, name)))
             && !self.keep.iter().any(|pattern| wildcard(pattern, name))
-            && self.rested(modified, now)
+            && self.rested(touched, now)
+            && !places::is_secret(name)
     }
 
     /// Was it left alone for long enough?
-    pub(crate) fn rested(&self, modified: i64, now: i64) -> bool {
-        self.older_than_days.is_none_or(|days| modified < now - i64::from(days) * DAY)
+    pub(crate) fn rested(&self, touched: i64, now: i64) -> bool {
+        self.older_than_days.is_none_or(|days| touched < now - i64::from(days) * DAY)
     }
 }
 
@@ -222,7 +240,7 @@ pub struct Finding {
     pub source: Option<String>,
     pub bytes: u64,
     pub count: u64,
-    /// The largest first, at most [`MAX_PARTS`]
+    /// Of files the largest first, at most [`MAX_PARTS`]. Of changes all of them, see [`Part`].
     pub parts: Vec<Part>,
     /// Chosen beforehand: only what is safe, never traces, projects after 14 quiet days, never when `fresh`
     pub ticked: bool,
@@ -236,7 +254,7 @@ pub struct Finding {
     pub(crate) plan: Plan,
 }
 
-/// At most this many examples per finding, so a finding stays small.
+/// At most this many examples of files per finding, so a finding stays small. `count` has the true number.
 pub const MAX_PARTS: usize = 50;
 
 impl Finding {
@@ -274,8 +292,9 @@ impl Finding {
         title: Text,
         what: Text,
         after: Text,
-        sets: Vec<FileSet>,
+        mut sets: Vec<FileSet>,
     ) -> Option<Self> {
+        let careful = choose_way(id, area, &mut sets, &places::in_library);
         let found = sweep::files::measure_all(sets);
         if found.count == 0 {
             return None;
@@ -283,17 +302,43 @@ impl Finding {
         let admin = found.sets.iter().any(|set| places::needs_admin(&set.folder));
         let mut finding = Self::new(id, area, risk, title, what, after, Plan::Files(found.sets));
         finding.admin = admin;
+        finding.ticked &= !careful;
         Some(finding.measured(found.bytes, found.count, found.parts))
     }
 
-    /// Sets size and examples. The examples are sorted, the largest first, and cut.
+    /// Sets size and parts. Those of files are sorted, the largest first, and cut. Those of changes stay as they are.
     pub(crate) fn measured(mut self, bytes: u64, count: u64, mut parts: Vec<Part>) -> Self {
         self.bytes = bytes;
         self.count = count;
-        parts.sort_by_key(|part| std::cmp::Reverse(part.bytes));
-        parts.truncate(MAX_PARTS);
+        if !matches!(self.plan, Plan::Changes(_)) {
+            parts.sort_by_key(|part| std::cmp::Reverse(part.bytes));
+            parts.truncate(MAX_PARTS);
+        }
+        for part in parts.iter_mut().filter(|part| part.id.is_empty()) {
+            part.id = format!("{}#{}", self.id, part.name);
+        }
         self.parts = parts;
         self
+    }
+
+    /// Takes out what the user does not want to be suggested again, by the ID of the finding or of single parts. A part
+    /// goes together with its change. `None` when nothing is left.
+    pub(crate) fn without(mut self, ignored: &BTreeSet<String>) -> Option<Self> {
+        if ignored.contains(&self.id) {
+            return None;
+        }
+        let Plan::Changes(changes) = &mut self.plan else { return Some(self) };
+        // Only where every change has its part. Otherwise nobody knows which one is meant.
+        if changes.len() != self.parts.len() || !self.parts.iter().any(|part| ignored.contains(&part.id)) {
+            return Some(self);
+        }
+        let mut stays = self.parts.iter().map(|part| !ignored.contains(&part.id));
+        changes.retain(|_| stays.next().unwrap_or(true));
+        let gone = self.parts.extract_if(.., |part| ignored.contains(&part.id));
+        let (count, bytes) = gone.fold((0, 0), |(count, bytes), part| (count + 1, bytes + part.bytes));
+        self.count = self.count.saturating_sub(count);
+        self.bytes = self.bytes.saturating_sub(bytes);
+        (!self.parts.is_empty()).then_some(self)
     }
 
     /// The rule is new or changed: never ticked, and the interface says "new".
@@ -319,6 +364,21 @@ impl Finding {
             _ => WayBack::None,
         }
     }
+}
+
+/// Traces go for good. What Winapp2 names in a library goes into the recycle bin, reviewed or not: people keep their own
+/// things there, and a folder called "Cache" may be one of them. Then the answer is `true`, and it is never ticked.
+fn choose_way(id: &str, area: Area, sets: &mut [FileSet], in_library: &dyn Fn(&Path) -> bool) -> bool {
+    if area == Area::Traces {
+        sets.iter_mut().for_each(|set| set.way = Way::ForGood);
+        return false;
+    }
+    let mut careful = false;
+    for set in sets.iter_mut().filter(|set| id.starts_with("winapp2:") && in_library(&set.folder)) {
+        set.way = Way::Bin;
+        careful = true;
+    }
+    careful
 }
 
 /// The result of `sweep` and of undoing: what was done and what stayed open.
@@ -368,6 +428,39 @@ mod tests {
         assert_eq!(traces.plan_files().unwrap()[0].way, Way::ForGood);
         assert_eq!(traces.way_back(), WayBack::None);
         assert_eq!(make(Area::Programs, Risk::Safe).way_back(), WayBack::Bin);
+    }
+
+    #[test]
+    fn a_part_that_is_ignored_takes_its_change_along() {
+        let change = |name: &str| Change::RegValue { key: "HKCU\\Environment".into(), name: name.into() };
+        let plan = Plan::Changes((0..60).map(|nr| change(&nr.to_string())).collect());
+        let finding = Finding::new("orphan:x", Area::Orphans, Risk::Safe, t("", ""), t("", ""), t("", ""), plan);
+        let finding = finding.measured(60, 60, (0..60).map(|nr| Part::new(nr.to_string(), nr % 3)).collect());
+        assert_eq!((finding.parts.len(), finding.parts[1].id.as_str()), (60, "orphan:x#1"), "all of them, in order");
+
+        let ignored = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<BTreeSet<_>>();
+        let left = finding.clone().without(&ignored(&["orphan:x#1", "orphan:x#5", "other"])).unwrap();
+        assert_eq!((left.parts.len(), left.count, left.bytes), (58, 58, 57));
+        let Plan::Changes(changes) = &left.plan else { panic!("another plan") };
+        assert!(changes.len() == 58 && !changes.contains(&change("1")) && !changes.contains(&change("5")));
+        assert!(changes.iter().zip(&left.parts).all(|(c, part)| *c == change(&part.name)));
+
+        assert!(finding.clone().without(&ignored(&["orphan:x"])).is_none());
+        let all: BTreeSet<_> = finding.parts.iter().map(|part| part.id.clone()).collect();
+        assert!(finding.without(&all).is_none());
+    }
+
+    #[test]
+    fn from_libraries_winapp2_only_gets_into_the_bin() {
+        let way = |id: &str, area, folder: &str| {
+            let mut sets = [FileSet::all(folder.into(), Way::ForGood), FileSet::all("else".into(), Way::ForGood)];
+            let careful = choose_way(id, area, &mut sets, &|folder| folder.starts_with("Documents"));
+            (sets.map(|set| set.way), careful)
+        };
+        assert_eq!(way("winapp2:x", Area::Programs, "Documents/Logs"), ([Way::Bin, Way::ForGood], true));
+        assert_eq!(way("winapp2:x", Area::Programs, "Logs"), ([Way::ForGood; 2], false));
+        assert_eq!(way("own:x", Area::Programs, "Documents/Logs"), ([Way::ForGood; 2], false), "reviewed by us");
+        assert_eq!(way("winapp2:x", Area::Traces, "Documents/Logs"), ([Way::ForGood; 2], false));
     }
 
     #[test]
