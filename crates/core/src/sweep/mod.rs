@@ -9,6 +9,8 @@ mod apps;
 mod changes;
 mod command;
 mod disk_cleanup;
+#[cfg(windows)]
+mod disks;
 pub(crate) mod files;
 mod leveldb;
 pub(crate) mod lock;
@@ -21,6 +23,8 @@ pub(crate) mod services;
 mod system_tests;
 pub(crate) mod tasks;
 pub(crate) mod units;
+#[cfg(unix)]
+mod unlock;
 
 #[cfg(test)]
 pub(crate) use changes::Before;
@@ -157,7 +161,16 @@ fn in_use(busy: &[String], now: &HashSet<String>) -> Option<Text> {
 
 fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, progress: &Progress) -> Outcome {
     match &finding.plan {
-        Plan::Files(sets) => files::clean(sets, progress),
+        Plan::Files(sets) => match crate::dev::unchanged(sets) {
+            Ok(()) => {
+                #[cfg(unix)]
+                sets.iter().for_each(unlock::folders);
+                files::clean(sets, progress)
+            }
+            Err(why) => Outcome::stuck(why),
+        },
+        // Such a finding only tells something. What to do stands in `after`.
+        Plan::Command(list) if list.is_empty() => Outcome::stuck(finding.after.clone()),
         Plan::Command(list) => command::run_all(list, finding.bytes, progress),
         Plan::DiskCleanup(parts) => disk_cleanup::run(parts, progress),
         Plan::Rows(list) => rows::clean(list, progress),
@@ -168,6 +181,8 @@ fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, pr
         )),
         #[cfg(windows)]
         Plan::App(name) => apps::remove(name, finding.bytes),
+        #[cfg(windows)]
+        Plan::Shrink(disk) => disks::shrink(disk, progress),
         Plan::Changes(list) => {
             // Traces are never saved, a copy would be the same trace again.
             let journal = (finding.area != Area::Traces).then_some(journal);
@@ -222,6 +237,8 @@ fn first_path(finding: &Finding) -> String {
         Plan::Changes(list) => list.first().map(changes::name_of),
         #[cfg(windows)]
         Plan::App(name) => Some(name.clone()),
+        #[cfg(windows)]
+        Plan::Shrink(disk) => Some(disk.display().to_string()),
     }
     .unwrap_or_default()
 }

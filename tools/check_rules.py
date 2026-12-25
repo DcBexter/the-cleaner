@@ -107,7 +107,8 @@ def check_place(path, table, entry, place, value):
             err(path, where + " is a drive or profile root, not a cache")
     if USER_LIBRARIES.match(base) and not UNREAL_LOG_FOLDERS.match(base):
         err(path, where + " is a user library (documents, pictures, ...)")
-    if base.startswith(PROGRAM_TREES) and base not in STEAM_CACHE_FOLDERS:
+    # A version with an uninstaller of its own is never deleted by us, only measured.
+    if base.startswith(PROGRAM_TREES) and base not in STEAM_CACHE_FOLDERS and not (entry.get("uninstaller") or entry.get("setup")):
         err(path, where + " points into program or system folders")
     if base in TEMP_ROOTS and table != "generic":
         if not isinstance(entry.get("min_age_days"), int) or entry["min_age_days"] < 1:

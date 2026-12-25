@@ -9,6 +9,9 @@ mod linux;
 #[cfg(windows)]
 mod win;
 
+#[cfg(windows)]
+pub(crate) use win::shortcuts;
+
 use crate::context::Context;
 use crate::finding::Finding;
 

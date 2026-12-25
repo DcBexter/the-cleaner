@@ -393,6 +393,8 @@ impl Places {
         match self.level(&set.folder) {
             Level::Free => {}
             Level::Shared if real_pattern && flat => {}
+            // Many people keep their projects in Documents. What a tool has built there may go.
+            Level::Inside if set.built.is_some() => {}
             Level::Inside if real_pattern => set.whole = false,
             Level::Inside if set.leftover && set.way == Way::Bin && self.is_of_a_program(&set.folder) => {}
             Level::Windir if flat && !set.only.is_empty() && set.only.iter().all(|p| ends_with(p, WINDIR_ENDINGS)) => {}
@@ -525,6 +527,20 @@ pub(crate) fn work_for(user: User) {
     forget();
 }
 
+/// Where the user starts programs with a click: start menu, desktops, quick launch bar, wherever they were moved. Each with
+/// how many levels of folders below it count: on a desktop may lie whole projects.
+#[cfg(windows)]
+pub(crate) fn launchers() -> Vec<(PathBuf, u8)> {
+    system::launchers()
+}
+
+/// The desktop as `user-dirs.dirs` names it, or at its usual place.
+#[cfg_attr(windows, allow(dead_code, reason = "only for Linux, but tested on both"))]
+pub(crate) fn desktop(user_dirs: &[u8], home: &Path) -> PathBuf {
+    let mut lines = user_dirs.split(|b| *b == b'\n').filter(|line| line.trim_ascii().starts_with(b"XDG_DESKTOP_DIR="));
+    lines.next_back().and_then(|line| user_libraries(line, home).pop()).unwrap_or(home.join("Desktop"))
+}
+
 /// A folder that has a name everywhere, such as `LOCALAPPDATA`, `TEMP` or `HOME`: the one source for them.
 ///
 /// Every program of the user can change the environment. So with administrator rights it does not count: the system
@@ -546,6 +562,8 @@ fn is_temp(folder: &Path, homes: &[PathBuf]) -> bool {
         || homes.iter().map(|home| norm(home)).any(|home| key != home && is_in(&key, &home))
 }
 
+#[cfg(windows)]
+pub(crate) use system::known_folder;
 pub(crate) use system::long_name;
 use system::{ask, is_remote};
 
@@ -561,14 +579,15 @@ mod system {
     use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLongPathNameW};
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{
-        FOLDERID_CameraRoll, FOLDERID_Contacts, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads,
-        FOLDERID_Favorites, FOLDERID_Links, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_Music,
-        FOLDERID_Objects3D, FOLDERID_Pictures, FOLDERID_Playlists, FOLDERID_Profile, FOLDERID_ProgramData,
-        FOLDERID_ProgramFiles, FOLDERID_ProgramFilesCommon, FOLDERID_ProgramFilesCommonX86, FOLDERID_ProgramFilesX86,
-        FOLDERID_Public, FOLDERID_PublicDesktop, FOLDERID_PublicDocuments, FOLDERID_PublicDownloads,
-        FOLDERID_PublicMusic, FOLDERID_PublicPictures, FOLDERID_PublicVideos, FOLDERID_RoamingAppData,
-        FOLDERID_SavedGames, FOLDERID_SavedPictures, FOLDERID_SavedSearches, FOLDERID_Screenshots, FOLDERID_SkyDrive,
-        FOLDERID_SkyDriveCameraRoll, FOLDERID_SkyDriveDocuments, FOLDERID_SkyDriveMusic, FOLDERID_SkyDrivePictures,
+        FOLDERID_CameraRoll, FOLDERID_CommonStartMenu, FOLDERID_Contacts, FOLDERID_Desktop, FOLDERID_Documents,
+        FOLDERID_Downloads, FOLDERID_Favorites, FOLDERID_Links, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow,
+        FOLDERID_Music, FOLDERID_Objects3D, FOLDERID_Pictures, FOLDERID_Playlists, FOLDERID_Profile,
+        FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesCommon, FOLDERID_ProgramFilesCommonX86,
+        FOLDERID_ProgramFilesX86, FOLDERID_Public, FOLDERID_PublicDesktop, FOLDERID_PublicDocuments,
+        FOLDERID_PublicDownloads, FOLDERID_PublicMusic, FOLDERID_PublicPictures, FOLDERID_PublicVideos,
+        FOLDERID_QuickLaunch, FOLDERID_RoamingAppData, FOLDERID_SavedGames, FOLDERID_SavedPictures,
+        FOLDERID_SavedSearches, FOLDERID_Screenshots, FOLDERID_SkyDrive, FOLDERID_SkyDriveCameraRoll,
+        FOLDERID_SkyDriveDocuments, FOLDERID_SkyDriveMusic, FOLDERID_SkyDrivePictures, FOLDERID_StartMenu,
         FOLDERID_UserProfiles, FOLDERID_UserProgramFiles, FOLDERID_Videos, FOLDERID_Windows, KF_FLAG_DONT_VERIFY,
         SHGetKnownFolderPath,
     };
@@ -689,13 +708,20 @@ mod system {
         known_folder(&id)
     }
 
+    pub(super) fn launchers() -> Vec<(PathBuf, u8)> {
+        let start = [FOLDERID_StartMenu, FOLDERID_CommonStartMenu].iter().filter_map(known_folder).map(|at| (at, 8));
+        let desktops = [FOLDERID_Desktop, FOLDERID_PublicDesktop].iter().filter_map(known_folder).map(|at| (at, 1));
+        let quick = known_folder(&FOLDERID_QuickLaunch).map(|at| (at, 8));
+        start.chain(desktops).chain(quick).collect()
+    }
+
     /// Where a temp folder may be, whatever its name.
     pub(super) fn homes_of_temp() -> Vec<PathBuf> {
         [FOLDERID_LocalAppData, FOLDERID_Windows].iter().filter_map(known_folder).collect()
     }
 
     /// Where Windows has this folder now, also when it was moved to another drive, to OneDrive or to a server.
-    pub(super) fn known_folder(id: &GUID) -> Option<PathBuf> {
+    pub(crate) fn known_folder(id: &GUID) -> Option<PathBuf> {
         let user = USER.get().map(|token| HANDLE(token.as_raw_handle()));
         // SAFETY: `id` lives through the call, and so does the token, which nobody ever closes. The text belongs to us
         // and is freed once, after it was copied. The flag says not to look whether the folder exists, which could wait
@@ -1095,6 +1121,15 @@ mod tests {
             "/data/last".into(),
         ];
         assert_eq!(user_libraries(text, home), expected);
+    }
+
+    #[test]
+    fn the_desktop_is_where_the_user_put_it() {
+        let home = Path::new("/home/me");
+        let text = b"XDG_PICTURES_DIR=\"$HOME/Bilder\"\nXDG_DESKTOP_DIR=\"$HOME/Schreibtisch\"\n";
+        assert_eq!(desktop(text, home), home.join("Schreibtisch"));
+        assert_eq!(desktop(b"XDG_DESKTOP_DIR=\"/data/desk\"", home), Path::new("/data/desk"));
+        assert_eq!(desktop(b"", home), home.join("Desktop"));
     }
 
     #[test]

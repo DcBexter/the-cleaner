@@ -77,6 +77,8 @@ pub struct FileSet {
     /// What a program left that is gone. Only such a folder may go as a whole where programs are installed, and only into
     /// the recycle bin. Whoever installed the program again since the search keeps it: `sweep` looks for programs in it.
     pub leftover: bool,
+    /// Only for build folders of projects
+    pub built: Option<Built>,
 }
 
 /// What a [`FileSet`] leaves alone in one of its subfolders.
@@ -89,6 +91,17 @@ pub struct Spared {
     pub only: Vec<String>,
     /// With everything below it
     pub deep: bool,
+}
+
+/// The folder carries the marks of the tool that built it. So it may go as a whole, also in a library, but only while it
+/// is what the search saw: `sweep` asks `dev::unchanged` right before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Built {
+    /// The last change of a file in it, in Unix seconds, and how many files there were
+    pub newest: i64,
+    pub count: u64,
+    /// Where in it the tool itself puts Git repositories. One in any other place belongs to somebody.
+    pub repos: &'static [String],
 }
 
 impl FileSet {
@@ -104,6 +117,7 @@ impl FileSet {
             way,
             spared: Vec::new(),
             leftover: false,
+            built: None,
         }
     }
 
@@ -469,6 +483,9 @@ pub(crate) enum Plan {
     /// An app from the Store, by the full name of its package. It goes for this user only, together with its data.
     #[cfg(windows)]
     App(String),
+    /// Makes the file of a virtual disk smaller. What is in it stays.
+    #[cfg(windows)]
+    Shrink(PathBuf),
 }
 
 /// What is left to get something back after `sweep`. The interface says it beforehand.

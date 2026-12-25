@@ -13,6 +13,7 @@ use super::{Advice, Item, Kind, not_by_itself, of_the_system};
 use crate::context::Context;
 use crate::finding::{Change, Start};
 use crate::key::Key;
+use crate::places::known_folder;
 use crate::sweep;
 use crate::sweep::tasks::Com;
 use crate::text::{Text, t};
@@ -24,13 +25,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{OnceLock, mpsc};
 use std::thread;
 use std::time::Instant;
-use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
-    FOLDERID_RoamingAppData, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
+    FOLDERID_RoamingAppData,
 };
-use windows::core::GUID;
 
 /// Folders of a maker, or shared by many: only the next level names the program.
 const SHARED: &[&str] = &["common files", "google", "microsoft", "package cache", "windowsapps"];
@@ -61,7 +59,7 @@ impl<'a> Parts<'a> {
         let rest = [&FOLDERID_RoamingAppData, &FOLDERID_ProgramData].into_iter().filter_map(known_folder);
         let mut parts = Self {
             cx,
-            windows: windows_folder(),
+            windows: crate::run::windows_folder().unwrap_or_else(|_| r"C:\Windows".into()),
             homes: own.into_iter().chain(local).chain(rest).chain(programs.iter().cloned()).collect(),
             programs,
             guards: Vec::new(),
@@ -173,27 +171,6 @@ fn own_folder(path: &Path, home: &Path) -> Option<PathBuf> {
     let first = below.next()?;
     let is_shared = SHARED.iter().any(|shared| first.as_os_str().eq_ignore_ascii_case(shared));
     Some([first].into_iter().chain(below.next().filter(|_| is_shared)).collect())
-}
-
-fn windows_folder() -> PathBuf {
-    let mut path = [0u16; 260];
-    // SAFETY: the buffer is passed with its length.
-    let len = unsafe { GetSystemWindowsDirectoryW(Some(&mut path)) } as usize;
-    match path.get(..len) {
-        Some(path) if len > 0 => PathBuf::from(String::from_utf16_lossy(path)),
-        _ => PathBuf::from(r"C:\Windows"),
-    }
-}
-
-fn known_folder(id: &GUID) -> Option<PathBuf> {
-    // SAFETY: `id` is a known folder. The text belongs to us, ends with zero, and is given back once after copying. The
-    // flag says not to look whether the folder exists, which could wait for a server.
-    unsafe {
-        let text = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None).ok()?;
-        let path = text.to_string().ok();
-        CoTaskMemFree(Some(text.0.cast()));
-        path.map(PathBuf::from)
-    }
 }
 
 /// Every virus scanner and firewall tells Windows its programs, or Windows would complain that there is none.

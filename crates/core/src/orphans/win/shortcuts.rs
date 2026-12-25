@@ -43,7 +43,7 @@ struct Link {
     to: PathBuf,
 }
 
-pub fn find(computer: &Computer) -> Vec<Hit> {
+pub(super) fn find(computer: &Computer) -> Vec<Hit> {
     let probe = computer.probe(false);
     let (run, mut links) = (new_run(), Vec::new());
     for &(key, value, below, depth) in PLACES {
@@ -116,6 +116,26 @@ fn check(link: Link, computer: &Computer) -> Option<Hit> {
     Some(Hit::new(&name, missing, Change::MoveFile { from: link.file, to: link.to }, admin))
 }
 
+/// Every path in the shortcuts of these folders, with so many levels below, for `dev`: the target, and all texts, because a
+/// program may also stand among the arguments of another one.
+pub fn commands(folders: &[(PathBuf, u8)]) -> Vec<String> {
+    let mut files = Vec::new();
+    folders.iter().for_each(|(folder, depth)| collect(folder, *depth, &mut files));
+    // Where a text in UTF-16 begins, nobody knows without reading the whole format. So both ways to pair the bytes.
+    let texts = |file: &PathBuf| {
+        let bytes = fs::read(file).unwrap_or_default();
+        let read = |bytes: &[u8]| {
+            let units: Vec<u16> = bytes.as_chunks().0.iter().map(|two| u16::from_le_bytes(*two)).collect();
+            String::from_utf16_lossy(&units).replace(char::is_control, "\n")
+        };
+        [read(&bytes), read(bytes.get(1..).unwrap_or_default())]
+    };
+    share(files, 8, |files| {
+        let _com = Com::of(COINIT_APARTMENTTHREADED);
+        files.iter().flat_map(|file| target(file).ok().flatten().into_iter().chain(texts(file))).collect()
+    })
+}
+
 /// The path in a shortcut as it is written there. Windows does not go looking for it, neither on the disk nor in the
 /// network. `None` when it does not lead to a path, or when Windows Installer looks after it.
 fn target(file: &Path) -> Result<Option<String>> {
@@ -160,11 +180,17 @@ fn path_of(link: &IShellLinkW) -> Result<Option<String>> {
 /// Makes a real shortcut.
 #[cfg(test)]
 pub fn plant(file: &str, target: &str) {
+    plant_with(file, target, "");
+}
+
+#[cfg(test)]
+pub fn plant_with(file: &str, target: &str, args: &str) {
     let _com = Com::of(COINIT_APARTMENTTHREADED);
     // SAFETY: COM runs on this thread, all texts live during the calls.
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
         link.SetPath(&HSTRING::from(target)).unwrap();
+        link.SetArguments(&HSTRING::from(args)).unwrap();
         link.cast::<IPersistFile>().unwrap().Save(&HSTRING::from(file), false).unwrap();
     }
 }

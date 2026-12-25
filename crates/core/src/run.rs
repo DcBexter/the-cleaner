@@ -712,7 +712,7 @@ pub fn show(what: Shown) -> std::io::Result<()> {
 /// Asks Windows. The variable `SystemRoot` comes from whoever started us and could name a folder with another
 /// explorer.exe, which would then run with our rights.
 #[cfg(windows)]
-fn windows_folder() -> std::io::Result<std::path::PathBuf> {
+pub(crate) fn windows_folder() -> std::io::Result<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     let mut name = [0; 260];
     // SAFETY: the call gets the memory with its length and says how much of it is filled.

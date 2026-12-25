@@ -39,6 +39,27 @@ pub(crate) fn measure_all(cx: &Context, sets: Vec<FileSet>) -> Measured {
     Work::new(&places::now(), context::is_elevated(), now()).measure_all(sets, &cx.stop())
 }
 
+/// Like [`measure_all`] for one large folder, and `each` sees every entry on the way, also those that stay. So whoever has
+/// to know more about a folder (is a repository in it?) does not walk through it a second time. `None` also when `stop`
+/// ended it early.
+pub(crate) fn measure_watched(
+    set: FileSet,
+    now: i64,
+    stop: &AtomicBool,
+    each: &(dyn Fn(&Entry) + Sync),
+) -> Option<(FileSet, u64, u64)> {
+    let places = places::now();
+    let work = Work::new(&places, context::is_elevated(), now);
+    let (_, real) = work.open(&set).ok()??;
+    let names = Names::default();
+    let (mut bytes, count, _) = work.measure(&real, &[], &names, stop, each);
+    // As in `measure_all`: a file with several names turned up late.
+    if names.guessed() {
+        (bytes, ..) = work.measure(&real, &[], &Names::exact(), stop, &|_| {});
+    }
+    (!stop.load(Relaxed)).then_some((FileSet { folder: set.folder, ..real }, bytes, count))
+}
+
 /// Deletes what all sets take. What stays is the reason in the outcome.
 pub(super) fn clean(sets: &[FileSet], progress: &Progress) -> Outcome {
     Work::new(&places::now(), context::is_elevated(), now()).clean(sets, progress)
@@ -110,7 +131,7 @@ impl<'a> Work<'a> {
         let mut before: Vec<FileSet> = Vec::new();
         for set in sets {
             let Ok(Some((_, real))) = self.open(&set) else { continue };
-            let (bytes, count, locks) = self.measure(&real, &before, names, stop);
+            let (bytes, count, locks) = self.measure(&real, &before, names, stop, &|_| {});
             if stop.load(Relaxed) {
                 return Measured::default();
             }
@@ -129,8 +150,15 @@ impl<'a> Work<'a> {
 
     /// Bytes and number of the files `set` takes and none of `before` does, in one walk. Large folders are read by
     /// several threads. All sets come from [`Work::open`]. With `stop` it ends early, and the numbers mean nothing.
-    /// On the way the locks of all programs show whose data lies below.
-    fn measure(&self, set: &FileSet, before: &[FileSet], names: &Names, stop: &AtomicBool) -> (u64, u64, Vec<PathBuf>) {
+    /// On the way the locks of all programs show whose data lies below, and `each` sees every entry.
+    fn measure(
+        &self,
+        set: &FileSet,
+        before: &[FileSet],
+        names: &Names,
+        stop: &AtomicBool,
+        each: &(dyn Fn(&Entry) + Sync),
+    ) -> (u64, u64, Vec<PathBuf>) {
         // Almost always empty, so nothing is asked for every file.
         let before: Vec<_> =
             before.iter().filter(|b| b.folder.starts_with(&set.folder) || set.folder.starts_with(&b.folder)).collect();
@@ -142,6 +170,7 @@ impl<'a> Work<'a> {
             if stop.load(Relaxed) {
                 return Go::Stop;
             }
+            each(entry);
             if self.takes(set, entry)
                 && !before.iter().any(|b| entry.folder.starts_with(&b.folder) && self.takes(b, entry))
             {
@@ -896,7 +925,7 @@ mod tests {
             let (names, progress, cx) = (Names::default(), Progress::new(), Context::default());
             cx.watch(&progress);
             let count = std::thread::scope(|scope| {
-                let measuring = scope.spawn(|| work.measure(&set, &[], &names, &cx.stop()).1);
+                let measuring = scope.spawn(|| work.measure(&set, &[], &names, &cx.stop(), &|_| {}).1);
                 while names.small.load(Relaxed) == 0 && !measuring.is_finished() {
                     std::hint::spin_loop();
                 }

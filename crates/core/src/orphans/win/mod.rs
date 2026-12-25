@@ -8,7 +8,7 @@ mod classes;
 mod entries;
 mod environment;
 mod installer;
-mod shortcuts;
+pub mod shortcuts;
 mod tasks;
 
 use super::command::{Missing, Presence, Probe};

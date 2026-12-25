@@ -556,6 +556,28 @@ pub(crate) fn write_fixture(path: &Path, text: &str) {
     fs::write(path, text).expect("test file");
 }
 
+/// The same, as if it had been written at that time.
+#[cfg(test)]
+pub(crate) fn write_fixture_at(path: &Path, text: &str, time: SystemTime) {
+    write_fixture(path, text);
+    date_fixture(path, time);
+}
+
+/// A link to a folder: a junction on Windows, which needs no rights.
+#[cfg(test)]
+pub(crate) fn link_fixture(link: &Path, target: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("test link");
+    #[cfg(windows)]
+    {
+        let cmd = Path::new(&std::env::var_os("SystemRoot").expect("Windows")).join(r"System32\cmd.exe");
+        let plain = |path: &Path| path.to_string_lossy().replace('/', "\\");
+        let args = ["/C".to_owned(), "mklink".to_owned(), "/J".to_owned(), plain(link), plain(target)];
+        let done = std::process::Command::new(cmd).args(args).output();
+        assert!(done.expect("cmd").status.success());
+    }
+}
+
 /// Renames a test file or folder, as [`write_fixture`].
 #[cfg(all(test, windows))]
 pub(crate) fn rename_fixture(from: &Path, to: &Path) {

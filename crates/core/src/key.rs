@@ -1,4 +1,4 @@
-//! Reads the registry and nothing else. Keys are written like in `Change`: `HKLM\…` and `HKCU\…`.
+//! Reads the registry and nothing else. Keys are written like in `Change`: `HKLM\…`, `HKCU\…`.
 
 use crate::finding::RegData;
 use windows::Win32::Foundation::{
@@ -6,8 +6,9 @@ use windows::Win32::Foundation::{
     WIN32_ERROR,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ,
-    REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW,
+    HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, REG_DWORD, REG_EXPAND_SZ,
+    REG_MULTI_SZ, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryInfoKeyW,
+    RegQueryValueExW,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -34,7 +35,14 @@ impl Key {
     /// Like `open`, but tells "not there" (`Ok(None)`) from "may not be read".
     pub fn try_open(key: &str) -> Result<Option<Self>, WIN32_ERROR> {
         let Some((hive, path)) = key.split_once('\\') else { return Ok(None) };
-        if_there(open(if hive == "HKLM" { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER }, path))
+        let root = match hive {
+            "HKLM" => HKEY_LOCAL_MACHINE,
+            "HKCU" => HKEY_CURRENT_USER,
+            "HKCR" => HKEY_CLASSES_ROOT,
+            "HKU" => HKEY_USERS,
+            _ => return Ok(None),
+        };
+        if_there(open(root, path))
     }
 
     /// For calls that want the key itself. It stays open as long as `self` lives.
