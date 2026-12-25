@@ -50,7 +50,7 @@ fn with_folder<T: Send>(work: impl FnOnce(&ITaskFolder) -> windows::core::Result
         .map_err(failed)
 }
 
-/// The window has no console, so nothing flashes up at noon. It hands the run on, see [`super::start`].
+/// The window has no console, so nothing flashes up at noon. It does the run itself, see [`super::start`].
 pub(super) fn program() -> Result<PathBuf, Text> {
     elevate::program(elevate::WINDOW)
 }
