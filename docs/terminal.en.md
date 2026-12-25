@@ -15,15 +15,21 @@ the-cleaner-cli schedule weekly
 the-cleaner-cli rules update
 ```
 
+IDs with spaces, `*` or `#` need quotes, otherwise the shell takes them apart: `clean --only 'winapp2:7-Zip *#temp'`, in the command prompt of Windows `"…"`. The lists show them ready to copy.
+
 All commands and options are in `the-cleaner-cli --help`, those of one command in `the-cleaner-cli help clean`.
 
 ## What happens without a question
 
-Nothing. Without `--yes` every command that deletes or removes something asks first. When nobody can answer, as in a script, it ends with 2 and changes nothing. `clean` never takes traces or touchy things, not even with `--yes`. For these every finding has to be named with `--only`.
+Nothing. In the view only the key `y` says yes, and only after the end of the question was on the screen. Ticks on traces and touchy things last until you leave the view. Without `--yes` every command that deletes or removes something asks first. When nobody can answer, as in a script, it ends with 2 and changes nothing. `clean` never takes traces or touchy things, not even with `--yes`. For these every finding has to be named with `--only`.
 
 When something needs administrator rights, the system asks for them. Without a terminal and with `--json` it stays open. On a server `sudo the-cleaner-cli clean --yes` helps then.
 
 `clean --scheduled` is for the schedule: only what is safe, without administrator rights, without output.
+
+When the settings are damaged or cannot be read, nobody knows what you have unticked. Then `clean` and `programs remove` change nothing and end with 1. Repair or delete the file that is named, or say with `--only` what is to go.
+
+Ctrl+C, `kill` or the end of the connection stop cleaning up after the current step. What is gone by then is in the output and in the history. A second Ctrl+C ends it at once.
 
 ## Exit code
 
@@ -94,7 +100,7 @@ With `--json` every command answers with one JSON document on the standard outpu
 
 - `area`: `programs`, `system`, `developer`, `traces`, `orphans`
 - `risk`: `safe` appears again by itself, `costs` has to be loaded or built again, `touchy` may contain something of your own
-- `ticked`: `clean` takes it without `--only`, unless it is a trace or touchy
+- `ticked`: `clean` takes it without `--only`
 - `new`: The rule is new and nobody has reviewed it yet.
 - `running`: This program is running and has to be closed first.
 - `way_back`: `history` can be undone with `history undo`, `bin` is in the recycle bin, `none` is for good
@@ -123,11 +129,14 @@ With `--json` every command answers with one JSON document on the standard outpu
       }
     }
   ],
-  "run": 1796119200000
+  "run": 1796119200000,
+  "runs": [
+    1796119200000
+  ]
 }
 ```
 
-`run` is the number for `history undo`. `background on` and `off`, `history undo` and `history clear` answer like this too.
+`run` is the number for `history undo`. What needed administrator rights has one of its own, `runs` names them all. `background on` and `off`, `history undo` and `history clear` answer like this too.
 
 `the-cleaner-cli programs remove program:setup:7-Zip --yes --json`
 
@@ -176,11 +185,14 @@ With `--json` every command answers with one JSON document on the standard outpu
     }
   ],
   "open": [],
-  "run": 1796119200000
+  "run": 1796119200000,
+  "runs": [
+    1796119200000
+  ]
 }
 ```
 
-`leftovers` is what was left over. With `--leftovers` it goes in the same call and is then also in `done` or `open`.
+`leftovers` is what was left over. With `--leftovers` it goes in the same call and is then also in `done` or `open`. That works only in this call: afterwards the program is no longer in the list, and nobody can tell what belonged to it.
 
 `the-cleaner-cli programs --json`
 
@@ -205,7 +217,7 @@ With `--json` every command answers with one JSON document on the standard outpu
 }
 ```
 
-`kind`: `setup`, `msi`, `store`, `package`, `flatpak`, `snap`, `appimage`. `needed` names the reason when a program cannot be removed.
+`kind`: `setup`, `msi`, `store`, `package`, `flatpak`, `snap`, `appimage`. `needed` names the reason when a program cannot be removed. When a program does not say how large it is, its folder is measured, which can take some seconds. `bytes` is `null` only when that did not work either.
 
 `the-cleaner-cli background --json`
 
@@ -237,7 +249,7 @@ With `--json` every command answers with one JSON document on the standard outpu
 }
 ```
 
-`kind`: `autostart`, `service`, `task`, `process`. `advice`: `keep`, `optional`, `off`, `unknown`. `cpu_seconds` is the processor time since the start, `locked` the reason why it cannot be switched off.
+`kind`: `autostart`, `service`, `task`, `process`. `advice`: `keep`, `optional`, `off`, `unknown`. `cpu_seconds` is the processor time since the start, `locked` the reason why it cannot be switched off. `background --advised` names only what starts by itself and can be off (`off` or `optional`).
 
 `the-cleaner-cli speed --json`
 

@@ -17,21 +17,22 @@ use args::{Args, Do};
 use cleaner_core::background::Kind;
 use cleaner_core::finding::{Finding, Report, WayBack};
 use cleaner_core::schedule::{self, Every};
-use cleaner_core::settings::{Problem, Settings};
+use cleaner_core::settings::Settings;
 use cleaner_core::speed::{Help, Level};
-use cleaner_core::{Area, Progress, Risk, context, elevate};
+use cleaner_core::{Area, Progress, Risk, Wanted, context, elevate, stop};
 use rust_bausteine::update::{self, Program, TEXTS};
 use say::{Clock, amount, bytes, get, many, number, t};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
-use work::{Found, Installed, Task, World};
+use work::{Found, Task, World};
 
 const ABOUT: &str = "Cleans up your computer and explains first what can go and why";
 
@@ -89,6 +90,8 @@ const DONE: u8 = 0;
 const FAILED: u8 = 1;
 const WRONG: u8 = 2;
 const OPEN: u8 = 3;
+/// How the IDs of what the speed check can do begin. No search finds these.
+const FIXES: &str = "speed:";
 
 fn no(text: impl Into<String>) -> Fail {
     Fail(FAILED, text.into())
@@ -146,31 +149,49 @@ impl Paint {
 }
 
 /// Works in a thread and meanwhile shows on the error output how far it is, when somebody sits there. The output itself
-/// stays clean.
-fn watched<T: Send>(so_far: impl Fn() -> String, work: impl FnOnce() -> T + Send) -> T {
-    if !io::stderr().is_terminal() || !takes_commands() {
-        return work();
-    }
+/// stays clean. `so_far` says nothing while the terminal belongs to somebody else. When the program is to end, `progress`
+/// is cancelled.
+fn watched<T: Send>(progress: &Progress, so_far: impl Fn() -> Option<String>, work: impl FnOnce() -> T + Send) -> T {
+    let seen = io::stderr().is_terminal() && takes_commands();
     std::thread::scope(|scope| {
-        let (done, wait) = channel();
+        let (done, wait) = channel::<()>();
         let worker = scope.spawn(move || {
             // gone when this thread ends, whatever the reason
             let _done = done;
             work()
         });
+        let mut shown = false;
         while let Err(RecvTimeoutError::Timeout) = wait.recv_timeout(Duration::from_millis(100)) {
-            eprint!("\r\x1b[K{}", so_far());
+            if stop::asked() {
+                progress.cancel();
+            }
+            if let Some(text) = so_far().filter(|_| seen) {
+                eprint!("\r\x1b[K{text}");
+                shown = true;
+            }
         }
-        let _: Result<(), _> = wait.recv();
-        eprint!("\r\x1b[K");
+        if stop::asked() {
+            progress.cancel();
+        }
+        if shown {
+            eprint!("\r\x1b[K");
+        }
         worker.join().unwrap_or_else(|crash| std::panic::resume_unwind(crash))
     })
+}
+
+/// How far cleaning up is.
+fn how_far(progress: &Progress, total: usize) -> String {
+    let (size, count) = progress.done();
+    format!("{} {}/{total}, {}", t("Räumt auf …", "Cleaning up …"), number(count), bytes(size))
 }
 
 struct Cli {
     args: Args,
     world: World,
     set: Settings,
+    /// Why the settings could not be read. Then nothing counts as ticked.
+    lost: Option<String>,
     file: Option<PathBuf>,
     paint: Paint,
 }
@@ -208,24 +229,45 @@ impl Cli {
         }
     }
 
-    fn search(&self, areas: Vec<Area>) -> Vec<Found> {
+    /// What to search for, here and in the helper.
+    fn wanted(&self) -> Wanted {
         let mut wanted = self.set.wanted();
-        wanted.areas = areas;
+        wanted.areas = self.args.area.into_iter().collect();
         // Whoever names a finding wants it, even when it was hidden once.
         wanted.ignored.retain(|id| !self.args.only.contains(id));
+        wanted
+    }
+
+    /// Would `clean` take it without being told its ID?
+    fn takes(&self, finding: &Finding) -> bool {
+        self.lost.is_none() && self.set.ticked(finding) && !must_be_named(finding)
+    }
+
+    /// All findings, or those that are named: then the search ends with the last of them.
+    fn search(&self) -> Vec<Found> {
+        let wanted = self.wanted();
+        let named: HashSet<&String> = self.args.only.iter().filter(|id| !id.starts_with(FIXES)).collect();
+        if named.is_empty() && !self.args.only.is_empty() {
+            return Vec::new();
+        }
+        let left = AtomicUsize::new(named.len());
         let (progress, so_far) = (Progress::new(), std::sync::Mutex::new((0, 0)));
         let shown = || {
             let (count, size) = *so_far.lock().unwrap_or_else(|e| e.into_inner());
             let found = many(count, t("Fund", "finding"), t("Funde", "findings"));
-            format!("{} {found}, {}", t("Suche …", "Searching …"), bytes(size))
+            Some(format!("{} {found}, {}", t("Suche …", "Searching …"), bytes(size)))
         };
-        let mut all = watched(shown, || {
+        let mut all = watched(&progress, shown, || {
             work::all(|found| {
                 self.world.find(&wanted, &progress, &|one| {
                     let mut now = so_far.lock().unwrap_or_else(|e| e.into_inner());
                     *now = (now.0 + 1, now.1 + one.finding.bytes);
                     drop(now);
+                    let last = named.contains(&one.finding.id) && left.fetch_sub(1, Ordering::Relaxed) == 1;
                     found(one);
+                    if last {
+                        progress.cancel();
+                    }
                 });
             })
         });
@@ -249,14 +291,16 @@ impl Cli {
             let head = format!("{}  {}", tui::risk_name(risk), bytes(sum));
             out += &format!("{}{}\n", if out.is_empty() { "" } else { "\n" }, paint.with(tui::risk_code(risk), &head));
             for Found { finding, running } in group {
-                let mark = if self.set.ticked(finding) { "[x]" } else { "[ ]" };
+                let mark = if self.takes(finding) { "[x]" } else { "[ ]" };
                 let title = paint.bold(&harmless(get(&finding.title)));
                 let more = marks(finding, running.as_deref()).join(", ");
                 let more = if more.is_empty() { more } else { format!("  ({more})") };
-                let id = paint.dim(&harmless(&finding.id));
-                out += &format!("{mark} {:>15}  {title}{more}  {id}\n", amount(finding.bytes, finding.count));
+                // Several findings can have the name of the same program.
+                let what = if self.args.long { "".into() } else { format!("  {}", harmless(get(&finding.what))) };
+                let id = paint.dim(&quoted(&finding.id));
+                out += &format!("{mark} {:>15}  {title}{what}{more}  {id}\n", amount(finding.bytes, finding.count));
                 if self.args.long {
-                    for line in explained(finding) {
+                    for line in explained(finding, 3) {
                         out += &format!("{:21}{}\n", "", paint.dim(&line));
                     }
                 }
@@ -265,17 +309,17 @@ impl Cli {
         out
     }
 
-    fn scan(&self, area: Option<Area>) -> End {
-        let all = self.search(area.into_iter().collect());
+    fn scan(&self) -> End {
+        let all = self.search();
         if self.args.json {
-            print(&json::print(json::findings(&all, |finding| self.set.ticked(finding))))?;
+            print(&json::print(json::findings(&all, |finding| self.takes(finding))))?;
             return Ok(DONE);
         }
         let sum = all.iter().map(|found| found.finding.bytes).sum();
         let found = many(all.len() as u64, t("Fund", "finding"), t("Funde", "findings"));
         let mut out = self.list(&all);
         out += &format!("\n{found}, {}", bytes(sum));
-        if all.iter().any(|found| self.set.ticked(&found.finding)) {
+        if all.iter().any(|found| self.takes(&found.finding)) {
             let ticked = t(" · [x] räumt „clean“ auf", " · “clean” cleans up what has [x]");
             out += ticked;
         }
@@ -283,13 +327,28 @@ impl Cli {
         Ok(DONE)
     }
 
+    /// What was unticked or hidden is not known, so only what is named may go.
+    fn needs_settings(&self) -> Result<(), Fail> {
+        let Some(why) = &self.lost else { return Ok(()) };
+        let text = t(
+            "Deshalb ist nichts geschehen: Was Sie abgewählt haben, ist nicht bekannt. Bitte reparieren oder löschen \
+                 Sie die Datei. Oder nennen Sie, was weg soll: clean --only KENNUNG",
+            "So nothing was done: what you have unticked is not known. Please repair or delete the file. \
+                 Or name what is to go: clean --only ID",
+        );
+        Err(no(format!("{why}\n{text}")))
+    }
+
     fn clean(&self) -> End {
+        if self.args.only.is_empty() || self.args.only.iter().any(|id| work::needs_settings(id)) {
+            self.needs_settings()?;
+        }
         let ask = !self.args.dry_run && self.must_ask()?;
         if self.args.scheduled && !self.world.is_sample() && !context::is_elevated() {
             // Whatever comes of it, the rules we have still count.
             let _ = fetch::rules_if_due(&PROGRAM, self.set.update_rules);
         }
-        let mut found = self.search(Vec::new());
+        let mut found = self.search();
         // What the speed check can do is not in every search.
         if self.args.only.iter().any(|id| found.iter().all(|one| one.finding.id != *id)) {
             let cards = work::all(|card| self.world.cards(card));
@@ -327,40 +386,37 @@ impl Cli {
             warn_of(&findings);
             self.ask(&format!("{} ({count}, {})", t("Aufräumen?", "Clean up?"), bytes(sum)))?;
         }
-        let report = self.carry_out(&Task::clean(self.world, findings.clone()), findings.len());
+        let halves = self.carry_out(&Task::clean(self.world, findings.clone()), findings.len());
         if self.args.scheduled {
             // Something is always in use. That is no failure of the schedule, and it is in the history.
             return Ok(DONE);
         }
-        self.tell(&report, &findings, None)
+        self.tell(halves, &findings, None)
     }
 
     /// Does it, with the question of the system for administrator rights first. Only when somebody sits there: a script
-    /// must not stop at a password. Then what needs these rights stays open and says so.
-    fn carry_out(&self, task: &Task, total: usize) -> Report {
+    /// must not stop at a password. Then what needs these rights stays open and says so. Comes back with both halves,
+    /// each has its own number in the history. Ctrl+C and the like end it after the next step.
+    fn carry_out(&self, task: &Task, total: usize) -> Vec<Report> {
+        let _listening = stop::listen();
         let progress = Progress::new();
-        let so_far = || {
-            let (size, count) = progress.done();
-            format!("{} {}/{total}, {}", t("Räumt auf …", "Cleaning up …"), number(count), bytes(size))
-        };
         let admin = match task {
             _ if !task.needs_admin() => Report::default(),
-            _ if self.somebody() && !self.args.json => {
-                eprintln!("{}", t("Dafür braucht es Adminrechte.", "This needs administrator rights."));
-                // No line of progress here, it would run into the question for the password.
-                task.as_admin(&self.set.wanted(), &progress)
-            }
+            _ if self.somebody() && !self.args.json => ask_for_admin(task, &self.wanted(), &progress, total),
             _ => without_admin(task),
         };
-        let own = watched(so_far, || task.as_user(self.world, self.set.log, &progress));
-        work::merged(admin, own)
+        let own = || task.as_user(self.world, self.set.log, &progress);
+        vec![admin, watched(&progress, || Some(how_far(&progress, total)), own)]
     }
 
     /// Says what came of it. `leftovers`: only after removing a program.
-    fn tell(&self, report: &Report, findings: &[Finding], leftovers: Option<&[Finding]>) -> End {
+    fn tell(&self, halves: Vec<Report>, findings: &[Finding], leftovers: Option<&[Finding]>) -> End {
+        let runs: Vec<u64> = halves.iter().map(|half| half.run).filter(|run| *run != 0).collect();
+        let undo = undoable(&halves, findings);
+        let report = work::merged(halves);
         let end = if report.open.is_empty() { DONE } else { OPEN };
         if self.args.json {
-            print(&json::print(json::report(report, leftovers)))?;
+            print(&json::print(json::report(&report, &runs, leftovers)))?;
             return Ok(end);
         }
         let by_id: HashMap<&str, &Finding> = findings.iter().map(|one| (one.id.as_str(), one)).collect();
@@ -369,15 +425,14 @@ impl Cli {
         if !report.done.is_empty() {
             let count = many(report.done.len() as u64, t("Fund", "finding"), t("Funde", "findings"));
             out += &format!("{} {count}, {}\n", self.paint.with("32", t("Erledigt:", "Done:")), bytes(sum));
-            let way = |way| report.done.iter().any(|d| by_id.get(d.id.as_str()).is_some_and(|f| f.way_back() == way));
-            if way(WayBack::Bin) {
+            if tui::ways(&report, findings).0 {
                 out += t(
                     "Einiges liegt im Papierkorb. Der Platz wird frei, sobald er geleert ist.\n",
                     "Some of it is in the recycle bin. The space is free once you empty it.\n",
                 );
             }
-            if way(WayBack::History) && report.run != 0 {
-                out += &format!("{} the-cleaner-cli history undo {}\n", t("Zurückholen:", "Undo:"), report.run);
+            for run in undo {
+                out += &format!("{} the-cleaner-cli history undo {run}\n", t("Zurückholen:", "Undo:"));
             }
         }
         for open in &report.open {
@@ -392,6 +447,7 @@ impl Cli {
 
     fn background(&self) -> End {
         let mut all = work::all(|found| self.world.background(found));
+        all.retain(|item| !self.args.advised || say::worth_a_look(item));
         all.sort_by_key(|item| (Reverse(item.cpu), Reverse(item.memory), item.id.clone()));
         if self.args.json {
             print(&json::print(json::background(&all)))?;
@@ -407,8 +463,8 @@ impl Cli {
             let used = if item.running { say::duration(item.cpu) } else { "-".into() };
             let memory = if item.running { bytes(item.memory) } else { "-".into() };
             let title = self.paint.bold(&harmless(get(&item.title)));
-            let about = format!("{}, {}", tui::kind_name(item.kind), tui::advice_name(item.advice));
-            let id = self.paint.dim(&harmless(&item.id));
+            let about = format!("{}, {}", tui::kind_name(item.kind), say::advice(item));
+            let id = self.paint.dim(&quoted(&item.id));
             out += &format!("{state:<4}{used:>13}{memory:>10}  {title}  ({about})  {id}\n");
             if self.args.long {
                 for text in [&item.what, &item.why, &item.locked].into_iter().flatten() {
@@ -423,10 +479,13 @@ impl Cli {
     fn switch(&self, id: &str, on: bool) -> End {
         let all = work::all(|found| self.world.background(found));
         let item = all.iter().find(|item| item.id == id).ok_or_else(|| not_there(id, "background"))?;
+        if item.kind == Kind::Process {
+            return Err(no(tui::not_by_itself()));
+        }
         if item.on == on {
             let text = if on { t("Ist schon an.", "Is on already.") } else { t("Ist schon aus.", "Is off already.") };
             if self.args.json {
-                print(&json::print(json::report(&Report::default(), None)))?;
+                print(&json::print(json::report(&Report::default(), &[], None)))?;
             } else {
                 print(text)?;
             }
@@ -437,12 +496,15 @@ impl Cli {
             no(harmless(why))
         };
         let finding = self.world.switch(item, on).ok_or_else(cannot)?;
-        let report = self.carry_out(&Task::switch(self.world, finding.clone(), on), 1);
-        self.tell(&report, &[finding], None)
+        let halves = self.carry_out(&Task::switch(self.world, finding.clone(), on), 1);
+        self.tell(halves, &[finding], None)
     }
 
     fn programs(&self) -> End {
-        let mut all = self.installed();
+        let progress = Progress::new();
+        // Many programs do not say how large they are, and a large one must not hide at the end.
+        let look = || Some(t("Liest und misst die Programme …", "Reading and measuring the programs …").into());
+        let mut all = watched(&progress, look, || work::installed(self.world, true, &progress));
         all.sort_by_key(|program| (Reverse(program.bytes), program.title.to_lowercase()));
         if self.args.json {
             print(&json::print(json::programs(&all)))?;
@@ -453,7 +515,7 @@ impl Cli {
             let size = program.bytes.map_or("-".into(), bytes);
             let title = self.paint.bold(&harmless(&program.title));
             let version = harmless(program.version.as_deref().unwrap_or_default());
-            out += &format!("{size:>10}  {title}  {version}  {}\n", self.paint.dim(&harmless(&program.id)));
+            out += &format!("{size:>10}  {title}  {version}  {}\n", self.paint.dim(&quoted(&program.id)));
             if self.args.long {
                 let folder = program.folder.as_ref().map(|folder| folder.display().to_string());
                 let more = [program.publisher.as_deref(), folder.as_deref(), program.needed.as_ref().map(get)];
@@ -462,23 +524,16 @@ impl Cli {
                 }
             }
         }
-        out += &format!("\n{}", many(all.len() as u64, t("Programm", "program"), t("Programme", "programs")));
-        print(out.trim_start())?;
+        out += if all.is_empty() { "" } else { "\n" };
+        out += &many(all.len() as u64, t("Programm", "program"), t("Programme", "programs"));
+        print(&out)?;
         Ok(DONE)
     }
 
-    fn installed(&self) -> Vec<cleaner_core::programs::Program> {
-        let all = work::all(|found| self.world.programs(false, &Progress::new(), found));
-        let only = |one| match one {
-            Installed::Program(program) => Some(program),
-            Installed::Size(..) => None,
-        };
-        all.into_iter().filter_map(only).collect()
-    }
-
     fn remove(&self, id: &str) -> End {
+        self.needs_settings()?;
         let ask = self.must_ask()?;
-        let program = self.installed().into_iter().find(|program| program.id == id);
+        let program = work::installed(self.world, false, &Progress::new()).into_iter().find(|program| program.id == id);
         let program = program.ok_or_else(|| not_there(id, "programs"))?;
         let cannot = || {
             let why = t("Das lässt sich hier nicht entfernen.", "This cannot be removed here.");
@@ -492,33 +547,41 @@ impl Cli {
             let question = t("{} entfernen?", "Remove {}?");
             self.ask(&question.replace("{}", &harmless(&program.title)))?;
         }
-        let mut report = self.carry_out(&Task::clean(self.world, vec![finding.clone()]), 1);
-        let left = if report.done.is_empty() { Vec::new() } else { self.world.leftovers(&program) };
+        let mut halves = self.carry_out(&Task::clean(self.world, vec![finding.clone()]), 1);
+        let gone = halves.iter().any(|half| !half.done.is_empty());
+        let left = if gone { self.world.leftovers(&program) } else { Vec::new() };
         let away = || self.carry_out(&Task::clean(self.world, left.clone()), left.len());
         if self.args.json {
             // One answer is one document, so everything has to be done by then.
             if self.args.leftovers && !left.is_empty() {
-                report = work::merged(report, away());
+                halves.extend(away());
             }
-            return self.tell(&report, &[finding], Some(&left));
+            return self.tell(halves, &[finding], Some(&left));
         }
-        let end = self.tell(&report, &[finding], None)?;
+        let end = self.tell(halves, &[finding], None)?;
         if left.is_empty() {
             return Ok(end);
         }
         let mut out = format!("\n{}\n", t("Übrig geblieben:", "Left over:"));
         for one in &left {
             out += &format!("{:>15}  {}\n", amount(one.bytes, one.count), harmless(get(&one.title)));
-            explained(one).iter().for_each(|line| out += &format!("{:17}{}\n", "", self.paint.dim(line)));
+            let lines = explained(one, usize::MAX);
+            lines.iter().for_each(|line| out += &format!("{:17}{}\n", "", self.paint.dim(line)));
         }
         print(&out)?;
         let wanted =
             if ask { self.ask(t("Auch das entfernen?", "Remove this too?")).is_ok() } else { self.args.leftovers };
         if !wanted {
-            print(t("Das bleibt.", "This stays."))?;
+            // The program is no longer in the list, so nobody can ask for its leftovers again.
+            print(t(
+                "Das bleibt und wird später nicht mehr gefunden. Die Orte stehen oben. \
+                     Mit --leftovers geht es beim Entfernen gleich mit weg.",
+                "This stays and is not found again later. The places are above. \
+                     With --leftovers it goes together with the program.",
+            ))?;
             return Ok(end);
         }
-        Ok(end.max(self.tell(&away(), &left, None)?))
+        Ok(end.max(self.tell(away(), &left, None)?))
     }
 
     fn speed(&self) -> End {
@@ -531,14 +594,14 @@ impl Cli {
         let mut out = String::new();
         for card in &all {
             let (name, code) = tui::level_name(card.level);
-            let measured = card.measured.as_ref().map_or(String::new(), |text| format!("  ({})", get(text)));
-            let title = self.paint.bold(get(&card.title));
+            let measured = card.measured.as_ref().map_or(String::new(), |text| format!("  ({})", harmless(get(text))));
+            let title = self.paint.bold(&harmless(get(&card.title)));
             out += &format!("{} {title}{measured}\n", self.paint.with(code, &format!("{name:<8}")));
-            out += &format!("{:9}{}\n", "", get(&card.what));
+            out += &format!("{:9}{}\n", "", harmless(get(&card.what)));
             let help = card.help.as_ref().filter(|_| card.level != Level::Good).map(|help| match help {
                 Help::Settings(page) => format!("{} {page}", t("Einstellungen:", "Settings:")),
                 Help::Tab(tab) => format!("the-cleaner-cli {}", tab_command(tab)),
-                Help::Finding(finding) => format!("the-cleaner-cli clean --only {}", finding.id),
+                Help::Finding(finding) => format!("the-cleaner-cli clean --only {}", quoted(&finding.id)),
             });
             help.iter().for_each(|help| out += &format!("{:9}{}\n", "", self.paint.dim(help)));
         }
@@ -576,16 +639,15 @@ impl Cli {
         if run.undoable == 0 {
             return Err(no(t("Zu diesem Lauf gibt es nichts zurückzuholen.", "This run has nothing to undo.")));
         }
-        let report = self.carry_out(&Task::undo(self.world, run), run.undoable);
-        if !self.args.json && !report.done.is_empty() {
-            let count: u64 = report.done.iter().map(|done| done.count).sum();
+        let mut open = work::merged(self.carry_out(&Task::undo(self.world, run), run.undoable));
+        if !self.args.json && !open.done.is_empty() {
+            let count: u64 = open.done.iter().map(|done| done.count).sum();
             print(&format!("{} {}", t("Zurückgeholt:", "Undone:"), number_of_changes(count)))?;
-            if report.open.is_empty() {
+            if open.open.is_empty() {
                 return Ok(DONE);
             }
         }
         // The log knows the names.
-        let mut open = report;
         for one in &mut open.open {
             if let Some(entry) = run.entries.iter().find(|entry| entry.finding == one.id) {
                 one.id = if self.args.json { one.id.clone() } else { get(&entry.title).to_owned() };
@@ -594,7 +656,7 @@ impl Cli {
         if !self.args.json {
             open.done.clear();
         }
-        self.tell(&open, &[], None)
+        self.tell(vec![open], &[], None)
     }
 
     fn clear(&self) -> End {
@@ -604,12 +666,12 @@ impl Cli {
                 "Empty the whole history? Nothing can be undone afterwards.",
             ))?;
         }
-        let report = self.carry_out(&Task::clear(self.world, &self.world.runs()), 1);
-        if report.open.is_empty() && !self.args.json {
+        let halves = self.carry_out(&Task::clear(self.world, &self.world.runs()), 1);
+        if halves.iter().all(|half| half.open.is_empty()) && !self.args.json {
             print(t("Der Verlauf ist leer.", "The history is empty."))?;
             return Ok(DONE);
         }
-        self.tell(&report, &[], None)
+        self.tell(halves, &[], None)
     }
 
     fn schedule(&self, set: Option<Option<Every>>) -> End {
@@ -657,7 +719,8 @@ impl Cli {
                 "With administrator rights only the built-in rules count. Please call this without them.",
             )));
         }
-        let outcome = watched(|| t("Regeln werden geladen …", "Loading the rules …").into(), || fetch::rules(&PROGRAM));
+        let look = || Some(t("Regeln werden geladen …", "Loading the rules …").into());
+        let outcome = watched(&Progress::new(), look, || fetch::rules(&PROGRAM));
         let text = outcome.text();
         let (word, changes, code) = match outcome {
             fetch::Outcome::Unchanged => ("unchanged", Default::default(), DONE),
@@ -682,8 +745,8 @@ impl Cli {
         if self.world.is_sample() {
             return Err(no(t("Mit --demo wird nichts geladen.", "Nothing is loaded with --demo.")));
         }
-        let look = || t("Suche nach Updates …", "Looking for updates …").into();
-        let found = watched(look, || update::find_newer_version(&PROGRAM)).map_err(no)?;
+        let look = || Some(t("Suche nach Updates …", "Looking for updates …").into());
+        let found = watched(&Progress::new(), look, || update::find_newer_version(&PROGRAM)).map_err(no)?;
         let newest = found.as_ref().map(|(version, _)| version.clone());
         if !self.args.json {
             match &found {
@@ -717,19 +780,19 @@ impl Cli {
             let text = t("Ohne Terminal braucht es einen Befehl:", "Without a terminal a command is needed:");
             return Err(Fail(WRONG, format!("{text}\n\n{}", args::help(None))));
         }
-        let install = tui::run(self.world, self.set, self.file).map_err(|error| no(error.to_string()))?;
+        let install = tui::run(self.world, self.set, self.lost, self.file).map_err(|error| no(error.to_string()))?;
         if !install {
             return Ok(DONE);
         }
         let args = Args { what: Do::Update, ..Args::default() };
-        Cli { args, world: World::Real, set: Settings::default(), file: None, paint: Paint::stdout() }.update()
+        let (set, paint) = (Settings::default(), Paint::stdout());
+        Cli { args, world: World::Real, set, lost: None, file: None, paint }.update()
     }
 
     fn run(self) -> End {
         match &self.args.what {
             Do::View => self.view(),
-            Do::Scan => self.scan(self.args.area),
-            Do::Orphans => self.scan(Some(Area::Orphans)),
+            Do::Scan | Do::Orphans => self.scan(),
             Do::Clean => self.clean(),
             Do::Background => self.background(),
             Do::Switch(id, on) => self.switch(id, *on),
@@ -766,11 +829,42 @@ fn choose(found: Vec<Found>, args: &Args, set: &Settings) -> Result<(Vec<Found>,
     let all = ticked.len();
     let fits = |finding: &Finding| {
         let quiet = finding.risk == Risk::Safe && !finding.admin && !finding.fresh;
-        finding.area != Area::Traces && finding.risk != Risk::Touchy && (quiet || !args.scheduled)
+        !must_be_named(finding) && (quiet || !args.scheduled)
     };
     let chosen: Vec<Found> = ticked.into_iter().filter(|one| fits(&one.finding)).collect();
     let left = all - chosen.len();
     Ok((chosen, left))
+}
+
+/// The numbers of those with something to undo.
+fn undoable(halves: &[Report], findings: &[Finding]) -> Vec<u64> {
+    halves.iter().filter(|half| half.run != 0 && tui::ways(half, findings).1).map(|half| half.run).collect()
+}
+
+/// Traces and what may contain something of one's own: never because of a tick from some other day.
+fn must_be_named(finding: &Finding) -> bool {
+    finding.area == Area::Traces || finding.risk == Risk::Touchy
+}
+
+/// An ID as a shell takes it. Many hold spaces, and `*` stands for files there.
+fn quoted(id: &str) -> String {
+    let id = harmless(id);
+    let plain = |c: char| c.is_alphanumeric() || "-_.:/+=".contains(c) || cfg!(windows) && c == '\\';
+    match id.chars().all(plain) {
+        true => id,
+        false if cfg!(unix) => format!("'{}'", id.replace('\'', r"'\''")),
+        // PowerShell takes both, but `$` only in single ones. cmd knows only double ones.
+        false if id.contains(['$', '`']) => format!("'{}'", id.replace('\'', "''")),
+        false => format!("\"{id}\""),
+    }
+}
+
+/// Hands over what needs administrator rights, while the terminal belongs to the question for the password.
+fn ask_for_admin(task: &Task, wanted: &Wanted, progress: &Progress, total: usize) -> Report {
+    eprintln!("{}", t("Dafür braucht es Adminrechte.", "This needs administrator rights."));
+    // Not before the work has begun, or it would run into the question.
+    let so_far = || (progress.done() != (0, 0)).then(|| how_far(progress, total));
+    watched(progress, so_far, || task.as_admin(wanted, progress))
 }
 
 fn is_yes(answer: &str) -> bool {
@@ -793,16 +887,13 @@ fn without_admin(task: &Task) -> Report {
         Task::Undo { run, .. } => vec![run.to_string()],
         Task::Clear { .. } => vec![String::new()],
     };
-    let open = ids.into_iter().map(|id| cleaner_core::finding::Open { id, why: why.clone() }).collect();
-    Report { open, ..Report::default() }
+    work::answered(Err(why), &ids)
 }
 
-/// "Winapp2, Stand 21. November 2026: 172 von 4.068 Regeln passen zu diesem Computer."
+/// "Winapp2, Stand 21. November 2026: 172 von 4.068 Regeln passen hier."
 fn rules_state(info: &cleaner_core::rules::store::Info, matching: usize) -> String {
-    let text = t(
-        "Winapp2, Stand {}: {} von {} Regeln passen zu diesem Computer.",
-        "Winapp2 of {}: {} of {} rules fit this computer.",
-    );
+    let text =
+        t("Winapp2, Stand {}: {} von {} Regeln passen hier.", "Winapp2 of {}: {} of {} rules fit this computer.");
     let with = [say::list_date(info.version), number(matching as u64), number(info.count as u64)];
     with.iter().fold(text.to_owned(), |text, value| text.replacen("{}", value, 1))
 }
@@ -822,10 +913,14 @@ fn marks(finding: &Finding, running: Option<&str>) -> Vec<String> {
     out
 }
 
-/// What it is, what is different afterwards, where, and how to get it back.
-fn explained(finding: &Finding) -> Vec<String> {
+/// What it is, what is different afterwards, where, and how to get it back. Of the places only the first `most`, and then
+/// how many more there are.
+fn explained(finding: &Finding, most: usize) -> Vec<String> {
     let mut out = vec![harmless(get(&finding.what)), harmless(get(&finding.after))];
-    out.extend(finding.parts.iter().take(3).map(|part| harmless(&part.name)));
+    out.extend(finding.parts.iter().take(most).map(|part| harmless(&part.name)));
+    if finding.parts.len() > most {
+        out.push(format!("… {} {}", t("und weitere:", "and more:"), number((finding.parts.len() - most) as u64)));
+    }
     out.push(way_back(finding.way_back()).to_owned());
     out.retain(|line| !line.is_empty());
     out
@@ -876,25 +971,6 @@ fn plain(notes: &str) -> String {
     out
 }
 
-/// The settings, and what to say when they could not be read.
-fn load(file: Option<&PathBuf>) -> (Settings, Option<String>) {
-    match file.map(|file| Settings::load(file)) {
-        None => (Settings::default(), None),
-        Some(Ok(set)) => (set, None),
-        Some(Err(Problem::Damaged { kept })) => {
-            let text = t(
-                "Die Einstellungen waren beschädigt. Sie liegen jetzt in",
-                "The settings were damaged. They are now in",
-            );
-            (Settings::default(), Some(format!("{text} {}", kept.display())))
-        }
-        Some(Err(Problem::Unreadable(error))) => {
-            let text = t("Die Einstellungen ließen sich nicht lesen:", "The settings could not be read:");
-            (Settings::default(), Some(format!("{text} {error}")))
-        }
-    }
-}
-
 fn main() -> ExitCode {
     cleaner_core::libraries::only_from_the_system();
     let words: Vec<String> = std::env::args_os().skip(1).map(|word| word.to_string_lossy().into()).collect();
@@ -907,9 +983,13 @@ fn main() -> ExitCode {
     }
     let sample = words.iter().any(|word| word == "--demo");
     let file = if sample { None } else { Settings::file() };
-    let (set, problem) = load(file.as_ref());
+    let (set, lost) = match file.as_deref().map(work::settings) {
+        None => (Settings::default(), None),
+        Some(Ok(set)) => (set, None),
+        Some(Err(why)) => (Settings::default(), Some(why)),
+    };
     say::set_language(&set.extra::<Extra>().language);
-    let args = match args::parse(words) {
+    let mut args = match args::parse(words) {
         Ok(args) => args,
         Err(why) => {
             let more = t("Hilfe:", "Help:");
@@ -919,13 +999,18 @@ fn main() -> ExitCode {
     };
     // An update asks the new version for its number. Until it has answered, the one before is still needed.
     if !matches!(args.what, Do::Version | Do::Help(_) | Do::Completions(_) | Do::Man) {
-        if let Some(problem) = problem {
-            eprintln!("{problem}");
+        // Those two say it themselves.
+        if let Some(lost) = lost.as_ref().filter(|_| !matches!(args.what, Do::View | Do::Clean | Do::Remove(_))) {
+            eprintln!("{lost}");
         }
         update::clean_up(&PROGRAM);
     }
+    if args.what == Do::Orphans {
+        args.area = Some(Area::Orphans);
+    }
     let file = file.filter(|_| work::may_write());
-    let cli = Cli { args, world: if sample { World::Sample } else { World::Real }, set, file, paint: Paint::stdout() };
+    let world = if sample { World::Sample } else { World::Real };
+    let cli = Cli { args, world, set, lost, file, paint: Paint::stdout() };
     match cli.run() {
         Ok(code) => ExitCode::from(code),
         Err(Fail(code, why)) => {
@@ -963,6 +1048,50 @@ mod tests {
 
         let named = chosen("clean --only browser:chrome:history --only system:previous", &Settings::default()).unwrap();
         assert_eq!(named.len(), 2);
+    }
+
+    fn without_settings(line: &str) -> End {
+        let args = args::parse(line.split_whitespace().map(str::to_owned)).unwrap();
+        let (set, lost) = (Settings::default(), Some("lost".to_owned()));
+        Cli { args, world: World::Sample, set, lost, file: None, paint: Paint(false) }.run()
+    }
+
+    /// What somebody has unticked, hidden or wants to keep is not known then.
+    #[test]
+    fn without_the_settings_nothing_goes_that_is_not_named() {
+        for line in [
+            "clean --yes",
+            "clean --yes --scheduled",
+            "clean --dry-run",
+            "clean --yes --only browser:chrome:cookies",
+            "programs remove program:setup:7-Zip --yes",
+        ] {
+            let Err(Fail(FAILED, why)) = without_settings(line) else { panic!("{line}") };
+            assert!(why.starts_with("lost\n"), "{why}");
+        }
+        assert_eq!(without_settings("clean --yes --only own:npm-cache"), Ok(DONE));
+        assert_eq!(without_settings("scan --json"), Ok(DONE));
+    }
+
+    #[test]
+    fn an_id_is_quoted_when_a_shell_would_take_it_apart() {
+        assert_eq!(quoted("project:rust:schachuhr"), "project:rust:schachuhr");
+        let id = "winapp2:7-Zip *#temp";
+        assert_eq!(quoted(id), if cfg!(windows) { format!("\"{id}\"") } else { format!("'{id}'") });
+        assert_eq!(quoted("a'$b"), if cfg!(windows) { "'a''$b'" } else { r"'a'\''$b'" });
+    }
+
+    /// What needed administrator rights has a number of its own, and both can be undone.
+    #[test]
+    fn both_halves_can_be_found_in_the_history() {
+        let all = demo::findings();
+        let half = |run, id: &str| Report {
+            run,
+            done: vec![cleaner_core::finding::Done { id: id.into(), bytes: 0, count: 1 }],
+            open: Vec::new(),
+        };
+        let halves = [half(7, "orphan:firewall"), half(9, "orphan:path-dead"), half(8, "own:npm-cache")];
+        assert_eq!(undoable(&halves, &all), [7, 9]);
     }
 
     #[test]

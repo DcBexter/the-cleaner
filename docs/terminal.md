@@ -15,15 +15,21 @@ the-cleaner-cli schedule weekly
 the-cleaner-cli rules update
 ```
 
+Kennungen mit Leerzeichen, `*` oder `#` gehören in Anführungszeichen, sonst nimmt die Shell sie auseinander: `clean --only 'winapp2:7-Zip *#temp'`, in der Eingabeaufforderung von Windows `"…"`. Die Listen zeigen sie schon so, dass man sie kopieren kann.
+
 Alle Befehle und Optionen stehen in `the-cleaner-cli --help`, die zu einem Befehl in `the-cleaner-cli help clean`.
 
 ## Was ohne Rückfrage geschieht
 
-Nichts. Ohne `--yes` fragt jeder Befehl nach, der etwas löscht oder entfernt. Kann niemand antworten, etwa in einem Skript, endet er mit 2 und ändert nichts. `clean` nimmt nie Spuren oder Heikles mit, auch nicht mit `--yes`. Dafür muss jeder Fund einzeln mit `--only` genannt sein.
+Nichts. In der Ansicht sagt nur die Taste `y` ja, und erst, wenn die Frage bis zum Ende zu sehen war. Haken bei Spuren und Heiklem gelten dort nur bis zum Beenden. Ohne `--yes` fragt jeder Befehl nach, der etwas löscht oder entfernt. Kann niemand antworten, etwa in einem Skript, endet er mit 2 und ändert nichts. `clean` nimmt nie Spuren oder Heikles mit, auch nicht mit `--yes`. Dafür muss jeder Fund einzeln mit `--only` genannt sein.
 
 Braucht etwas Adminrechte, fragt das System danach. Ohne Terminal und mit `--json` bleibt es offen. Auf einem Server hilft dann `sudo the-cleaner-cli clean --yes`.
 
 `clean --scheduled` ist für den Zeitplan: nur Sicheres, ohne Adminrechte, ohne Ausgabe.
+
+Sind die Einstellungen beschädigt oder nicht lesbar, ist nicht bekannt, was Sie abgewählt haben. Dann ändern `clean` und `programs remove` nichts und enden mit 1. Reparieren oder löschen Sie die genannte Datei, oder nennen Sie mit `--only`, was weg soll.
+
+Strg+C, `kill` oder das Ende der Verbindung brechen das Aufräumen nach dem laufenden Schritt ab. Was bis dahin weg ist, steht in der Ausgabe und im Verlauf. Ein zweites Strg+C beendet sofort.
 
 ## Rückgabewert
 
@@ -94,7 +100,7 @@ Mit `--json` antwortet jeder Befehl mit einem JSON-Dokument auf der Standardausg
 
 - `area`: `programs`, `system`, `developer`, `traces`, `orphans`
 - `risk`: `safe` entsteht von selbst neu, `costs` muss neu geladen oder gebaut werden, `touchy` kann Eigenes enthalten
-- `ticked`: `clean` nimmt es ohne `--only` mit, außer es sind Spuren oder Heikles
+- `ticked`: `clean` nimmt es ohne `--only` mit
 - `new`: Die Regel ist neu und noch nicht geprüft.
 - `running`: Dieses Programm läuft und muss vorher geschlossen werden.
 - `way_back`: `history` lässt sich mit `history undo` zurückholen, `bin` liegt im Papierkorb, `none` ist endgültig
@@ -123,11 +129,14 @@ Mit `--json` antwortet jeder Befehl mit einem JSON-Dokument auf der Standardausg
       }
     }
   ],
-  "run": 1796119200000
+  "run": 1796119200000,
+  "runs": [
+    1796119200000
+  ]
 }
 ```
 
-`run` ist die Nummer für `history undo`. So antworten auch `background on` und `off`, `history undo` und `history clear`.
+`run` ist die Nummer für `history undo`. Was Adminrechte brauchte, hat eine eigene, `runs` nennt alle. So antworten auch `background on` und `off`, `history undo` und `history clear`.
 
 `the-cleaner-cli programs remove program:setup:7-Zip --yes --json`
 
@@ -176,11 +185,14 @@ Mit `--json` antwortet jeder Befehl mit einem JSON-Dokument auf der Standardausg
     }
   ],
   "open": [],
-  "run": 1796119200000
+  "run": 1796119200000,
+  "runs": [
+    1796119200000
+  ]
 }
 ```
 
-`leftovers` sind die gefundenen Reste. Mit `--leftovers` kommen sie gleich mit weg und stehen dann auch unter `done` oder `open`.
+`leftovers` sind die gefundenen Reste. Mit `--leftovers` kommen sie gleich mit weg und stehen dann auch unter `done` oder `open`. Das geht nur in diesem Aufruf: Danach steht das Programm nicht mehr in der Liste, und niemand kann seine Reste noch zuordnen.
 
 `the-cleaner-cli programs --json`
 
@@ -205,7 +217,7 @@ Mit `--json` antwortet jeder Befehl mit einem JSON-Dokument auf der Standardausg
 }
 ```
 
-`kind`: `setup`, `msi`, `store`, `package`, `flatpak`, `snap`, `appimage`. `needed` nennt den Grund, wenn sich ein Programm nicht entfernen lässt.
+`kind`: `setup`, `msi`, `store`, `package`, `flatpak`, `snap`, `appimage`. `needed` nennt den Grund, wenn sich ein Programm nicht entfernen lässt. Nennt ein Programm seine Größe nicht, wird sein Ordner gemessen, das kann einige Sekunden dauern. `bytes` ist nur dann `null`, wenn auch das nicht ging.
 
 `the-cleaner-cli background --json`
 
@@ -237,7 +249,7 @@ Mit `--json` antwortet jeder Befehl mit einem JSON-Dokument auf der Standardausg
 }
 ```
 
-`kind`: `autostart`, `service`, `task`, `process`. `advice`: `keep`, `optional`, `off`, `unknown`. `cpu_seconds` ist die Rechenzeit seit dem Start, `locked` der Grund, warum es sich nicht abschalten lässt.
+`kind`: `autostart`, `service`, `task`, `process`. `advice`: `keep`, `optional`, `off`, `unknown`. `cpu_seconds` ist die Rechenzeit seit dem Start, `locked` der Grund, warum es sich nicht abschalten lässt. `background --advised` nennt nur, was von selbst startet und aus kann (`off` oder `optional`).
 
 `the-cleaner-cli speed --json`
 

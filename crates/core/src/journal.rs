@@ -9,14 +9,17 @@ use crate::sweep::{self, Before};
 use crate::text::{Text, t};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How long the log and the backups stay.
 pub const KEEP_DAYS: i64 = 90;
 const DAY: i64 = 24 * 60 * 60;
+/// Nobody holds the lock for long. Who still waits after this says so.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// One finding in the log.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,6 +294,21 @@ pub fn now() -> i64 {
 /// The number of a run: the time in milliseconds, so the numbers sort like the runs.
 pub fn new_run() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Holds a file so that only one of us works at a time, over all programs. Ends when the result goes out of scope,
+/// also after a crash.
+pub(crate) fn lock(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
+    let end = Instant::now() + PATIENCE;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if Instant::now() < end => thread::sleep(Duration::from_millis(5)),
+            Err(TryLockError::WouldBlock) => return Err(io::ErrorKind::TimedOut.into()),
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+    }
 }
 
 #[cfg(test)]

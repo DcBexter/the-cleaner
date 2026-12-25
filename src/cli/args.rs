@@ -53,6 +53,7 @@ pub struct Args {
     pub scheduled: bool,
     pub long: bool,
     pub leftovers: bool,
+    pub advised: bool,
     pub only: Vec<String>,
     pub area: Option<Area>,
 }
@@ -80,7 +81,7 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "orphans", usage: ("", ""), words: &[], options: &["--long"],
         what: ("Nur Verwaistes auflisten: Einträge, deren Programm es nicht mehr gibt.",
             "List only orphans: entries whose program no longer exists.") },
-    Command { name: "background", usage: ("[on|off KENNUNG]", "[on|off ID]"), words: &["on", "off"], options: &["--long"],
+    Command { name: "background", usage: ("[on|off KENNUNG]", "[on|off ID]"), words: &["on", "off"], options: &["--advised", "--long"],
         what: ("Was von selbst startet und was es verbraucht, oder einen Eintrag ein- und ausschalten.",
             "What starts by itself and what it uses, or switch an entry on or off.") },
     Command { name: "programs", usage: ("[remove KENNUNG]", "[remove ID]"), words: &["remove"], options: &["--yes", "--leftovers", "--long"],
@@ -114,8 +115,8 @@ const OPTIONS: &[Opt] = &[
         "--only",
         ("KENNUNG", "ID"),
         (
-            "Nur diesen Fund, auch Spuren und Heikles. Mehrfach möglich",
-            "Only this finding, traces and touchy ones too. Can be repeated",
+            "Nur diesen Fund, auch Spuren und Heikles, mehrfach möglich. Leerzeichen, * und # in '…'",
+            "Only this finding, traces and touchy ones too, can be repeated. Spaces, * and # in '…'",
         ),
     ),
     (
@@ -135,8 +136,12 @@ const OPTIONS: &[Opt] = &[
     (
         "--leftovers",
         ("", ""),
-        ("Mit --yes auch die gefundenen Reste in den Papierkorb", "With --yes the leftovers go to the recycle bin too"),
+        (
+            "Mit --yes auch die Reste in den Papierkorb. Später findet sie niemand mehr",
+            "With --yes the leftovers go to the recycle bin too. Nobody finds them later",
+        ),
     ),
+    ("--advised", ("", ""), ("Nur was von selbst startet und aus kann", "Only what starts by itself and can be off")),
 ];
 
 /// These go with every command.
@@ -198,6 +203,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "-l" | "--long" => (out.long, _) = (true, given.push("--long")),
             "--scheduled" => (out.scheduled, _) = (true, given.push("--scheduled")),
             "--leftovers" => (out.leftovers, _) = (true, given.push("--leftovers")),
+            "--advised" => (out.advised, _) = (true, given.push("--advised")),
             "--only" => {
                 out.only.push(need(&mut value)?);
                 given.push("--only");
@@ -246,6 +252,17 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         words.next().filter(|word| !word.is_empty()).ok_or_else(missing)
     };
     let id = ("die Kennung", "the ID");
+    // The rest of an ID that the shell has taken apart
+    let stray = |word: &str| {
+        if given.contains(&"--only") || matches!(command.name, "background" | "programs") {
+            let quotes = t(
+                "Eine Kennung mit Leerzeichen, * oder # braucht Anführungszeichen.",
+                "An ID with spaces, * or # needs quotes.",
+            );
+            return format!("{}\n{quotes}", unknown(word));
+        }
+        unknown(word)
+    };
     out.what = match (command.name, word.as_deref()) {
         ("scan", None) => Do::Scan,
         ("clean", None) => Do::Clean,
@@ -274,11 +291,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         ("completions", Some("fish")) => Do::Completions(Shell::Fish),
         ("completions", Some("powershell" | "pwsh")) => Do::Completions(Shell::Pwsh),
         ("man", None) => Do::Man,
-        (_, Some(word)) => return Err(unknown(word)),
+        (_, Some(word)) => return Err(stray(word)),
         (_, None) => return Err(format!("{} {}", t("Es fehlt:", "Missing:"), both(command.usage))),
     };
     if let Some(word) = words.next() {
-        return Err(unknown(&word));
+        return Err(stray(&word));
     }
     if out.scheduled && !out.only.is_empty() {
         return Err(
@@ -504,6 +521,14 @@ mod tests {
     fn ids_may_hold_anything() {
         let words = ["clean", "--only", "winapp2:7-Zip *#temp", "--only=own:a=b"].map(str::to_owned);
         assert_eq!(parse(words).unwrap().only, ["winapp2:7-Zip *#temp", "own:a=b"]);
+        // copied without quotes
+        for line in
+            ["clean --only winapp2:7-Zip *#temp", "background off background:task:My task", "programs remove a b"]
+        {
+            let why = ask(line).unwrap_err();
+            assert!(why.contains("Anführungszeichen"), "{why}");
+        }
+        assert!(!ask("scan extra").unwrap_err().contains("Anführungszeichen"));
     }
 
     /// A misspelt option must never lead to more being deleted than was meant.

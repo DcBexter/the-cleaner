@@ -1,11 +1,11 @@
 //! Puts the view on the screen. It uses the sixteen colours of the terminal, so that it fits light and dark ones, and
 //! nothing is said by colour alone: without colours there is still a sign or a word for it.
 
-use super::{List, Order, Page, Row, TABS, Tab, Then, Tui, ways};
+use super::{List, Only, Order, Page, Row, TABS, Tab, Then, Tui, ways};
 use crate::say::{self, Clock, amount, bytes, get, many, number, t};
 use crate::work::Found;
 use crate::{PROGRAM, explained, harmless, marks, translate, way_back};
-use cleaner_core::background::{Advice, Kind};
+use cleaner_core::background::Kind;
 use cleaner_core::finding::{Finding, Report};
 use cleaner_core::journal::Run;
 use cleaner_core::programs;
@@ -57,7 +57,9 @@ impl Look {
                     "█" => "#",
                     "░" => ".",
                     "…" => "~",
-                    "·" => "-",
+                    "·" | "–" => "-",
+                    "↑" => "^",
+                    "↓" => "v",
                     "„" | "“" | "”" => "\"",
                     "ä" | "Ä" => "a",
                     "ö" | "Ö" => "o",
@@ -131,15 +133,6 @@ pub fn kind_name(kind: Kind) -> &'static str {
     }
 }
 
-pub fn advice_name(advice: Advice) -> &'static str {
-    match advice {
-        Advice::Keep => t("behalten", "keep"),
-        Advice::Optional => t("nach Bedarf", "optional"),
-        Advice::Off => t("kann aus", "can go off"),
-        Advice::Unknown => t("unbekannt", "unknown"),
-    }
-}
-
 /// The word and the colour for a card.
 pub fn level_name(level: Level) -> (&'static str, &'static str) {
     match level {
@@ -204,26 +197,35 @@ pub fn question_clean(chosen: &[&Found], asks: bool) -> Lines {
     let every: Vec<&&Found> = chosen.iter().collect();
     let count = many(chosen.len() as u64, t("Fund", "finding"), t("Funde", "findings"));
     let mut lines = vec![Line::from(format!("{count}, {}", bytes(sum(&every)))).bold()];
-    for risk in [Risk::Costs, Risk::Touchy] {
-        let mut group: Vec<&&Found> = chosen.iter().filter(|one| one.finding.risk == risk).collect();
+    let traces = t(
+        "Spuren sind danach weg. Von ihnen gibt es keine Sicherung.",
+        "Traces are gone afterwards. There is no backup of them.",
+    );
+    // Of what can be had again a few names are enough. Everything else is named, one by one.
+    let groups = [
+        (risk_name(Risk::Costs), risk_color(Risk::Costs), risk_text(Risk::Costs), 3),
+        (risk_name(Risk::Touchy), risk_color(Risk::Touchy), risk_text(Risk::Touchy), usize::MAX),
+        (area_name(Area::Traces), Color::Red, traces, usize::MAX),
+    ];
+    let group_of = |one: &Finding| match (one.area, one.risk) {
+        (Area::Traces, _) => Some(2),
+        (_, Risk::Touchy) => Some(1),
+        (_, Risk::Costs) => Some(0),
+        (_, Risk::Safe) => None,
+    };
+    for (i, (name, color, text, most)) in groups.into_iter().enumerate() {
+        let mut group: Vec<&&Found> = chosen.iter().filter(|one| group_of(&one.finding) == Some(i)).collect();
         if group.is_empty() {
             continue;
         }
         group.sort_by_key(|one| std::cmp::Reverse(one.finding.bytes));
-        let head = format!("{}: {}", risk_name(risk), bytes(sum(&group)));
-        lines.push(Line::from(head).fg(risk_color(risk)).bold());
-        lines.push(dim(risk_text(risk)));
-        lines.extend(group.iter().take(3).map(|one| plain(&format!("  {}", get(&one.finding.title)))));
-        if group.len() > 3 {
-            lines.push(dim(&format!("  … {} {}", t("und weitere:", "and more:"), group.len() - 3)));
+        let count = many(group.len() as u64, t("Fund", "finding"), t("Funde", "findings"));
+        lines.push(Line::from(format!("{name}: {count}, {}", bytes(sum(&group)))).fg(color).bold());
+        lines.push(dim(text));
+        lines.extend(group.iter().take(most).map(|one| plain(&format!("  {}", get(&one.finding.title)))));
+        if group.len() > most {
+            lines.push(dim(&format!("  … {} {}", t("und weitere:", "and more:"), group.len() - most)));
         }
-    }
-    if chosen.iter().any(|one| one.finding.area == Area::Traces) {
-        let text = t(
-            "Spuren sind danach weg. Von ihnen gibt es keine Sicherung.",
-            "Traces are gone afterwards. There is no backup of them.",
-        );
-        lines.push(Line::from(text).red());
     }
     let admin = chosen.iter().filter(|one| one.finding.admin).count() as u64;
     if admin > 0 && asks {
@@ -248,10 +250,19 @@ fn admin_line(count: u64) -> Line<'static> {
     Line::from(format!("{count} {ask}")).yellow()
 }
 
+/// The places in an explanation are only the largest, this is how many files there are.
+fn size_field(finding: &Finding) -> Line<'static> {
+    let count = if finding.count > 0 { format!(" ({})", number(finding.count)) } else { String::new() };
+    field(t("Größe", "Size"), &format!("{}{count}", bytes(finding.bytes)))
+}
+
 /// The question about one single thing.
 pub fn question(finding: &Finding, asks: bool) -> Lines {
     let mut lines = vec![Line::from(harmless(get(&finding.title))).bold()];
-    lines.extend(explained(finding).iter().map(|line| plain(line)));
+    lines.extend(explained(finding, usize::MAX).iter().map(|line| plain(line)));
+    if finding.bytes > 0 {
+        lines.push(size_field(finding));
+    }
     if finding.admin && asks {
         lines.push(admin_line(1));
     }
@@ -315,8 +326,8 @@ impl Tui {
         self.arrange();
         let area = frame.area();
         let room = area.width.saturating_sub(2) as usize;
-        let foot = self.foot(room);
         let place = self.place();
+        let foot = self.foot(room.saturating_sub(place.chars().count()));
         let place = if foot.width() + place.chars().count() <= room { place } else { String::new() };
         let block = Block::bordered()
             .border_style(Style::new().dim())
@@ -333,16 +344,7 @@ impl Tui {
         } else {
             self.draw_list(frame, inner);
         }
-        if let Some(ask) = &self.ask {
-            let yes = if ask.careful { t("j", "y") } else { "Enter" };
-            let mut lines = ask.lines.clone();
-            let last: Lines = vec![
-                Line::default(),
-                vec![yes.cyan().bold(), t(" ja    ", " yes   ").into(), "Esc".cyan().bold(), t(" nein", " no").into()]
-                    .into(),
-            ];
-            question_box(frame, &ask.title, &mut lines, last);
-        }
+        self.draw_question(frame);
         self.look.apply(frame.buffer_mut());
     }
 
@@ -424,7 +426,7 @@ impl Tui {
                 ],
                 Tab::Background => vec![
                     (space, t("an/aus", "on/off"), 0),
-                    ("f", t("Art", "kind"), 3),
+                    ("f", t("kann aus", "can be off"), 1),
                     ("/", t("suchen", "search"), 2),
                     ("d", t("mehr", "more"), 5),
                 ],
@@ -511,7 +513,7 @@ impl Tui {
                 let sum = chosen.iter().map(|one| one.finding.bytes).sum();
                 let all = self.found.iter().map(|one| one.finding.bytes).sum();
                 parts.push(format!("{} {}", t("Gewählt:", "Chosen:"), bytes(sum)).bold());
-                let found = many(self.found.len() as u64, t("Fund", "finding"), t("Funde", "findings"));
+                let found = many(self.found.len() as u64, t("Fund", "finding"), t("Funden", "findings"));
                 parts
                     .push(format!("{} {} {found}, {}", number(chosen.len() as u64), t("von", "of"), bytes(all)).into());
                 parts.extend(self.area.map(|area| area_name(area).cyan()));
@@ -532,8 +534,14 @@ impl Tui {
             Tab::Background => {
                 let on = self.items.iter().filter(|item| item.on).count() as u64;
                 parts.push(format!("{} {}", number(on), t("starten von selbst", "start by themselves")).bold());
-                parts.push(t("nach Verbrauch seit dem Start", "by what they used since the start").into());
-                parts.extend(self.kind.map(|kind| kind_name(kind).cyan()));
+                parts.push(t("nach Verbrauch", "by use").into());
+                let off = self.items.iter().filter(|item| say::worth_a_look(item)).count() as u64;
+                match self.only {
+                    Some(Only::Kind(kind)) => parts.push(kind_name(kind).cyan()),
+                    Some(Only::Advised) => parts.push(t("nur was aus kann", "only what can be off").cyan()),
+                    None if off == 0 => {}
+                    None => parts.push(format!("{} {}", number(off), t("können aus", "can be off")).yellow()),
+                }
             }
             Tab::Speed if busy => {}
             Tab::Speed => {
@@ -693,7 +701,8 @@ impl Tui {
             }
             Tab::Background => {
                 let item = &self.items[i];
-                let advice = advice_name(item.advice);
+                // About a process there is nothing to decide.
+                let advice = if item.kind == Kind::Process { "" } else { say::advice(item) };
                 let resting = |text: String| if item.running { text } else { "-".into() };
                 vec![
                     match (item.kind, item.on) {
@@ -704,7 +713,7 @@ impl Tui {
                     },
                     harmless(get(&item.title)).into(),
                     kind_name(item.kind).dim().into(),
-                    if item.advice == Advice::Off { advice.yellow().into() } else { advice.dim().into() },
+                    if say::worth_a_look(item) { advice.yellow().into() } else { advice.dim().into() },
                     right(resting(say::duration(item.cpu))),
                     right(resting(bytes(item.memory))),
                 ]
@@ -769,7 +778,7 @@ impl Tui {
                     lines.push(Line::from(signs).yellow());
                 }
                 lines.push(Line::default());
-                lines.push(field(t("Größe", "Size"), &format!("{} ({})", bytes(finding.bytes), number(finding.count))));
+                lines.push(size_field(finding));
                 lines.push(field(t("Risiko", "Risk"), risk_name(finding.risk)));
                 lines.push(field(t("Bereich", "Area"), area_name(finding.area)));
                 lines.push(field(t("Kennung", "ID"), &finding.id));
@@ -806,7 +815,7 @@ impl Tui {
                 one(t("Hersteller", "Publisher"), item.publisher.as_deref());
                 one(t("Programm", "Program"), item.path.as_ref().map(|path| path.display().to_string()).as_deref());
                 if whole {
-                    one(t("Empfehlung", "Advice"), Some(advice_name(item.advice)));
+                    one(t("Empfehlung", "Advice"), Some(say::advice(item)));
                     one(t("Quelle", "Source"), item.source.as_deref());
                     one(t("Kennung", "ID"), Some(&item.id));
                 }
@@ -861,12 +870,51 @@ impl Tui {
         frame.render_widget(Line::from(title), head);
         self.high = body.height as usize;
         let lines = help.unwrap_or_else(|| lines.clone());
-        // Words that move to the next row can make it a little more.
-        let width = body.width.max(1) as usize;
-        let rows: usize = lines.iter().map(|line| line.width().div_ceil(width).max(1)).sum();
-        *top = (*top).min((rows + rows / 8).saturating_sub(self.high));
         let text = Paragraph::new(lines).wrap(Wrap { trim: false });
+        *top = (*top).min(text.line_count(body.width).saturating_sub(self.high));
         frame.render_widget(text.scroll(((*top).min(u16::MAX as usize) as u16, 0)), body);
+    }
+
+    /// A box in the middle. Long ones can be scrolled, and only at the end there is a yes.
+    fn draw_question(&mut self, frame: &mut Frame) {
+        let Some(ask) = &mut self.ask else { return };
+        let all = frame.area();
+        let width = all.width.min(74);
+        let text = Paragraph::new(ask.lines.clone()).wrap(Wrap { trim: false });
+        let rows = text.line_count(width.saturating_sub(4).max(1));
+        // the frame, an empty line and the keys
+        ask.high = rows.min((all.height as usize).saturating_sub(4));
+        ask.top = ask.top.min(rows - ask.high);
+        ask.seen |= ask.high > 0 && ask.top + ask.high == rows;
+        ask.drawn = true;
+        let mut keys: Vec<Span> = Vec::new();
+        if ask.seen {
+            keys.extend(["y".cyan().bold(), t(" ja    ", " yes   ").into()]);
+        }
+        keys.extend(["Esc".cyan().bold(), t(" nein    ", " no    ").into()]);
+        if ask.high < rows {
+            let text =
+                if ask.seen { t(" blättern", " scroll") } else { t(" erst zu Ende lesen", " read to the end first") };
+            keys.extend(["↑↓".cyan().bold(), text.into(), format!("  {}/{rows}", ask.top + ask.high).dim()]);
+        }
+        let high = ask.high as u16 + 4;
+        let area = Rect {
+            x: (all.width - width) / 2,
+            y: all.height.saturating_sub(high) / 2,
+            width,
+            height: high.min(all.height),
+        };
+        let block = Block::bordered()
+            .border_style(Style::new().yellow())
+            .padding(Padding::horizontal(1))
+            .title(format!(" {} ", ask.title).bold());
+        let inner = block.inner(area);
+        frame.render_widget(Clear, area);
+        frame.render_widget(block, area);
+        let [body, _, last] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(1), Constraint::Length(1)]).areas(inner);
+        frame.render_widget(text.scroll((ask.top as u16, 0)), body);
+        frame.render_widget(Line::from(keys), last);
     }
 
     fn help(&self) -> Lines {
@@ -874,8 +922,10 @@ impl Tui {
         let head = |text: &str| Line::from(text.to_owned()).bold();
         let mut lines = vec![
             plain(t(
-                "Angehakt ist nur, was sicher weg kann. Vor jeder Änderung kommt eine Rückfrage.",
-                "Only what can safely go is ticked. Before every change there is a question.",
+                "Angehakt ist, was sicher weg kann, und was Sie selbst angehakt haben. Spuren und Heikles nie von \
+                 selbst. Vor jeder Änderung kommt eine Rückfrage, y sagt ja.",
+                "Ticked is what can safely go and what you ticked yourself. Traces and touchy things never by \
+                 themselves. Before every change there is a question, y says yes.",
             )),
             Line::default(),
             head(t("Überall", "Everywhere")),
@@ -903,7 +953,14 @@ impl Tui {
             head(t("Programme, Hintergrund, Verlauf", "Programs, background, history")),
             key("Enter", t("entfernen, umschalten oder zurückholen", "remove, switch or undo")),
             key("o", t("Programme anders sortieren", "sort the programs differently")),
-            key("f", t("nur mitgelieferte Programme, nur eine Art", "only preinstalled programs, only one kind")),
+            key("f", t("nur mitgelieferte Programme", "only preinstalled programs")),
+            key(
+                "",
+                t(
+                    "im Hintergrund: was aus kann, dann nur eine Art",
+                    "in the background: what can be off, then only one kind",
+                ),
+            ),
             key("x", t("den Verlauf leeren", "empty the history")),
             Line::default(),
             head(PROGRAM.name),
@@ -927,40 +984,4 @@ impl Tui {
         lines.extend(PROGRAM.licence.lines().map(dim));
         lines
     }
-}
-
-/// A box in the middle. When it is too high for the screen, the text is cut, never the keys below it.
-fn question_box(frame: &mut Frame, title: &str, lines: &mut Lines, last: Lines) {
-    let all = frame.area();
-    let width = all.width.min(74);
-    let room = width.saturating_sub(4).max(1) as usize;
-    let rows = |lines: &[Line]| lines.iter().map(|line| line.width().div_ceil(room).max(1)).sum::<usize>();
-    let most = (all.height as usize).saturating_sub(2 + last.len());
-    let mut cut = false;
-    while rows(lines) + usize::from(cut) > most && !lines.is_empty() {
-        lines.pop();
-        cut = true;
-    }
-    if cut {
-        lines.push(dim("…"));
-    }
-    // Words that move to the next row can need one more.
-    let wrapped = lines.iter().any(|line| line.width() > room);
-    let high = (rows(lines) + usize::from(wrapped)).min(most) as u16;
-    let area = Rect {
-        x: (all.width - width) / 2,
-        y: (all.height.saturating_sub(high + last.len() as u16 + 2)) / 2,
-        width,
-        height: (high + last.len() as u16 + 2).min(all.height),
-    };
-    let block = Block::bordered()
-        .border_style(Style::new().yellow())
-        .padding(Padding::horizontal(1))
-        .title(format!(" {title} ").bold());
-    let inner = block.inner(area);
-    frame.render_widget(Clear, area);
-    frame.render_widget(block, area);
-    let [text, keys] = Layout::vertical([Constraint::Min(0), Constraint::Length(last.len() as u16)]).areas(inner);
-    frame.render_widget(Paragraph::new(std::mem::take(lines)).wrap(Wrap { trim: false }), text);
-    frame.render_widget(Paragraph::new(last), keys);
 }

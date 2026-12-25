@@ -1,8 +1,9 @@
 ┌ The Cleaner  1 Aufräumen  2 Programme  3 Hintergrund  4 Tempo [5 Verlauf]────┐
 │ Hilfe                                                                        │
 │                                                                              │
-│ Angehakt ist nur, was sicher weg kann. Vor jeder Änderung kommt eine         │
-│ Rückfrage.                                                                   │
+│ Angehakt ist, was sicher weg kann, und was Sie selbst angehakt haben. Spuren │
+│ und Heikles nie von selbst. Vor jeder Änderung kommt eine Rückfrage, y sagt  │
+│ ja.                                                                          │
 │                                                                              │
 │ Überall                                                                      │
 │ 1 – 5, Tab      den Teil wechseln                                            │
@@ -23,7 +24,8 @@
 │ Programme, Hintergrund, Verlauf                                              │
 │ Enter           entfernen, umschalten oder zurückholen                       │
 │ o               Programme anders sortieren                                   │
-│ f               nur mitgelieferte Programme, nur eine Art                    │
+│ f               nur mitgelieferte Programme                                  │
+│                 im Hintergrund: was aus kann, dann nur eine Art              │
 │ x               den Verlauf leeren                                           │
 │                                                                              │
 │ The Cleaner                                                                  │
@@ -35,6 +37,4 @@
 │ Bibliotheken    https://github.com/DcBexter/the-cleaner/releases,            │
 │ LIZENZEN.txt                                                                 │
 │ Regeln          Winapp2, CC BY-SA 4.0, github.com/MoscaDotTo/Winapp2         │
-│ Lizenz          MIT                                                          │
-│                                                                              │
 └ ↑↓ blättern  u nach Updates suchen  Esc zurück ──────────────────────────────┘

@@ -1,5 +1,5 @@
 ┌ The Cleaner [1 Aufräumen] 2 Programme  3 Hintergrund  4 Tempo  5 Verlauf ────┐
-│ Gewählt: 25,6 GB · 22 von 59 Funde, 162,3 GB                                 │
+│ Gewählt: 25,6 GB · 22 von 59 Funden, 162,3 GB                                │
 │ ──────────────────────────────────────────────────────────────────────────── │
 │   [-] Sicher  22 von 26 gewählt                                      29,4 GB │
 │   [x] wetterstation (Rust)  Ergebnisse vom Bauen, seit Woc            6,5 GB │
@@ -11,7 +11,7 @@
 │  │ 3 Funde brauchen Adminrechte. Das System fragt gleich danach.          │B │
 │  │ Läuft noch, das bleibt liegen, bis es geschlossen ist: firefox         │B │
 │  │                                                                        │B │
-│  │ Enter ja    Esc nein                                                   │B │
+│  │ y ja    Esc nein                                                       │B │
 │  └────────────────────────────────────────────────────────────────────────┘B │
 │ ──────────────────────────────────────────────────────────────────────────── │
 │ schachuhr (Rust)                                                             │

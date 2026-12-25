@@ -67,11 +67,13 @@ pub fn findings(all: &[Found], ticked: impl Fn(&Finding) -> bool) -> Value {
     })
 }
 
-/// `leftovers`: only after removing a program.
-pub fn report(report: &Report, leftovers: Option<&[Finding]>) -> Value {
+/// `runs`: every number for `history undo`, what needed administrator rights has one of its own. `leftovers`: only after
+/// removing a program.
+pub fn report(report: &Report, runs: &[u64], leftovers: Option<&[Finding]>) -> Value {
     let done = |one: &cleaner_core::finding::Done| json!({ "id": one.id, "bytes": one.bytes, "count": one.count });
     let mut value = json!({
         "run": report.run,
+        "runs": runs,
         "bytes": report.done.iter().map(|done| done.bytes).sum::<u64>(),
         "done": report.done.iter().map(done).collect::<Vec<_>>(),
         "open": report.open.iter().map(|one| json!({ "id": one.id, "why": one.why })).collect::<Vec<_>>(),

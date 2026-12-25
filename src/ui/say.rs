@@ -1,5 +1,6 @@
 //! Language, numbers and dates, the way the person reads them.
 
+use cleaner_core::background::{Advice, Item, Kind};
 use cleaner_core::text::Text;
 use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -140,6 +141,23 @@ fn written(date: Date) -> String {
     const EN: &str = "January February March April May June July August September October November December";
     let month = t(DE, EN).split(' ').nth(date.month() as usize - 1).unwrap_or_default();
     format!("{}{} {month} {}", date.day(), t(".", ""), date.year())
+}
+
+/// What we think of an entry of the background. The same words everywhere, otherwise one advice looks like two.
+pub fn advice(item: &Item) -> &'static str {
+    match item.advice {
+        _ if item.kind == Kind::Process => t("Nur zur Ansicht", "Only to look at"),
+        Advice::Keep => t("Behalten", "Keep"),
+        Advice::Off => t("Besser aus", "Better off"),
+        Advice::Optional => t("Kann aus", "Can be off"),
+        Advice::Unknown => t("Unbekannt", "Unknown"),
+    }
+}
+
+/// Starts by itself, and it could do without.
+pub fn worth_a_look(item: &Item) -> bool {
+    let can_switch = item.locked.is_none() && item.kind != Kind::Process;
+    item.on && can_switch && matches!(item.advice, Advice::Off | Advice::Optional)
 }
 
 /// The version of the winapp2 list is its date: 261121 → 21. November 2026

@@ -1,6 +1,7 @@
 //! The view without a terminal, with the sample data: everything one can do, and pictures of it.
 
 use super::*;
+use cleaner_core::finding::Part;
 use cleaner_core::schedule::Every;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -9,7 +10,7 @@ use ratatui::backend::TestBackend;
 mod pictures;
 
 fn sample() -> Tui {
-    let mut tui = Tui::new(World::Sample, Settings::default(), None);
+    let mut tui = Tui::new(World::Sample, Settings::default(), None, None);
     tui.look = draw::Look { colors: true, signs: true };
     settle(&mut tui);
     tui
@@ -42,8 +43,10 @@ fn small(tui: &mut Tui) -> String {
     screen(tui, 80, 24)
 }
 
+/// One key after the other, and everybody sees what came of the one before.
 fn press(tui: &mut Tui, keys: &str) {
     for key in keys.chars() {
+        small(tui);
         tui.key(match key {
             '\n' => KeyCode::Enter.into(),
             '\x1b' => KeyCode::Esc.into(),
@@ -54,6 +57,7 @@ fn press(tui: &mut Tui, keys: &str) {
             other => KeyCode::Char(other).into(),
         });
         settle(tui);
+        tui.collect();
     }
 }
 
@@ -66,12 +70,14 @@ fn pictures_of_every_part() {
     pictures::check("clean-wide", &screen(&mut tui, 120, 30));
     press(&mut tui, "\n");
     pictures::check("clean-question", &small(&mut tui));
-    press(&mut tui, "\n");
+    press(&mut tui, "y");
     pictures::check("clean-result", &small(&mut tui));
     press(&mut tui, "\x1b2");
     pictures::check("programs", &small(&mut tui));
     press(&mut tui, "3");
     pictures::check("background", &small(&mut tui));
+    press(&mut tui, "f");
+    pictures::check("background-advised", &small(&mut tui));
     press(&mut tui, "4");
     pictures::check("speed", &small(&mut tui));
     press(&mut tui, "5");
@@ -100,7 +106,7 @@ fn findings_appear_while_the_search_runs_and_the_chosen_one_stays() {
     bring(&mut tui, &safe[..1]);
     tui.changed = false;
     let first = small(&mut tui);
-    assert!(first.contains("Sucht …") && first.contains("1 Fund,"), "{first}");
+    assert!(first.contains("Sucht …") && first.contains("von 1 Fund,"), "{first}");
     tui.collect();
     assert!(!tui.changed, "nothing new, nothing to draw");
     tui.key(KeyCode::Down.into());
@@ -119,18 +125,15 @@ fn nothing_happens_without_an_answer() {
     let all = tui.found.len();
     press(&mut tui, "\n\x1b");
     assert!(tui.ask.is_none() && tui.found.len() == all);
-    // a key that is neither yes nor no
-    press(&mut tui, "\nz");
+    // keys that are neither yes nor no, also those that mean something elsewhere
+    press(&mut tui, "\nzj\n ");
     assert!(tui.ask.is_some() && tui.found.len() == all);
     press(&mut tui, "\x1b");
 
-    // What costs something wants more than Enter.
     press(&mut tui, "/gradle\n↓ \n");
     let ask = small(&mut tui);
     assert!(ask.contains("Kostet etwas") && ask.contains("Gradle") && ask.contains("java"), "{ask}");
-    press(&mut tui, "\n");
-    assert!(tui.ask.is_some() && tui.found.len() == all);
-    press(&mut tui, "j");
+    press(&mut tui, "y");
     let done = small(&mut tui);
     assert!(done.contains("Erledigt:") && done.contains("Braucht Adminrechte"), "{done}");
     // What needs rights stays, and says why.
@@ -152,7 +155,7 @@ fn traces_are_never_ticked_and_say_that_there_is_no_backup() {
     press(&mut tui, "/chrome: verlauf\n↓ \n");
     assert!(trace(&tui));
     let ask = small(&mut tui);
-    assert!(ask.contains("keine Sicherung") && tui.ask.as_ref().is_some_and(|ask| ask.careful), "{ask}");
+    assert!(ask.contains("keine Sicherung") && ask.contains("Chrome: Verlauf"), "{ask}");
 }
 
 #[test]
@@ -207,10 +210,14 @@ fn a_program_goes_and_its_leftovers_after_another_question() {
     press(&mut tui, "2/sternenflotte\n\n");
     let ask = small(&mut tui);
     assert!(ask.contains("Sternenflotte") && ask.contains("Deinstallationsprogramm"), "{ask}");
-    press(&mut tui, "j");
+    // First the result, the next question waits behind it.
+    press(&mut tui, "y");
+    let page = small(&mut tui);
+    assert!(tui.ask.is_none() && page.contains("Erledigt:") && page.contains("noch eine Frage"), "{page}");
+    press(&mut tui, "\x1b");
     let ask = small(&mut tui);
     assert!(ask.contains("Reste gefunden"), "{ask}");
-    press(&mut tui, "j");
+    press(&mut tui, "y");
     assert!(small(&mut tui).contains("Erledigt:"));
     // One that is needed says why.
     press(&mut tui, "\x1b\x1b/grafiktreiber\n\n");
@@ -222,7 +229,7 @@ fn background_speed_and_history_do_what_they_say() {
     let mut tui = sample();
     press(&mut tui, "3/schnellstart\n ");
     assert!(small(&mut tui).contains("abschalten?"));
-    press(&mut tui, "\n");
+    press(&mut tui, "y");
     assert!(small(&mut tui).contains("Federleicht PDF Schnellstart ist aus."));
     press(&mut tui, "\x1b/anmeldung\n ");
     assert!(tui.ask.is_none() && tui.bad, "locked");
@@ -234,7 +241,7 @@ fn background_speed_and_history_do_what_they_say() {
     press(&mut tui, &"↓".repeat(at));
     press(&mut tui, "\n");
     assert!(small(&mut tui).contains("Diesen Lauf zurückholen?"));
-    press(&mut tui, "\n");
+    press(&mut tui, "y");
     assert!(small(&mut tui).contains("Zurückgeholt:"));
 }
 
@@ -250,13 +257,129 @@ fn cancelling_waits_for_the_end_of_the_step() {
     tui.job = Some(Job { then: Then::Clean(Vec::new()), stream: slow, total: 3 });
     let picture = small(&mut tui);
     assert!(picture.contains("Räumt auf …") && picture.contains("0/3") && picture.contains("abbrechen"), "{picture}");
-    // a second job cannot start meanwhile
+    // A question that comes by itself waits until the work is done, and a second job cannot start meanwhile.
+    tui.ask_later(Ask::new("?", Vec::new(), Then::Clear));
+    assert!(tui.ask.is_none());
     tui.key(KeyCode::Enter.into());
     assert!(tui.ask.is_none());
     tui.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
     assert!(tui.quit && tui.job.is_some(), "it goes on until the step is done");
     settle(&mut tui);
     assert!(tui.job.is_none());
+}
+
+/// Whoever types on while a question comes up has not read it.
+#[test]
+fn keys_from_before_a_question_do_not_answer_it() {
+    let mut tui = sample();
+    let all = tui.found.len();
+    small(&mut tui);
+    // both arrive before anything is drawn again, as over a slow connection
+    for key in ['\n', 'y'] {
+        tui.key(if key == '\n' { KeyCode::Enter.into() } else { KeyCode::Char(key).into() });
+    }
+    assert!(tui.ask.is_some() && tui.job.is_none());
+    press(&mut tui, "\x1b");
+
+    // The package manager needs a moment, and somebody has begun to search.
+    press(&mut tui, "2/");
+    let (program, finding) = (tui.programs[0].clone(), tui.found[0].finding.clone());
+    tui.ask_removal(program, Some(finding));
+    press(&mut tui, "yy");
+    assert!(tui.ask.is_none() && tui.list().query == "yy" && tui.job.is_none());
+    press(&mut tui, "\n");
+    assert!(tui.ask.is_some());
+    // It does not take the place of another one either.
+    tui.ask_leftovers(vec![tui.found[1].finding.clone()]);
+    assert!(small(&mut tui).contains("entfernen?") && tui.later.len() == 1);
+    press(&mut tui, "\x1b");
+    assert!(small(&mut tui).contains("Reste gefunden"));
+    assert_eq!(tui.found.len(), all);
+}
+
+#[test]
+fn a_long_question_is_read_to_its_end_before_the_yes() {
+    let mut tui = sample();
+    let mut finding = tui.found[0].finding.clone();
+    let part = finding.parts[0].clone();
+    finding.parts = (0..130).map(|n| Part { name: format!("package-{n}"), ..part.clone() }).collect();
+    let program = tui.programs.first().cloned().unwrap_or_else(|| cleaner_core::demo::programs().remove(0));
+    tui.ask_removal(program, Some(finding));
+    let first = small(&mut tui);
+    assert!(first.contains("package-3") && first.contains("erst zu Ende lesen") && !first.contains("y ja"), "{first}");
+    press(&mut tui, "y");
+    assert!(tui.ask.is_some() && tui.job.is_none(), "nobody has seen the rest");
+    let mut names = HashSet::new();
+    for _ in 0..20 {
+        names.extend(small(&mut tui).split_whitespace().filter(|word| word.starts_with("package-")).map(String::from));
+        tui.key(KeyCode::PageDown.into());
+    }
+    assert_eq!(names.len(), 130, "every one was on the screen");
+    assert!(small(&mut tui).contains("y ja"));
+    press(&mut tui, "y");
+    assert!(tui.ask.is_none());
+}
+
+#[test]
+fn what_must_be_named_is_ticked_only_for_now_and_named_in_the_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    let named: Vec<Finding> = cleaner_core::demo::findings().into_iter().filter(must_be_named).collect();
+    // ticked weeks ago, by an earlier version or in the window
+    let mut set = Settings::default();
+    set.ticks = named.iter().map(|one| (one.id.clone(), true)).collect();
+    let mut tui = Tui::new(World::Sample, set, None, Some(file.clone()));
+    settle(&mut tui);
+    assert!(!tui.chosen().iter().any(|one| must_be_named(&one.finding)));
+
+    let all: Vec<_> = named.iter().map(|one| (one.id.clone(), true)).collect();
+    tui.tick(all);
+    assert_eq!(tui.chosen().iter().filter(|one| must_be_named(&one.finding)).count(), named.len());
+    assert!(!file.exists(), "not in the settings");
+    press(&mut tui, "\n");
+    let ask = screen(&mut tui, 100, 80);
+    for one in &named {
+        assert!(ask.contains(get(&one.title)), "{} is missing in\n{ask}", get(&one.title));
+    }
+}
+
+#[test]
+fn lost_settings_are_noticed_and_never_touched() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    assert_eq!(work::settings(&file), Ok(Settings::default()), "never set anything");
+    pictures::write(&file, "{");
+    for _ in 0..2 {
+        assert!(work::settings(&file).unwrap_err().contains("settings.json"));
+    }
+    assert!(file.exists(), "looking does not rename it");
+    // the window does
+    assert!(Settings::load(&file).is_err() && !file.exists());
+    assert!(work::settings(&file).unwrap_err().contains("settings.damaged.json"));
+    // Whoever sets something again starts anew.
+    work::save(&Some(file.clone()), |set| set.log = false).unwrap();
+    assert!(!work::settings(&file).unwrap().log);
+}
+
+#[test]
+fn without_the_settings_nothing_is_ticked_and_nothing_is_saved_by_the_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    pictures::write(&file, "{");
+    let why = work::settings(&file).unwrap_err();
+    let mut tui = Tui::new(World::Sample, Settings::default(), Some(why), Some(file.clone()));
+    let first = small(&mut tui);
+    assert!(first.contains("Nichts ist angehakt") && first.contains("beschädigt"), "{first}");
+    settle(&mut tui);
+    assert!(tui.chosen().is_empty());
+    press(&mut tui, "↓ ");
+    assert!(tui.chosen().len() == 1 && std::fs::read_to_string(&file).unwrap() == "{", "a tick changes no file");
+    tui.tick(vec![("browser:chrome:cookies".into(), true)]);
+    press(&mut tui, "\n");
+    assert!(tui.ask.is_none() && tui.bad, "nobody knows which cookies stay");
+    // On the page of the settings somebody means it.
+    press(&mut tui, "s ");
+    assert!(!Settings::load(&file).unwrap().log && !tui.lost);
 }
 
 /// From one character to a large screen, nothing may crash, and what is chosen is always on it.
@@ -294,6 +417,8 @@ fn without_colours_and_signs_nothing_is_lost() {
     }
     let picture = small(&mut tui);
     assert!(picture.contains("> [x]") && picture.contains("[1 Aufraumen]"), "{picture}");
+    press(&mut tui, "?");
+    assert!(small(&mut tui).contains("^ v PgUp") && small(&mut tui).contains("1 - 5"));
 }
 
 #[test]

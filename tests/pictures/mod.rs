@@ -18,6 +18,11 @@ fn plain(picture: &str) -> Vec<String> {
     picture.lines().map(|line| line.split_whitespace().map(word).collect::<Vec<_>>().join(" ")).collect()
 }
 
+/// For the tests in `src`.
+pub fn write(file: &Path, text: &str) {
+    std::fs::write(file, text).unwrap();
+}
+
 pub fn check(name: &str, picture: &str) {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pictures").join(name).with_extension("txt");
     if std::env::var_os("CLEANER_PICTURES").is_some_and(|value| value == "new") {

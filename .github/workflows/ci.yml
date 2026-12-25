@@ -54,6 +54,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # die Shells und tmux, in denen tests/cli.rs das Terminalprogramm ausprobiert
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends zsh fish tmux groff openssh-server
       # rustup liest rust-toolchain.toml, die Runner haben es schon; so bleibt der Job schlank
       - name: Systemtests
         shell: bash

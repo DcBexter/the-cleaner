@@ -7,12 +7,14 @@ use cleaner_core::finding::{Done, Finding, Open, Report};
 use cleaner_core::journal::{Journal, Run};
 use cleaner_core::programs::{self, Program};
 use cleaner_core::rules::{self, store};
-use cleaner_core::settings::Settings;
+use cleaner_core::settings::{Problem, Settings};
 use cleaner_core::speed::{self, Card, Help};
 use cleaner_core::text::{Text, t};
 use cleaner_core::{Progress, Wanted, demo, elevate, scan, sweep};
 use rust_bausteine::files;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// The real computer or the sample data. With the sample data nothing is ever changed.
@@ -116,6 +118,21 @@ impl World {
     pub fn switch(self, item: &Item, on: bool) -> Option<Finding> {
         if self.is_sample() { demo::switch(item, on) } else { background::switch(item, on) }
     }
+}
+
+/// All programs with their sizes.
+pub fn installed(world: World, measure: bool, progress: &Progress) -> Vec<Program> {
+    let (mut programs, mut sizes) = (Vec::new(), HashMap::new());
+    for one in all(|found| world.programs(measure, progress, found)) {
+        match one {
+            Installed::Program(program) => programs.push(program),
+            Installed::Size(id, size) => _ = sizes.insert(id, size),
+        }
+    }
+    for program in &mut programs {
+        program.bytes = program.bytes.or_else(|| sizes.get(&program.id).copied());
+    }
+    programs
 }
 
 /// Everything a call reports one by one, as a list.
@@ -235,7 +252,7 @@ fn refused<'a>(ids: impl Iterator<Item = &'a String>, why: &Text) -> Report {
 
 /// What came back from the helper. A question that was refused leaves everything behind it open, and so does what the
 /// helper no longer found: it searches again itself.
-fn answered(answer: Result<Report, Text>, ids: &[String]) -> Report {
+pub fn answered(answer: Result<Report, Text>, ids: &[String]) -> Report {
     let mut report = answer.unwrap_or_else(|why| refused(ids.iter(), &why));
     let named = |id: &String| report.done.iter().any(|d| d.id == *id) || report.open.iter().any(|o| o.id == *id);
     let gone =
@@ -252,14 +269,16 @@ fn answered(answer: Result<Report, Text>, ids: &[String]) -> Report {
     report
 }
 
-/// Two halves as one report. The number is that of the first half that has one: its changes can be undone with it.
-pub fn merged(mut first: Report, second: Report) -> Report {
-    if first.run == 0 {
-        first.run = second.run;
-    }
-    first.done.extend(second.done);
-    first.open.extend(second.open);
-    first
+/// Several halves as one report. The number is that of the first one that has one.
+pub fn merged(halves: impl IntoIterator<Item = Report>) -> Report {
+    halves.into_iter().fold(Report::default(), |mut all, half| {
+        if all.run == 0 {
+            all.run = half.run;
+        }
+        all.done.extend(half.done);
+        all.open.extend(half.open);
+        all
+    })
 }
 
 /// May settings and rules be written? With `sudo` the folder can still be that of the person, and files of the
@@ -274,6 +293,46 @@ pub fn may_write() -> bool {
 #[cfg(windows)]
 pub fn may_write() -> bool {
     true
+}
+
+/// The settings of the person. When they exist but cannot be read, this says why: then nobody knows what was unticked
+/// or hidden and which cookies have to stay. Never changes anything itself, unlike `Settings::load`, which puts a
+/// damaged file aside: an update only asks for our version, and nobody would hear of it.
+pub fn settings(file: &Path) -> Result<Settings, String> {
+    use crate::say::t;
+    let damaged = |file: &Path| {
+        format!("{} {}", t("Die Einstellungen sind beschädigt:", "The settings are damaged:"), file.display())
+    };
+    match std::fs::read(file) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| damaged(file)),
+        // The window has put a damaged one aside, and nobody has set anything since.
+        Err(error) if error.kind() == ErrorKind::NotFound => match aside(file) {
+            Some(kept) => Err(damaged(&kept)),
+            None => Ok(Settings::default()),
+        },
+        // A virus scanner holds it for a moment. This tries some more times.
+        Err(_) => Settings::load(file).map_err(|problem| match problem {
+            Problem::Damaged { kept } => damaged(&kept),
+            Problem::Unreadable(error) => {
+                format!(
+                    "{} {error}",
+                    t("Die Einstellungen ließen sich nicht lesen:", "The settings could not be read:")
+                )
+            }
+        }),
+    }
+}
+
+/// `settings.damaged.json`, `settings.damaged-2.json` … beside the file
+fn aside(file: &Path) -> Option<PathBuf> {
+    let start = format!("{}.damaged", file.file_stem()?.to_str()?);
+    let mut names = std::fs::read_dir(file.parent()?).ok()?.flatten().map(|entry| entry.path());
+    names.find(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&start)))
+}
+
+/// Which cookies stay is in the settings, so without them these must not go.
+pub fn needs_settings(id: &str) -> bool {
+    id.ends_with(":cookies")
 }
 
 /// Changes the settings on the disk, and gives back how they are now.
@@ -310,9 +369,9 @@ mod tests {
         assert_eq!((open(&no), no.open[0].why.de.as_str()), (vec!["a", "b"], "no"));
         let half = answered(Ok(report(9, &["b=off"], &[])), &ids);
         assert_eq!((half.done[0].id.as_str(), open(&half)), ("b", vec!["a"]));
-        let both = merged(half, report(7, &["c"], &["d"]));
+        let both = merged([half, report(7, &["c"], &["d"])]);
         assert_eq!((both.run, both.done.len(), open(&both)), (9, 2, vec!["a", "d"]));
-        assert_eq!(merged(Report::default(), report(7, &[], &[])).run, 7);
+        assert_eq!(merged([Report::default(), report(7, &[], &[])]).run, 7);
     }
 
     #[test]

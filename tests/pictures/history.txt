@@ -21,4 +21,4 @@
 │            12 KB  Verknüpfungen ins Leere                                    │
 │                                                                              │
 │                                                                              │
-└ Enter zurückholen  d mehr  x leeren  r neu  s Einstellungen  ? Hilfe  q Ende ┘
+└ Enter zurückholen  d mehr  x leeren  s Einstellungen  ? Hilfe  q Ende ── 1/6 ┘

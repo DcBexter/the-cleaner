@@ -16,8 +16,13 @@ use std::thread;
 pub type Source = fn(&Context, &(dyn Fn(Finding) + Sync));
 
 /// The groups run one after the other, everything in a group at the same time. Rules come first and win. Browsers need
-/// the list of kept sites, so they are not here but run with the last group.
-const GROUPS: &[&[Source]] = &[&[rules::find], &[system::find, orphans::find, dev::find]];
+/// the list of kept sites, so they are not here but run with the last group. Beside each source are the areas of its
+/// findings: when nobody wants any of them, it is not asked at all.
+const GROUPS: &[&[(Source, &[Area])]] = &[
+    &[(rules::find, &[Area::Programs, Area::System, Area::Developer, Area::Traces])],
+    &[(system::find, &[Area::System]), (orphans::find, &[Area::Orphans]), (dev::find, &[Area::Developer])],
+];
+const BROWSERS: &[Area] = &[Area::Programs, Area::Traces];
 
 /// What to search for. Also what the helper with administrator rights gets, so it finds the same again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,10 +95,11 @@ pub fn scan(cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(
             return;
         }
         thread::scope(|scope| {
-            for source in group.iter() {
+            let any = |areas: &[Area]| areas.iter().any(|area| wanted.has(*area));
+            for (source, _) in group.iter().filter(|(_, areas)| any(areas)) {
                 scope.spawn(move || catch_unwind(AssertUnwindSafe(|| source(cx, emit))));
             }
-            if index == GROUPS.len() - 1 {
+            if index == GROUPS.len() - 1 && any(BROWSERS) {
                 scope.spawn(move || catch_unwind(AssertUnwindSafe(|| browsers::find(cx, &wanted.keep, emit))));
             }
         });

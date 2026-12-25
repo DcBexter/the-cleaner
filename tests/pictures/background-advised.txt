@@ -1,0 +1,24 @@
+┌ The Cleaner  1 Aufräumen  2 Programme [3 Hintergrund] 4 Tempo  5 Verlauf ────┐
+│ 31 starten von selbst · nach Verbrauch · nur was aus kann                    │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ ► an  Teams                     Autostart Kann aus     45 min 30 s  940,0 MB │
+│   an  Musikbox                  Autostart Kann aus     31 min 44 s  512,0 MB │
+│   an  Suchindex                 Dienst    Kann aus     24 min 40 s  164,0 MB │
+│   an  Spielekiste Launcher      Autostart Besser aus    6 min 52 s  386,0 MB │
+│   an  Fernwartung Klassik       Dienst    Besser aus    3 min 53 s   48,0 MB │
+│   an  Datenbank für Entwicklung Dienst    Kann aus      1 min 36 s  212,0 MB │
+│   an  Klangregler               Autostart Kann aus      1 min 28 s   71,0 MB │
+│   an  Druckerpaket Komfort: Tin Autostart Besser aus          46 s   92,0 MB │
+│   an  Federleicht PDF Schnellst Autostart Besser aus          31 s   64,0 MB │
+│   an  Spielekiste Aktualisierun Dienst    Besser aus          17 s   31,0 MB │
+│   an  Druckwarteschlange        Dienst    Kann aus           9,0 s   14,0 MB │
+│   an  bluetooth.service         Dienst    Kann aus           6,0 s    9,0 MB │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ Teams                                                                        │
+│ Nützlich, wenn Sie es jeden Tag benutzen.                                    │
+│ Ohne startet das Programm erst, wenn Sie es öffnen.                          │
+│ Hersteller      Microsoft                                                    │
+│ Programm        C:\Users\Alex\Programs\Teams.exe                             │
+│                                                                              │
+│                                                                              │
+└ Leer an/aus  f kann aus  / suchen  d mehr  ? Hilfe  q Ende ──────────── 1/15 ┘

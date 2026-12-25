@@ -3,7 +3,7 @@
 │                                                                              │
 │ ► [x] Protokoll führen, 90 Tage lang                                         │
 │   [x] Regeln selbst aktualisieren, höchstens einmal am Tag                   │
-│       Winapp2, Stand 21. November 2026: 9 von 4.068 Regeln passen zu diesem  │
+│       Winapp2, Stand 21. November 2026: 9 von 4.068 Regeln passen hier.      │
 │   [x] Beim Start nach Updates suchen, höchstens alle 6 Stunden               │
 │   Zeitplan:  Räumt jeden Monat auf, nur Sicheres                             │
 │   Sprache:   wie das System                                                  │

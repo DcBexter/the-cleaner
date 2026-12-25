@@ -21,4 +21,4 @@
 │ Ordner          C:\Users\Alex\Programs\Sternenflotte Rückkehr zum Rand der   │
 │ bekannten Galaxis Sammlerausgabe                                             │
 │ Art             Setup                                                        │
-└ Enter entfernen  o sortieren  f mitgeliefert  / suchen  ? Hilfe  q Ende ─────┘
+└ Enter entfernen  o sortieren  / suchen  ? Hilfe  q Ende ─────────────── 1/40 ┘

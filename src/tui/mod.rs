@@ -9,12 +9,12 @@ mod stream;
 #[cfg(test)]
 mod tests;
 
-pub use draw::{advice_name, every_name, kind_name, level_name, risk_code, risk_name, run_state};
+pub use draw::{every_name, kind_name, level_name, risk_code, risk_name, run_state};
 
 use crate::fetch::{self, Outcome};
-use crate::say::{self, Clock, bytes, get, many, t};
+use crate::say::{self, Clock, get, many, t};
 use crate::work::{self, Found, Installed, Task, World};
-use crate::{Extra, PROGRAM, harmless};
+use crate::{Extra, PROGRAM, ask_for_admin, harmless, must_be_named};
 use cleaner_core::background::{Item, Kind};
 use cleaner_core::finding::{Finding, Report, WayBack};
 use cleaner_core::journal::{self, Run};
@@ -23,14 +23,14 @@ use cleaner_core::run::{self, Shown};
 use cleaner_core::settings::Settings;
 use cleaner_core::speed::{Card, Help};
 use cleaner_core::text::Text;
-use cleaner_core::{Area, Progress, Risk, context, elevate};
+use cleaner_core::{Area, Progress, Risk, context, elevate, stop};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::text::Line;
 use rust_bausteine::update;
 use setup::{Facts, Setup};
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -39,7 +39,14 @@ use stream::Stream;
 /// How often is looked whether something in the background has news. Without anything there nobody looks at all.
 const TICK: Duration = Duration::from_millis(50);
 const AREAS: [Area; 5] = [Area::Programs, Area::System, Area::Developer, Area::Traces, Area::Orphans];
-const KINDS: [Kind; 4] = [Kind::Autostart, Kind::Service, Kind::Task, Kind::Process];
+/// First what somebody comes here for
+const ONLY: [Only; 5] = [
+    Only::Advised,
+    Only::Kind(Kind::Autostart),
+    Only::Kind(Kind::Service),
+    Only::Kind(Kind::Task),
+    Only::Kind(Kind::Process),
+];
 const RISKS: [Risk; 3] = [Risk::Safe, Risk::Costs, Risk::Touchy];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +88,14 @@ enum Order {
     Newest,
 }
 
+/// What is shown of the background.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Only {
+    /// What starts by itself and could do without
+    Advised,
+    Kind(Kind),
+}
+
 /// Something to read over the list. The help is made anew each time, its state can change.
 struct Page {
     title: String,
@@ -89,13 +104,24 @@ struct Page {
     help: bool,
 }
 
-/// A question. Nothing happens without an answer to it.
+/// A question. Nothing happens without an answer to it. The key for yes means nothing anywhere else.
 struct Ask {
     title: String,
     lines: Vec<Line<'static>>,
-    /// Enter is not enough, it takes the key for yes
-    careful: bool,
     then: Then,
+    top: usize,
+    /// rows of the text on the screen
+    high: usize,
+    /// It was on the screen. Keys from before were meant for something else.
+    drawn: bool,
+    /// Its end was on the screen. Before that nobody can know what they say yes to.
+    seen: bool,
+}
+
+impl Ask {
+    fn new(title: impl Into<String>, lines: Vec<Line<'static>>, then: Then) -> Ask {
+        Ask { title: title.into(), lines, then, top: 0, high: 0, drawn: false, seen: false }
+    }
 }
 
 /// What a yes sets off, and what belongs to the result.
@@ -121,6 +147,8 @@ type News = Result<Option<(String, String)>, String>;
 struct Tui {
     world: World,
     set: Settings,
+    /// The settings could not be read. Nothing is ticked then, and only a change on their page starts new ones.
+    lost: bool,
     extra: Extra,
     /// `None`: nothing is saved
     file: Option<PathBuf>,
@@ -145,7 +173,7 @@ struct Tui {
     order: Order,
     items: Vec<Item>,
     items_in: Option<Stream<Item>>,
-    kind: Option<Kind>,
+    only: Option<Only>,
     cards: Vec<Card>,
     cards_in: Option<Stream<Card>>,
     runs: Vec<Run>,
@@ -156,6 +184,8 @@ struct Tui {
 
     page: Option<Page>,
     ask: Option<Ask>,
+    /// questions that came by themselves and wait until nothing else is open
+    later: VecDeque<Ask>,
     setup: Option<Setup>,
     facts_in: Option<Stream<Result<Facts, Text>>>,
     typing: bool,
@@ -174,13 +204,23 @@ struct Tui {
     look: draw::Look,
 }
 
-/// Opens the view. `true` when a newer version is to be installed afterwards.
-pub fn run(world: World, set: Settings, file: Option<PathBuf>) -> io::Result<bool> {
+/// Opens the view. `lost`: why the settings could not be read. `true` when a newer version is to be installed
+/// afterwards.
+pub fn run(world: World, set: Settings, lost: Option<String>, file: Option<PathBuf>) -> io::Result<bool> {
     restore_after_crash();
-    let mut tui = Tui::new(world, set, file);
+    let _listening = stop::listen();
+    let mut tui = Tui::new(world, set, lost, file);
     let mut term = enter()?;
     let done = tui.go(&mut term);
     ratatui::restore();
+    // The terminal can be gone in the middle of the work. The step is finished all the same.
+    if tui.job.is_some() {
+        tui.end();
+    }
+    while tui.job.is_some() {
+        std::thread::sleep(TICK);
+        tui.collect_job();
+    }
     done.map(|()| tui.install)
 }
 
@@ -209,11 +249,12 @@ fn restore_after_crash() {
 }
 
 impl Tui {
-    fn new(world: World, set: Settings, file: Option<PathBuf>) -> Tui {
+    fn new(world: World, set: Settings, lost: Option<String>, file: Option<PathBuf>) -> Tui {
         let mut tui = Tui {
             world,
             extra: set.extra(),
             set,
+            lost: lost.is_some(),
             file,
             clock: if world.is_sample() { Clock::demo() } else { Clock::system() },
             tab: Tab::Clean,
@@ -232,7 +273,7 @@ impl Tui {
             order: Order::Size,
             items: Vec::new(),
             items_in: None,
-            kind: None,
+            only: None,
             cards: Vec::new(),
             cards_in: None,
             runs: Vec::new(),
@@ -241,6 +282,7 @@ impl Tui {
             leftovers: None,
             page: None,
             ask: None,
+            later: VecDeque::new(),
             setup: None,
             facts_in: None,
             typing: false,
@@ -261,11 +303,19 @@ impl Tui {
         if !world.is_sample() && tui.file.is_some() {
             tui.look_for_news();
         }
+        if let Some(why) = lost {
+            let text = t("Nichts ist angehakt, s fängt neu an.", "Nothing is ticked, s starts anew.");
+            tui.warn(format!("{text} {why}"));
+        }
         tui
     }
 
     /// Once a day for rules and every six hours for a new version, both only when they are wanted.
     fn look_for_news(&mut self) {
+        // Without the settings nobody knows whether it is wanted.
+        if self.lost {
+            return;
+        }
         if !self.extra.update.off && update::is_due(self.extra.update.last, journal::now()) {
             self.news_in = Some(Stream::once(|_| update::find_newer_version(&PROGRAM)));
         }
@@ -283,10 +333,19 @@ impl Tui {
             }
             if let Some((then, task, total)) = self.outside.take() {
                 ratatui::restore();
-                let report = ask_in_terminal(&task, &self.set.wanted());
+                let progress = Progress::new();
+                let report = ask_for_admin(&task, &self.set.wanted(), &progress, total);
+                stop::forget_key();
                 *term = enter()?;
                 self.start_with(report, then, task, total);
+                // Ctrl+C there was meant for all of it.
+                if let Some(job) = self.job.as_ref().filter(|_| progress.cancelled()) {
+                    job.stream.progress.cancel();
+                }
                 continue;
+            }
+            if stop::asked() && !self.quit {
+                self.end();
             }
             if self.quit && self.job.is_none() {
                 return Ok(());
@@ -354,7 +413,7 @@ impl Tui {
 
     fn collect(&mut self) {
         for found in stream::take(&mut self.search, &mut self.changed) {
-            if self.set.ticked(&found.finding) {
+            if !self.lost && self.set.ticked(&found.finding) && !must_be_named(&found.finding) {
                 self.ticked.insert(found.finding.id.clone());
             }
             self.found.push(found);
@@ -417,6 +476,7 @@ impl Tui {
             }
         }
         self.collect_job();
+        self.ask_next();
     }
 
     fn collect_job(&mut self) {
@@ -532,8 +592,13 @@ impl Tui {
             Tab::Background => {
                 let fitting = |&i: &usize| {
                     let one = &self.items[i];
-                    self.kind.is_none_or(|kind| one.kind == kind)
-                        && fits(&[get(&one.title), one.publisher.as_deref().unwrap_or_default(), &one.id])
+                    let shown = match self.only {
+                        None => true,
+                        Some(Only::Advised) => say::worth_a_look(one),
+                        Some(Only::Kind(kind)) => one.kind == kind,
+                    };
+                    let publisher = one.publisher.as_deref().unwrap_or_default();
+                    shown && fits(&[get(&one.title), publisher, say::advice(one), &one.id])
                 };
                 let key = |i: usize| {
                     let one = &self.items[i];
@@ -605,10 +670,11 @@ impl Tui {
     /// Changes the settings here and, when there is a place for them, on the disk.
     fn store(&mut self, work: impl Fn(&mut Settings)) {
         work(&mut self.set);
-        if self.file.is_some() {
+        // A single tick must not become new settings in place of those that are only lost for now.
+        if self.file.is_some() && (!self.lost || self.setup.is_some()) {
             match work::save(&self.file, work) {
                 // with what window or schedule have changed meanwhile
-                Ok(set) => self.set = set,
+                Ok(set) => (self.set, self.lost) = (set, false),
                 Err(why) => self.warn(why),
             }
         }
@@ -633,15 +699,8 @@ impl Tui {
         }
         self.arrange();
         self.note.clear();
-        if let Some(ask) = self.ask.take() {
-            let yes = matches!(key.code, KeyCode::Char('j' | 'J' | 'y' | 'Y'));
-            if yes || key.code == KeyCode::Enter && !ask.careful {
-                self.begin(ask.then);
-            } else if !matches!(key.code, KeyCode::Esc | KeyCode::Char('n' | 'N' | 'q')) {
-                // Any other key is neither yes nor no.
-                self.ask = Some(ask);
-            }
-            return;
+        if self.ask.is_some() {
+            return self.key_ask(key.code);
         }
         if self.page.is_some() {
             return self.key_page(key.code);
@@ -659,6 +718,45 @@ impl Tui {
             return self.say(t("Hört nach dem nächsten Schritt auf.", "Stops after the next step."));
         }
         self.key_list(key.code);
+    }
+
+    fn key_ask(&mut self, code: KeyCode) {
+        let Some(mut ask) = self.ask.take_if(|ask| ask.drawn) else { return };
+        let page = ask.high.max(1);
+        match code {
+            KeyCode::Char('y' | 'Y') if ask.seen => return self.begin(ask.then),
+            KeyCode::Esc | KeyCode::Char('n' | 'N' | 'q') => return,
+            KeyCode::Up | KeyCode::Char('k') => ask.top = ask.top.saturating_sub(1),
+            // drawing sees to it that this does not go past the end
+            KeyCode::Down | KeyCode::Char('j') => ask.top += 1,
+            KeyCode::PageUp => ask.top = ask.top.saturating_sub(page),
+            KeyCode::PageDown | KeyCode::Char(' ') => ask.top += page,
+            KeyCode::Home => ask.top = 0,
+            KeyCode::End => ask.top = usize::MAX / 2,
+            // neither yes nor no
+            _ => {}
+        }
+        self.ask = Some(ask);
+    }
+
+    /// A question that nobody has just asked for. It comes when nothing else is open, otherwise a key for that would
+    /// answer it.
+    fn ask_later(&mut self, ask: Ask) {
+        self.later.push_back(ask);
+        self.ask_next();
+        if !self.later.is_empty() {
+            self.say(t(
+                "Gleich kommt noch eine Frage, sobald hier nichts mehr offen ist.",
+                "There is one more question, as soon as nothing is open here.",
+            ));
+        }
+    }
+
+    fn ask_next(&mut self) {
+        let open = self.ask.is_some() || self.page.is_some() || self.setup.is_some() || self.typing;
+        if !self.later.is_empty() && !open && self.job.is_none() {
+            (self.ask, self.changed) = (self.later.pop_front(), true);
+        }
     }
 
     /// Leaves, but never in the middle of a step.
@@ -740,7 +838,7 @@ impl Tui {
         match self.tab {
             Tab::Clean => self.area = next(&AREAS, self.area),
             Tab::Programs => self.only_preinstalled = !self.only_preinstalled,
-            Tab::Background => self.kind = next(&KINDS, self.kind),
+            Tab::Background => self.only = next(&ONLY, self.only),
             Tab::Speed | Tab::History => {}
         }
     }
@@ -779,7 +877,13 @@ impl Tui {
                 self.ticked.remove(id)
             };
         }
-        self.store(|set| set.ticks.extend(all.iter().cloned()));
+        // What has to be named counts for this time only. Weeks later nobody remembers that tick.
+        let named: HashSet<&String> =
+            self.found.iter().map(|one| &one.finding).filter(|one| must_be_named(one)).map(|one| &one.id).collect();
+        let kept: Vec<(String, bool)> = all.iter().filter(|(id, _)| !named.contains(id)).cloned().collect();
+        if !kept.is_empty() {
+            self.store(|set| set.ticks.extend(kept.iter().cloned()));
+        }
     }
 
     /// Takes away every tick that is on the screen, or when there is none sets those we recommend.
@@ -819,11 +923,15 @@ impl Tui {
         if chosen.is_empty() {
             return self.say(t("Nichts angehakt. Die Leertaste hakt an.", "Nothing is ticked. The space bar ticks."));
         }
-        let careful = chosen.iter().any(|one| one.finding.risk != Risk::Safe || one.finding.area == Area::Traces);
+        if self.lost && chosen.iter().any(|one| work::needs_settings(&one.finding.id)) {
+            return self.warn(t(
+                "Ohne Ihre Einstellungen ist nicht bekannt, welche Cookies bleiben sollen.",
+                "Without your settings nobody knows which cookies are to stay.",
+            ));
+        }
         let lines = draw::question_clean(&chosen, self.asks());
         let findings = chosen.into_iter().map(|one| one.finding.clone()).collect();
-        self.ask =
-            Some(Ask { title: t("Aufräumen?", "Clean up?").into(), lines, careful, then: Then::Clean(findings) });
+        self.ask = Some(Ask::new(t("Aufräumen?", "Clean up?"), lines, Then::Clean(findings)));
     }
 
     fn key_programs(&mut self, code: KeyCode) {
@@ -855,13 +963,13 @@ impl Tui {
         let title = t("{} entfernen?", "Remove {}?").replace("{}", &harmless(&program.title));
         let lines = draw::question(&finding, self.asks());
         let then = Then::Remove(Box::new(program), Box::new(finding));
-        self.ask = Some(Ask { title, lines, careful: true, then });
+        self.ask_later(Ask::new(title, lines, then));
     }
 
     fn ask_leftovers(&mut self, left: Vec<Finding>) {
-        let title = t("Reste gefunden. Auch entfernen?", "Leftovers found. Remove them too?").into();
+        let title = t("Reste gefunden. Auch entfernen?", "Leftovers found. Remove them too?");
         let lines = left.iter().flat_map(|one| draw::question(one, self.asks())).collect();
-        self.ask = Some(Ask { title, lines, careful: true, then: Then::Leftovers(left) });
+        self.ask_later(Ask::new(title, lines, Then::Leftovers(left)));
     }
 
     fn key_background(&mut self, code: KeyCode) {
@@ -875,18 +983,12 @@ impl Tui {
             Some(finding) => {
                 let title =
                     if on { t("{} einschalten?", "Switch {} on?") } else { t("{} abschalten?", "Switch {} off?") };
-                self.ask = Some(Ask {
-                    title: title.replace("{}", &harmless(get(&item.title))),
-                    lines: draw::question(&finding, self.asks()),
-                    careful: false,
-                    then: Then::Switch(Box::new(finding), on),
-                });
+                let title = title.replace("{}", &harmless(get(&item.title)));
+                let lines = draw::question(&finding, self.asks());
+                self.ask = Some(Ask::new(title, lines, Then::Switch(Box::new(finding), on)));
             }
             None => {
-                let why = item
-                    .locked
-                    .as_ref()
-                    .map_or(t("Das startet nicht von selbst.", "This does not start by itself."), get);
+                let why = item.locked.as_ref().map_or(not_by_itself(), get);
                 self.warn(why.to_owned());
             }
         }
@@ -907,12 +1009,8 @@ impl Tui {
                 Err(error) => self.warn(format!("{page}: {error}")),
             },
             Some(Help::Finding(finding)) if self.job.is_none() => {
-                self.ask = Some(Ask {
-                    title: harmless(get(&finding.title)) + "?",
-                    lines: draw::question(&finding, self.asks()),
-                    careful: true,
-                    then: Then::Clean(vec![*finding]),
-                });
+                let (title, lines) = (harmless(get(&finding.title)) + "?", draw::question(&finding, self.asks()));
+                self.ask = Some(Ask::new(title, lines, Then::Clean(vec![*finding])));
             }
             _ => {}
         }
@@ -929,22 +1027,13 @@ impl Tui {
                     return self
                         .say(t("Zu diesem Lauf gibt es nichts zurückzuholen.", "This run has nothing to undo."));
                 }
-                self.ask = Some(Ask {
-                    title: t("Diesen Lauf zurückholen?", "Undo this run?").into(),
-                    lines: draw::question_undo(&run, &self.clock, self.asks()),
-                    careful: false,
-                    then: Then::Undo(run),
-                });
+                let lines = draw::question_undo(&run, &self.clock, self.asks());
+                self.ask = Some(Ask::new(t("Diesen Lauf zurückholen?", "Undo this run?"), lines, Then::Undo(run)));
             }
             (KeyCode::Char('x') | KeyCode::Delete, _) if !self.runs.is_empty() => {
-                self.ask = Some(Ask {
-                    title: t("Den ganzen Verlauf leeren?", "Empty the whole history?").into(),
-                    lines: vec![
-                        t("Danach lässt sich nichts mehr zurückholen.", "Nothing can be undone afterwards.").into(),
-                    ],
-                    careful: true,
-                    then: Then::Clear,
-                });
+                let text = t("Danach lässt sich nichts mehr zurückholen.", "Nothing can be undone afterwards.");
+                let title = t("Den ganzen Verlauf leeren?", "Empty the whole history?");
+                self.ask = Some(Ask::new(title, vec![text.into()], Then::Clear));
             }
             _ => {}
         }
@@ -980,7 +1069,7 @@ impl Tui {
         let (world, log, wanted) = (self.world, self.set.log, self.set.wanted());
         let stream = Stream::once(move |progress| {
             let admin = task.as_admin(&wanted, progress);
-            work::merged(admin, task.as_user(world, log, progress))
+            work::merged([admin, task.as_user(world, log, progress)])
         });
         (self.job, self.drawn) = (Some(Job { then, stream, total }), (0, 0));
     }
@@ -988,7 +1077,7 @@ impl Tui {
     /// Goes on with the half that needs no rights, the other one is done.
     fn start_with(&mut self, admin: Report, then: Then, task: Task, total: usize) {
         let (world, log) = (self.world, self.set.log);
-        let stream = Stream::once(move |progress| work::merged(admin, task.as_user(world, log, progress)));
+        let stream = Stream::once(move |progress| work::merged([admin, task.as_user(world, log, progress)]));
         (self.job, self.drawn, self.changed) = (Some(Job { then, stream, total }), (0, 0), true);
     }
 
@@ -1079,34 +1168,13 @@ impl Tui {
     }
 }
 
-/// Hands over what needs administrator rights, while the terminal belongs to the question for the password.
-fn ask_in_terminal(task: &Task, wanted: &cleaner_core::Wanted) -> Report {
-    println!("{}", t("Dafür braucht es Adminrechte.", "This needs administrator rights."));
-    let progress = Progress::new();
-    let over = std::sync::atomic::AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            use std::sync::atomic::Ordering::Relaxed;
-            let mut told = progress.done();
-            while !over.load(Relaxed) {
-                // Not before the work has begun, or it would run into the question.
-                let now = progress.done();
-                if now != told {
-                    told = now;
-                    print!("\r{} {}, {}   ", t("Räumt auf …", "Cleaning up …"), say::number(now.1), bytes(now.0));
-                    let _ = io::Write::flush(&mut io::stdout());
-                }
-                std::thread::sleep(TICK);
-            }
-        });
-        let report = task.as_admin(wanted, &progress);
-        over.store(true, std::sync::atomic::Ordering::Relaxed);
-        report
-    })
+/// For a process: there is nothing to switch.
+pub fn not_by_itself() -> &'static str {
+    t("Das startet nicht von selbst.", "This does not start by itself.")
 }
 
-/// The best way back among what was done, for the result.
-fn ways(report: &Report, findings: &[Finding]) -> (bool, bool) {
+/// Is something of what was done in the recycle bin, and can something be undone in the history?
+pub fn ways(report: &Report, findings: &[Finding]) -> (bool, bool) {
     let way = |way| {
         let done = |finding: &&Finding| report.done.iter().any(|done| done.id == finding.id);
         findings.iter().filter(done).any(|finding| finding.way_back() == way)
