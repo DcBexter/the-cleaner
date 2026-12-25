@@ -121,7 +121,9 @@ fn an_id_goes_through_a_shell_as_it_is_printed() {
 /// A script must not take a running program for one that is switched off.
 #[test]
 fn a_process_cannot_be_switched() {
-    let (code, out, err) = end(&["--demo", "background", "off", "background:process:Chrome"]);
+    let all = json(&["--demo", "background", "--json"]);
+    let id = all["background"].as_array().unwrap().iter().find(|one| one["kind"] == "process").unwrap()["id"].as_str();
+    let (code, out, err) = end(&["--demo", "background", "off", id.unwrap()]);
     assert!(
         code == 1 && out.is_empty() && says(&err, "startet nicht von selbst", "not start by itself"),
         "{code} {out}{err}"
@@ -664,6 +666,10 @@ fn system_the_view_works_over_ssh() {
     let _ = server.wait();
 }
 
+/// The history of the administrators is there only once, so these tests come one after the other.
+#[cfg(target_os = "linux")]
+static ADMIN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The way over sudo, which needs no password on the runners: from a command and from the view.
 #[cfg(target_os = "linux")]
 #[test]
@@ -672,6 +678,7 @@ fn system_sudo_cleans_what_belongs_to_the_system() {
     if !on_a_runner() || output("id", &["-u"]).trim() == "0" {
         return;
     }
+    let _alone = ADMIN.lock();
     let log = "/var/log/the-cleaner-test/x.log.1.gz";
     let line = format!("mkdir -p /var/log/the-cleaner-test && echo x > {log} && touch -d '90 days ago' {log}");
     let make = || output("sudo", &["sh", "-c", &line]);
@@ -713,4 +720,54 @@ fn system_sudo_cleans_what_belongs_to_the_system() {
     view.press("\x1b");
     view.press("q");
     assert!(view.left().contains("end 0") && !std::path::Path::new(log).exists());
+}
+
+/// Switching off, undoing and emptying the history, all with administrator rights and without the view. And the
+/// schedule, which needs none.
+#[cfg(target_os = "linux")]
+#[test]
+fn system_sudo_switches_undoes_and_empties_the_history() {
+    if !on_a_runner() || output("id", &["-u"]).trim() == "0" {
+        return;
+    }
+    let _alone = ADMIN.lock();
+    const UNIT: &str = "the-cleaner-test.service";
+    let text = "[Unit]\nDescription=Test\n[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n";
+    let line = format!("printf '{text}' > /etc/systemd/system/{UNIT} && systemctl enable --quiet {UNIT}");
+    output("sudo", &["sh", "-c", &line.replace('\n', "\\n")]);
+    let state = || {
+        let out = Command::new("systemctl").args(["is-enabled", UNIT]).output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    assert_eq!(state(), "enabled");
+    let all = json(&["background", "--json"]);
+    let ours = |one: &&Value| one["id"].as_str().unwrap().contains("the-cleaner-test");
+    let Some(item) = all["background"].as_array().unwrap().iter().find(ours) else {
+        assert!(all["background"].as_array().unwrap().is_empty(), "the unit is missing");
+        return; // until the area is there
+    };
+    let id = item["id"].as_str().unwrap();
+    let shell = |args: &str| {
+        let screen = Screen::shell(&format!("'{CLI}' {args}"));
+        screen.wait_for("speed ");
+        screen.text()
+    };
+    let out = shell(&format!("background off '{id}'"));
+    assert!(out.contains("end 0") && state() == "disabled", "{out:?}");
+
+    let history = json(&["history", "--json"]);
+    let run = history["runs"].as_array().unwrap().iter().find(|run| run["admin"] == true && run["undoable"] == 1);
+    let run = run.unwrap_or_else(|| panic!("{history:#}"));
+    let out = shell(&format!("history undo {}", run["run"]));
+    assert!(out.contains("Undone: 1 change") && out.contains("end 0") && state() == "enabled", "{out:?}");
+
+    let out = shell("history clear --yes");
+    assert!(out.contains("The history is empty.") && out.contains("end 0"), "{out:?}");
+    assert!(json(&["history", "--json"])["runs"].as_array().unwrap().is_empty());
+    output("sudo", &["sh", "-c", &format!("systemctl disable --quiet {UNIT}; rm /etc/systemd/system/{UNIT}")]);
+
+    assert_eq!(end(&["schedule", "weekly"]).0, 0);
+    assert_eq!(json(&["schedule", "--json"])["every"], "weekly");
+    assert_eq!(end(&["schedule", "off"]).0, 0);
+    assert!(json(&["schedule", "--json"])["every"].is_null());
 }
