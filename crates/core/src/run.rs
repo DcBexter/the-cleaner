@@ -642,6 +642,14 @@ pub enum Shown<'a> {
     Bin,
 }
 
+/// A program of Windows itself. With administrator rights Windows says where it is and not a variable, which any program
+/// of the person may have bent.
+#[cfg(windows)]
+fn of_windows(program: &str) -> std::io::Result<std::path::PathBuf> {
+    let system = crate::places::var("SystemRoot").filter(|root| root.is_absolute());
+    Ok(system.ok_or_else(|| std::io::Error::other("SystemRoot is missing"))?.join(program))
+}
+
 /// Opens something for the person and does not wait for it.
 pub fn show(what: Shown) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind};
@@ -660,10 +668,8 @@ pub fn show(what: Shown) -> std::io::Result<()> {
     #[cfg(windows)]
     let mut command = {
         use std::os::windows::process::CommandExt;
-        let system = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).filter(|root| root.is_absolute());
-        let system = system.ok_or_else(|| Error::other("SystemRoot is missing"))?;
         let program = if matches!(what, Shown::Text(_)) { "System32\\notepad.exe" } else { "explorer.exe" };
-        let mut command = Command::new(system.join(program));
+        let mut command = Command::new(of_windows(program)?);
         // Explorer reads its command line itself and would take a comma for the start of the next argument.
         // Nothing here can contain a quote, Windows allows none in names.
         let mut quoted = std::ffi::OsString::from("\"");
@@ -701,6 +707,28 @@ mod tests {
     fn a_relative_program_is_refused() {
         let stop = AtomicBool::new(false);
         assert!(matches!(run(Path::new("sleep"), &[], limits(1000), &stop), Err(RunError::NotAbsolute)));
+    }
+
+    /// Asked in a process of its own that somebody has given a wrong `SystemRoot`. With administrator rights, as on the
+    /// machines of GitHub, that must not count.
+    #[test]
+    #[cfg(windows)]
+    fn programs_of_windows_come_from_windows() {
+        const BENT: &str = r"C:\CleanerTestBent";
+        if std::env::var_os("CLEANER_TEST_BENT").is_some() {
+            let bent = of_windows("explorer.exe").unwrap().starts_with(BENT);
+            assert_eq!(bent, !crate::context::is_elevated());
+            return;
+        }
+        assert!(
+            of_windows("explorer.exe").unwrap().is_file() && of_windows(r"System32\notepad.exe").unwrap().is_file()
+        );
+        let name = "run::tests::programs_of_windows_come_from_windows";
+        let mut again = Command::new(std::env::current_exe().unwrap());
+        again.args([name, "--exact"]).env("SystemRoot", BENT).env("CLEANER_TEST_BENT", "1");
+        let out = again.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
     }
 
     /// Like an uninstaller that goes on in a copy of itself: the first process ends at once, the second one works on.

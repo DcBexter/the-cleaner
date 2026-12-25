@@ -259,6 +259,8 @@ fn a_new_site_starts_the_search_again() {
 fn settings_that_cannot_be_read_or_saved_are_explained() {
     let kept = problem_text(&Problem::Damaged { kept: "settings.damaged.json".into() }, Path::new(""));
     assert!(kept.starts_with("Die Einstellungen waren beschädigt") && kept.contains("settings.damaged.json"));
+    // the new file keeps them off for good, so the text must not promise that they come back by themselves
+    assert!(kept.contains("bis Sie es in den Einstellungen wieder einschalten") && !kept.contains("bis dahin"));
     // a folder can be read as a file on no system
     let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
     assert!(matches!(Settings::load(folder), Err(Problem::Unreadable(_))));
@@ -299,13 +301,191 @@ fn damaged_settings_load_nothing_and_cookies_wait_for_the_list_of_sites() {
     app(&mut rig).go(&ctx, Tab::Clean);
     settle(&mut rig);
     assert!(rig.query_by_role_and_label(Role::Link, "Seiten eintragen").is_none());
+    app(&mut rig).saver = Some(Saver::new(&ctx, file.clone()));
+    let saved = Settings::load(&file).unwrap();
+    assert!(!saved.keep_sites_lost && !saved.update_rules && saved.extra::<Look>().update.off);
+    // as the text says: both come back in the settings
+    app(&mut rig).go(&ctx, Tab::Settings);
+    settle(&mut rig);
+    click(&mut rig, Role::CheckBox, "Neue Regeln selbst von GitHub laden, höchstens einmal am Tag");
+    let updates = "Beim Start nach Updates suchen (höchstens alle 6 Stunden)";
+    rig.get_by_role_and_label(Role::CheckBox, updates).scroll_to_me();
+    settle(&mut rig);
+    click(&mut rig, Role::CheckBox, updates);
     app(&mut rig).saver = None;
-    assert!(!Settings::load(&file).unwrap().keep_sites_lost);
+    let saved = Settings::load(&file).unwrap();
+    assert!(saved.update_rules && !saved.extra::<Look>().update.off);
 
     // a file that is only locked is still there with all it says
     let (set, look, problem) = opened(Settings::load(dir.path()));
     assert!(matches!(problem, Some(Problem::Unreadable(_))));
     assert!(set.keep_sites_lost && !set.update_rules && look.update.off);
+}
+
+/// Locked at the start and free again a moment later: what we went on with must not take the place of what it says.
+#[test]
+fn a_file_that_was_locked_at_the_start_stays_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    Settings::change(&file, |settings| {
+        let hidden = BTreeMap::from([("own:a".to_owned(), "Name A".to_owned())]);
+        settings.ignored.insert("own:a".into());
+        settings.set_extra(&Look { language: "en".into(), theme: "dark".into(), hidden, ..Look::default() });
+    })
+    .unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let error = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    let (set, look, problem) = opened(Err(Problem::Unreadable(error)));
+
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    let ctx = rig.ctx.clone();
+    let app_now = app(&mut rig);
+    (app_now.set, app_now.look) = (set, look);
+    app_now.saver = saver(&ctx, &file, problem.as_ref());
+    settle(&mut rig);
+    click(&mut rig, Role::Button, "Nicht mehr vorschlagen");
+    app(&mut rig).act(&ctx, Act::Look);
+    assert!(!app(&mut rig).set.ignored.is_empty(), "it counts until the end of the program");
+    // what is still to be written is written now
+    app(&mut rig).saver = None;
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    // a file that can be read is written all the same
+    assert!(saver(&ctx, &file, None).is_some() && saver(&ctx, Path::new(""), None).is_none());
+}
+
+/// Whoever loads the rules by hand during the search gets the answer to that.
+#[test]
+fn the_end_of_the_search_leaves_a_running_load_of_the_rules_alone() {
+    let mut rig = rig(Tab::Settings, [1060.0, 700.0]);
+    let ctx = rig.ctx.clone();
+    let (go_on, wait) = std::sync::mpsc::channel::<()>();
+    let app_now = app(&mut rig);
+    app_now.options.fetching = Some(Stream::once(&ctx, move |_| {
+        let _ = wait.recv();
+        Some(fetch::Outcome::Unchanged)
+    }));
+    // with sample data nothing would be loaded by itself; and it is off, so nothing here asks the internet
+    app_now.set.update_rules = false;
+    app_now.clean.begin(Stream::start(&ctx, |_, _| {}), false);
+    app_now.start.demo = false;
+    while app_now.clean.searching() {
+        app_now.collect(&ctx);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    app_now.start.demo = true;
+    drop(go_on);
+    while app_now.options.fetching.is_some() {
+        app_now.collect(&ctx);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(app_now.options.fetched, Some(fetch::Outcome::Unchanged));
+    settle(&mut rig);
+    rig.get_by_label("Die Regeln sind auf dem neuesten Stand.");
+}
+
+/// What the row with the keyboard says aloud.
+fn focused_row(rig: &Rig) -> Option<String> {
+    let row = rig.get_all_by_role(Role::Row).find(|row| row.accesskit_node().is_focused());
+    row.and_then(|row| row.accesskit_node().label())
+}
+
+/// New rows come in above the one with the keyboard, and at the end all of them are sorted.
+#[test]
+fn the_keyboard_stays_with_its_row_when_others_move() {
+    let mut rig = rig(Tab::Clean, [760.0, 520.0]);
+    let ctx = rig.ctx.clone();
+    let all = cleaner_core::demo::findings();
+    let (safe, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|finding| finding.risk == Risk::Safe);
+    // the smallest one comes first and ends up last
+    let mut safe = safe;
+    safe.sort_by_key(|finding| finding.bytes);
+    let costs = others.into_iter().find(|finding| finding.risk == Risk::Costs).unwrap();
+    let (first, more) = (vec![costs.clone()], safe);
+    let (go_on, wait) = std::sync::mpsc::channel::<()>();
+    let stream = Stream::start(&ctx, move |_, found| {
+        for part in [first, more] {
+            part.into_iter().for_each(|finding| found((finding, None)));
+            let _ = wait.recv();
+        }
+    });
+    app(&mut rig).clean.begin(stream, false);
+    app(&mut rig).clean.unfold();
+    let lines = |rig: &mut Rig, count: usize| {
+        while app(rig).clean.lines.len() < count {
+            rig.run_steps(1);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        rig.run_steps(3);
+    };
+    lines(&mut rig, 1);
+    let name = get(&costs.title).to_owned();
+    rig.get_by_role_and_label(Role::Row, &row_label(&rig, &name)).click();
+    rig.run_steps(3);
+    assert!(focused_row(&rig).is_some_and(|row| row.starts_with(&name)));
+
+    // a whole group comes in above it, more than the window can show
+    go_on.send(()).unwrap();
+    lines(&mut rig, 10);
+    assert!(focused_row(&rig).is_some_and(|row| row.starts_with(&name)), "{:?}", focused_row(&rig));
+    // up to the group above: these rows change places at the end
+    for _ in 0..2 {
+        rig.key_press(Key::ArrowUp);
+        rig.run_steps(3);
+    }
+    let row = focused_row(&rig).expect("the keyboard is in the list");
+    let id = app(&mut rig).clean.current().unwrap().finding.id.clone();
+    rig.hover_at(egui::pos2(5.0, 5.0));
+    drop(go_on);
+    settle(&mut rig);
+    assert_eq!(focused_row(&rig), Some(row));
+    assert_eq!(app(&mut rig).clean.current().unwrap().finding.id, id);
+    press(&mut rig, Key::ArrowDown);
+    assert!(focused_row(&rig).is_some() && app(&mut rig).clean.current().unwrap().finding.id != id);
+}
+
+fn row_label(rig: &Rig, name: &str) -> String {
+    let labels = rig.get_all_by_role(Role::Row).filter_map(|row| row.accesskit_node().label());
+    labels.into_iter().find(|label| label.starts_with(name)).expect("the row is in sight")
+}
+
+/// The mouse wheel takes the current row out of sight. The Tab key still finds the list, at the first row in sight.
+#[test]
+fn a_list_is_a_stop_for_the_tab_key_wherever_it_is_scrolled_to() {
+    for tab in [Tab::Clean, Tab::Programs, Tab::Background] {
+        let mut rig = rig(tab, [760.0, 520.0]);
+        if tab == Tab::Clean {
+            app(&mut rig).clean.unfold();
+            settle(&mut rig);
+        }
+        let list = rig.get_all_by_role(Role::Row).next().unwrap().rect().center();
+        rig.hover_at(list);
+        rig.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -600.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
+        settle(&mut rig);
+        let current = |rig: &mut Rig| app(rig).clean.current().map(|line| line.finding.id.clone());
+        let before = current(&mut rig);
+        rig.get_by_role_and_label(Role::TextInput, "Suchen").focus();
+        settle(&mut rig);
+        let mut row = None;
+        for _ in 0..8 {
+            press(&mut rig, Key::Tab);
+            row = focused_row(&rig);
+            if row.is_some() {
+                break;
+            }
+        }
+        let row = row.unwrap_or_else(|| panic!("{tab:?}: Tab skips the list"));
+        assert_eq!(current(&mut rig), before, "only going there chooses nothing");
+        // the arrows go on from there
+        press(&mut rig, Key::ArrowDown);
+        assert!(focused_row(&rig).is_some_and(|next| next != row), "{tab:?}");
+        assert!(tab != Tab::Clean || current(&mut rig) != before);
+    }
 }
 
 /// Work that only ends when somebody calls it off.
