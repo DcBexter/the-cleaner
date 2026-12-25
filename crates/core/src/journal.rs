@@ -147,6 +147,18 @@ impl Journal {
     }
 }
 
+/// Ersetzt eine Datei, die wir selbst führen (Ablage der Regelliste, Merkzettel). Erst eine Nebendatei schreiben,
+/// dann tauschen: bricht es dazwischen ab, bleibt die alte Datei ganz.
+pub fn replace_file(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let temp = path.with_file_name(format!("{name}.tmp"));
+    fs::write(&temp, bytes)?;
+    fs::rename(temp, path)
+}
+
 /// Die Zeit jetzt in Unix-Sekunden.
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
