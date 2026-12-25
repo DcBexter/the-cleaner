@@ -34,8 +34,11 @@ pub fn asks_in_terminal() -> bool {
     cfg!(unix) && !crate::context::is_elevated()
 }
 
-/// The other side: what `the-cleaner-cli helper` does, with the arguments after `helper`.
-pub fn helper(_args: &[String]) -> ExitCode {
-    eprintln!("{}", not_built().en);
-    ExitCode::FAILURE
+/// Both programs call this first in `main` with their arguments, before anything asks for folders or starts a thread.
+/// `Some` when this start is the helper, which is over then.
+pub fn start(args: &[String]) -> Option<ExitCode> {
+    (args.first()? == "helper").then(|| {
+        eprintln!("{}", not_built().en);
+        ExitCode::FAILURE
+    })
 }

@@ -981,10 +981,8 @@ fn main() -> ExitCode {
     let words: Vec<String> = std::env::args_os().skip(1).map(|word| word.to_string_lossy().into()).collect();
     // The helper with administrator rights is the same program, see `cleaner_core::elevate`. First of all, before
     // anything asks for folders.
-    if let [first, rest @ ..] = words.as_slice()
-        && first == "helper"
-    {
-        return elevate::helper(rest);
+    if let Some(end) = elevate::start(&words) {
+        return end;
     }
     let sample = words.iter().any(|word| word == "--demo");
     let file = if sample { None } else { Settings::file() };
