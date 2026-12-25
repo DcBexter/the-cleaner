@@ -2,10 +2,10 @@
 //! was Adminrechte braucht, kommt als offen zurück. Der Quelltext-Test in `tests/guard.rs` wacht darüber.
 
 mod files;
-mod rows;
+pub(crate) mod registry;
 
 use crate::context;
-use crate::finding::{Change, Done, Finding, Fixed, Open, Plan, Report, Rows};
+use crate::finding::{Change, Done, Finding, Fixed, Open, Plan, Report};
 use crate::journal::{self, Entry, Journal};
 use crate::progress::Progress;
 use crate::run::{self, Limits};
@@ -74,21 +74,7 @@ fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, pr
     match &finding.plan {
         Plan::Files(sets) => files::clean(sets, progress.flag()),
         Plan::Command(fixed) => command(fixed, finding.bytes, progress),
-        // ponytail: Registry-Werte und -Schlüssel löschen fehlt noch. Bis dahin meldet es sich als offen.
-        Plan::Registry(_) => {
-            Outcome::stuck(t("Registry-Einträge sind noch nicht eingebaut", "Registry entries are not built yet"))
-        }
         Plan::Changes(list) => changes(list, journal, run, backups),
-        Plan::Rows(rows) => {
-            // Zwischen Scan und Aufräumen kann der Browser gestartet sein. Dann fehlen seine offenen Daten in der Sicherung.
-            if crate::browsers::running_now(&finding.id) {
-                return Outcome::stuck(t(
-                    "Der Browser läuft jetzt, nichts geändert",
-                    "The browser is running now, nothing changed",
-                ));
-            }
-            rows::clean(rows, journal, run, backups)
-        }
     }
 }
 
@@ -151,6 +137,8 @@ fn check(change: &Change) -> Result<(), String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(e.to_string()),
         },
+        // Nur Stellen, die die Suche meldet. Ob der Wert noch da ist, prüft die Sicherung.
+        Change::RegValue { .. } | Change::RegKey { .. } => registry::allowed(change),
     }
 }
 
@@ -158,6 +146,8 @@ fn apply_change(change: &Change) -> Result<(), String> {
     match change {
         Change::MoveFile { from, to } => fs::rename(from, to).map_err(|e| e.to_string()),
         Change::WriteText { path, after } => fs::write(path, after).map_err(|e| e.to_string()),
+        Change::RegValue { key, name } => registry::delete_value(key, name),
+        Change::RegKey { key } => registry::delete_key(key),
     }
 }
 
@@ -173,8 +163,8 @@ fn first_path(finding: &Finding) -> String {
         Plan::Changes(list) => list.first().map(|change| match change {
             Change::MoveFile { from, .. } => from.display().to_string(),
             Change::WriteText { path, .. } => path.display().to_string(),
+            Change::RegValue { key, .. } | Change::RegKey { key } => key.clone(),
         }),
-        Plan::Rows(Rows::Clear { db, .. } | Rows::Unkept { db, .. }) => Some(db.display().to_string()),
         _ => None,
     }
     .unwrap_or_default()
@@ -218,6 +208,20 @@ mod tests {
         assert_eq!(fs::read_to_string(&from).unwrap(), "neu");
     }
 
+    #[test]
+    fn a_registry_change_outside_the_list_is_refused_and_nothing_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::new(dir.path().join("h"), true);
+        // Der Testzweig ist nie auf der Liste, also bleibt die Registry in jedem Fall unberührt.
+        let test_key = r"HKCU\Software\The Cleaner Test\nie-erlaubt".to_owned();
+        let list = [Change::RegValue { key: test_key.clone(), name: "App".into() }, Change::RegKey { key: test_key }];
+        let mut backups = 0;
+        let outcome = changes(&list, &journal, 45, &mut backups);
+        assert_eq!(outcome.count, 0);
+        assert!(outcome.open.is_some());
+        assert_eq!(journal.undo(45).ok(), None, "nichts gesichert");
+    }
+
     /// Eine Verknüpfung auf ein Ziel, das es nicht gibt. Im Systemtest-Lauf (Adminrechte) muss sie angelegt werden
     /// können, sonst scheitert der Test. Ohne Systemtests darf er sich bei fehlenden Rechten überspringen.
     fn make_link(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
@@ -242,5 +246,39 @@ mod tests {
         let outcome = changes(&[change], &journal, 44, &mut backups);
         assert!(outcome.open.is_some() && outcome.count == 0, "eine Verknüpfung wird nie beschrieben");
         assert!(!outside.exists(), "außerhalb des Ortes darf nichts entstehen");
+    }
+
+    /// Ein Wert und ein Schlüssel werden in einem Testzweig gelöscht und über das Journal zurückgeholt. Der Zweig
+    /// heißt „The Cleaner Test“ und trägt eine Laufnummer, damit nichts Echtes berührt wird.
+    #[cfg(windows)]
+    #[test]
+    fn a_registry_value_and_key_come_back_from_the_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::new(dir.path().join("h"), true);
+        let branch = format!(r"HKCU\Software\The Cleaner Test\{}", journal::new_run());
+        // Ein gültiger Text (UTF-16 mit Endnull), so wie Windows ihn speichert. Ungültige Längen würde Windows auffüllen.
+        let value = crate::journal::SavedValue { name: "App".into(), kind: 1, data: vec![b'x', 0, 0, 0] };
+        registry::restore(&format!(r"{branch}\Run"), std::slice::from_ref(&value)).unwrap();
+        registry::restore(&format!(r"{branch}\Tool"), std::slice::from_ref(&value)).unwrap();
+
+        // Wert löschen: die Sicherung hält ihn, Zurückholen bringt ihn mit Typ und Daten zurück.
+        let one = Change::RegValue { key: format!(r"{branch}\Run"), name: "App".into() };
+        journal.backup(46, 1, &one).unwrap();
+        registry::delete_value(&format!(r"{branch}\Run"), "App").unwrap();
+        assert!(registry::snapshot(&format!(r"{branch}\Run"), Some("App")).is_err());
+        assert_eq!(journal.undo(46).unwrap(), 1);
+        assert_eq!(registry::snapshot(&format!(r"{branch}\Run"), Some("App")).unwrap(), vec![value.clone()]);
+
+        // Schlüssel löschen: alle Werte kommen zurück.
+        let whole = Change::RegKey { key: format!(r"{branch}\Tool") };
+        journal.backup(47, 1, &whole).unwrap();
+        registry::delete_key(&format!(r"{branch}\Tool")).unwrap();
+        assert_eq!(journal.undo(47).unwrap(), 1);
+        assert_eq!(registry::snapshot(&format!(r"{branch}\Tool"), None).unwrap(), vec![value]);
+
+        // Aufräumen: der Testzweig bleibt nicht zurück.
+        registry::delete_key(&format!(r"{branch}\Tool")).unwrap();
+        registry::delete_key(&format!(r"{branch}\Run")).unwrap();
+        registry::delete_key(&branch).unwrap();
     }
 }

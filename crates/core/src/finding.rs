@@ -55,13 +55,6 @@ pub struct Fixed {
     pub args: Vec<String>,
 }
 
-/// Ein Registry-Ziel: Schlüssel mit Hive, z. B. `HKCU\Software\…`, optional ein Wert darin.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RegTarget {
-    pub key: String,
-    pub value: Option<String>,
-}
-
 /// Eine umkehrbare Änderung. `sweep` sichert sie im Journal, bevor sie angewendet wird.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
@@ -70,6 +63,11 @@ pub enum Change {
     /// Textdatei ersetzen, etwa eine Autostart-Datei mit `Hidden=true`. Der alte Inhalt kommt erst beim Sichern dazu,
     /// damit die Sicherung den Stand von jetzt hat und nicht den von der Suche.
     WriteText { path: PathBuf, after: String },
+    /// Registry-Wert löschen, etwa ein Autostart-Eintrag. `key` mit Hive, z. B. `HKCU\Software\…`. Die Sicherung hält
+    /// Typ und Daten, Zurückholen schreibt sie wieder.
+    RegValue { key: String, name: String },
+    /// Registry-Schlüssel löschen, der keine Unterschlüssel hat. Die Sicherung hält alle seine Werte.
+    RegKey { key: String },
 }
 
 /// Zeilen in einer SQLite-Datei. `sweep` sichert die ganze Datei, bevor es löscht.
@@ -87,7 +85,6 @@ pub(crate) enum Rows {
 pub(crate) enum Plan {
     Files(Vec<FileSet>),
     Command(Fixed),
-    Registry(Vec<RegTarget>),
     Changes(Vec<Change>),
     Rows(Rows),
 }

@@ -3,6 +3,7 @@
 
 use crate::context::Context;
 use crate::finding::Change;
+use crate::sweep::registry;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, Write};
@@ -26,17 +27,24 @@ pub struct Entry {
     pub result: String,
 }
 
-/// Eine Sicherung: die Änderung und, wo nötig, der alte Inhalt. Oder eine ganze Datei (Datenbank), dann
-/// steht hier das Ziel und die Kopie, die zurückkopiert wird.
+/// Ein Registry-Wert wie er war: Name, Typ und Daten als Bytes. Zurückholen schreibt genau das wieder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SavedValue {
+    pub name: String,
+    pub kind: u32,
+    pub data: Vec<u8>,
+}
+
+/// Eine Sicherung: die Änderung und, wo nötig, der alte Inhalt.
 #[derive(Serialize, Deserialize)]
 struct Backup {
-    change: Option<Change>,
+    change: Change,
     /// Die alten Bytes, nicht Text: auch eine Datei mit fremder Kodierung kommt unverändert zurück.
     /// `None` heißt, es gab die Datei nicht.
     before: Option<Vec<u8>>,
-    /// Ziel und Kopie einer ganzen Datei. Fehlt in alten Sicherungen, dann gilt `change`.
+    /// Registry: die Werte, wie sie vor dem Löschen waren. Fehlt das Feld, gab es nichts zu sichern.
     #[serde(default)]
-    copy: Option<(PathBuf, PathBuf)>,
+    values: Vec<SavedValue>,
 }
 
 pub struct Journal {
@@ -91,7 +99,6 @@ impl Journal {
     /// Wirft Einträge weg, die älter als 90 Tage sind. Schreibt über eine Kopie, damit nichts halb steht.
     pub fn prune(&self, now: i64) -> io::Result<()> {
         let cutoff = now - KEEP_DAYS * DAY;
-        self.prune_db_copies(cutoff);
         let file = self.log_file();
         let Ok(text) = fs::read_to_string(&file) else { return Ok(()) };
         let kept: String = text
@@ -107,35 +114,9 @@ impl Journal {
         fs::rename(tmp, file)
     }
 
-    /// Löscht Kopien ganzer Datenbanken (Verlauf, Cookies), die älter als 90 Tage sind: dieselbe Frist wie beim
-    /// Protokoll, sonst bliebe der Verlauf unbegrenzt liegen. Kleine Sicherungen einzelner Änderungen bleiben.
-    fn prune_db_copies(&self, cutoff: i64) {
-        let Ok(entries) = fs::read_dir(self.dir.join("backups")) else { return };
-        for path in entries.flatten().map(|e| e.path()) {
-            if !path.extension().is_some_and(|e| e == "json") {
-                continue;
-            }
-            let old = fs::metadata(&path)
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .is_some_and(|d| (d.as_secs() as i64) < cutoff);
-            if !old {
-                continue;
-            }
-            let copy = fs::read_to_string(&path)
-                .ok()
-                .and_then(|text| serde_json::from_str::<Backup>(&text).ok())
-                .and_then(|backup| backup.copy);
-            if let Some((_, copy)) = copy {
-                let _ = fs::remove_file(copy);
-                let _ = fs::remove_file(path);
-            }
-        }
-    }
-
     /// Sichert eine Änderung, bevor sie angewendet wird. `n` zählt die Änderungen eines Laufs.
     pub fn backup(&self, run: u64, n: usize, change: &Change) -> io::Result<()> {
+        let mut values = Vec::new();
         let before = match change {
             Change::WriteText { path, .. } => match fs::read(path) {
                 Ok(bytes) => Some(bytes),
@@ -145,64 +126,42 @@ impl Journal {
                 Err(e) => return Err(e),
             },
             Change::MoveFile { .. } => None,
+            Change::RegValue { key, name } => {
+                values = registry::snapshot(key, Some(name)).map_err(io::Error::other)?;
+                None
+            }
+            Change::RegKey { key } => {
+                values = registry::snapshot(key, None).map_err(io::Error::other)?;
+                None
+            }
         };
         let dir = self.dir.join("backups");
         fs::create_dir_all(&dir)?;
-        let backup = Backup { change: Some(change.clone()), before, copy: None };
-        let json = serde_json::to_string(&backup).map_err(io::Error::other)?;
-        fs::write(dir.join(format!("{run}-{n:04}.json")), json)
-    }
-
-    /// Kopiert eine ganze Datei (Datenbank) vor der Änderung. Zurückholen kopiert sie wieder an ihren Ort.
-    pub fn backup_db(&self, run: u64, n: usize, db: &std::path::Path) -> io::Result<()> {
-        let dir = self.dir.join("backups");
-        fs::create_dir_all(&dir)?;
-        let copy = dir.join(format!("{run}-{n:04}.db"));
-        fs::copy(db, &copy)?;
-        let backup = Backup { change: None, before: None, copy: Some((db.to_path_buf(), copy)) };
+        let backup = Backup { change: change.clone(), before, values };
         let json = serde_json::to_string(&backup).map_err(io::Error::other)?;
         fs::write(dir.join(format!("{run}-{n:04}.json")), json)
     }
 
     /// Holt einen Lauf zurück: die Änderungen in umgekehrter Reihenfolge. Gibt zurück, wie viele es waren.
     pub fn undo(&self, run: u64) -> io::Result<usize> {
-        self.undo_while(run, crate::browsers::any_running)
-    }
-
-    /// Wie `undo`. `open` sagt, ob ein Browser läuft: eine Datenbank kommt nur zurück, wenn keiner läuft.
-    pub fn undo_while(&self, run: u64, open: impl Fn() -> bool) -> io::Result<usize> {
         let dir = self.dir.join("backups");
         let mut files: Vec<PathBuf> = fs::read_dir(&dir)?
             .flatten()
             .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|e| e == "json"))
             .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&format!("{run}-"))))
             .collect();
         files.sort();
         let mut undone = 0;
         for file in files.iter().rev() {
             let backup: Backup = serde_json::from_str(&fs::read_to_string(file)?).map_err(io::Error::other)?;
-            if let Some((original, copy)) = backup.copy {
-                // Ein laufender Browser schreibt weiter in die Datei: dann bleibt die Kopie liegen, bis er zu ist.
-                if open() {
-                    return Err(io::Error::other("Ein Browser läuft, die Datenbank bleibt unverändert"));
-                }
-                fs::copy(&copy, &original)?;
-                // WAL und Shared-Memory gehören zum neueren Stand und würden die alte Datei verfälschen.
-                for suffix in ["-wal", "-shm"] {
-                    let mut name = original.as_os_str().to_owned();
-                    name.push(suffix);
-                    remove_if_there(&PathBuf::from(name))?;
-                }
-                fs::remove_file(copy)?;
-            } else {
-                match backup.change {
-                    Some(Change::MoveFile { from, to }) => fs::rename(to, from)?,
-                    Some(Change::WriteText { path, .. }) => match backup.before {
-                        Some(bytes) => fs::write(path, bytes)?,
-                        None => fs::remove_file(path)?,
-                    },
-                    None => {}
+            match backup.change {
+                Change::MoveFile { from, to } => fs::rename(to, from)?,
+                Change::WriteText { path, .. } => match backup.before {
+                    Some(bytes) => fs::write(path, bytes)?,
+                    None => fs::remove_file(path)?,
+                },
+                Change::RegValue { key, .. } | Change::RegKey { key } => {
+                    registry::restore(&key, &backup.values).map_err(io::Error::other)?;
                 }
             }
             fs::remove_file(file)?;
@@ -210,21 +169,6 @@ impl Journal {
         }
         Ok(undone)
     }
-}
-
-/// Entfernt eine Datei, wenn es sie gibt. Fehlt sie, ist das in Ordnung.
-fn remove_if_there(path: &std::path::Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
-}
-
-/// Legt eine Testdatei an. Hier, weil `journal.rs` schreiben darf und der Guard in `tests/guard.rs` alle anderen
-/// Module davon freihält. Nur für Tests, Tests arbeiten in Temp-Ordnern.
-#[cfg(test)]
-pub(crate) fn write_fixture(path: &std::path::Path, text: &str) {
-    fs::write(path, text).expect("Testdatei anlegen");
 }
 
 /// Die Zeit jetzt in Unix-Sekunden.
@@ -262,35 +206,6 @@ mod tests {
         journal.record(&entry(now - 89 * DAY)).unwrap();
         journal.prune(now).unwrap();
         assert_eq!(journal.history().len(), 1);
-    }
-
-    #[test]
-    fn a_database_copy_comes_back_only_while_no_browser_runs() {
-        let dir = tempfile::tempdir().unwrap();
-        let journal = Journal::new(dir.path().join("h"), false);
-        let db = dir.path().join("Cookies");
-        fs::write(&db, "alt").unwrap();
-        journal.backup_db(5, 1, &db).unwrap();
-        fs::write(&db, "neu").unwrap();
-        assert!(journal.undo_while(5, || true).is_err(), "der Browser läuft: nichts zurückkopieren");
-        assert_eq!(fs::read(&db).unwrap(), b"neu");
-        assert_eq!(journal.undo_while(5, || false).unwrap(), 1);
-        assert_eq!(fs::read(&db).unwrap(), b"alt");
-    }
-
-    #[test]
-    fn a_database_copy_older_than_ninety_days_is_pruned() {
-        let dir = tempfile::tempdir().unwrap();
-        let journal = Journal::new(dir.path().join("h"), false);
-        let db = dir.path().join("Cookies");
-        fs::write(&db, "alt").unwrap();
-        journal.backup_db(5, 1, &db).unwrap();
-        let json = dir.path().join("h").join("backups").join("5-0001.json");
-        let long_ago = UNIX_EPOCH + std::time::Duration::from_secs(1_000);
-        fs::File::options().write(true).open(&json).unwrap().set_modified(long_ago).unwrap();
-        journal.prune(now()).unwrap();
-        assert!(!json.exists(), "Sicherung des Verlaufs nach 90 Tagen weg");
-        assert!(!dir.path().join("h").join("backups").join("5-0001.db").exists());
     }
 
     #[test]
