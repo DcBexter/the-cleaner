@@ -202,9 +202,9 @@ impl Task {
             _ if !self.needs_admin() => Report::default(),
             Task::Clean { admin, .. } => answered(elevate::sweep(admin, wanted, progress), admin),
             Task::Undo { run, .. } => {
-                let mut report = answered(elevate::undo(*run), &[run.to_string()]);
-                report.run = *run;
-                report
+                // The report names the findings, not the run.
+                let refused = |why| refused([run.to_string()].iter(), &why);
+                Report { run: *run, ..elevate::undo(*run).unwrap_or_else(refused) }
             }
             Task::Clear { .. } => match elevate::clear() {
                 Ok(()) => Report::default(),

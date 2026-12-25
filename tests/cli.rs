@@ -668,7 +668,23 @@ fn system_the_view_works_over_ssh() {
 
 /// The history of the administrators is there only once, so these tests come one after the other.
 #[cfg(target_os = "linux")]
-static ADMIN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+struct AdminFolder(#[allow(dead_code, reason = "held until the end")] std::sync::MutexGuard<'static, ()>);
+
+#[cfg(target_os = "linux")]
+impl AdminFolder {
+    fn new() -> AdminFolder {
+        static ADMIN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        AdminFolder(ADMIN.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+/// Other tests want to make it themselves.
+#[cfg(target_os = "linux")]
+impl Drop for AdminFolder {
+    fn drop(&mut self) {
+        let _ = Command::new("sudo").args(["rm", "-rf", "/var/lib/the-cleaner"]).status();
+    }
+}
 
 /// The way over sudo, which needs no password on the runners: from a command and from the view.
 #[cfg(target_os = "linux")]
@@ -678,7 +694,7 @@ fn system_sudo_cleans_what_belongs_to_the_system() {
     if !on_a_runner() || output("id", &["-u"]).trim() == "0" {
         return;
     }
-    let _alone = ADMIN.lock();
+    let _alone = AdminFolder::new();
     let log = "/var/log/the-cleaner-test/x.log.1.gz";
     let line = format!("mkdir -p /var/log/the-cleaner-test && echo x > {log} && touch -d '90 days ago' {log}");
     let make = || output("sudo", &["sh", "-c", &line]);
@@ -730,7 +746,7 @@ fn system_sudo_switches_undoes_and_empties_the_history() {
     if !on_a_runner() || output("id", &["-u"]).trim() == "0" {
         return;
     }
-    let _alone = ADMIN.lock();
+    let _alone = AdminFolder::new();
     const UNIT: &str = "the-cleaner-test.service";
     let text = "[Unit]\nDescription=Test\n[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n";
     let line = format!("printf '{text}' > /etc/systemd/system/{UNIT} && systemctl enable --quiet {UNIT}");
