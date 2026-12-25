@@ -1,15 +1,18 @@
 # winapp2 Überschreibungen / Overrides
 #
-# skip: Abschnitte, die The Cleaner nicht aus winapp2 nimmt. Jeder Eintrag
-#   hat einen Grund darüber. Muster: Name des Abschnitts, "*" am Ende
-#   steht für die Nummer, die winapp2 anhängt.
+# skip: Abschnitte, die The Cleaner nicht aus winapp2 nimmt, mit ganzem Namen.
+#   Jeder Eintrag hat einen Grund. Der Stern am Ende gehört zum Namen.
+# skip_like: dasselbe mit Muster, "*" steht für beliebige Zeichen.
+# own_module: Muster für Abschnitte, um die sich src/browsers/ kümmert, mit Ausnahmen in own_module_not.
 # [rule."Name *"]: Feste Angaben für alle Teile eines Abschnitts.
 #   risk:     safe | costs | touchy (überschreibt die Klasse)
-#   reviewed: true, wenn jeder Schlüssel des Abschnitts angesehen wurde.
-#             Dann löscht The Cleaner endgültig statt in den Papierkorb.
+#   reviewed: Fingerabdruck des Abschnitts, in dem jeder Schlüssel angesehen wurde.
+#             Klassen mit forever löschen dann endgültig statt in den Papierkorb.
 #   what, after: eigener Text in [deutsch, englisch], ersetzt den Klassentext.
 #
-# skip: sections The Cleaner does not take from winapp2. Each group has a reason.
+# skip: sections The Cleaner does not take from winapp2, by their whole name, each with a reason.
+# skip_like: the same with a pattern.
+# own_module: patterns for sections src/browsers/ takes care of, with exceptions in own_module_not.
 # [rule."Name *"]: fixed values for all parts of a section (see above).
 #
 # Stand / as of: winapp2.ini Version 261121, Commit f967330a5cf0e701954fb51726e85722d0d36487
@@ -19,43 +22,30 @@
 # skip: browsers. Own module (src/browsers/), per profile, cookie and site.
 # ---------------------------------------------------------------------------
 
-skip = [
-  # Chromium-Familie / Chromium family
+own_module = [
   "Google Chrome *",
-  "Chromium *",
   "Microsoft Edge *",
   "Brave *",
-  "Opera *",
   "Vivaldi *",
-  "Yandex *",
-  "Maxthon *",
-  "Sleipnir *",
-  "360 Secure Browser *",
-  "Iridium *",
-  "Helium *",
-  "Comodo Dragon *",
-  "Coc Coc *",
-  "Cent Browser *",
-  "Avast Secure Browser *",
-  "Epic Privacy Browser *",
-  "Arc *",
-  "Samsung Internet *",
-  "1Browser *",
-  # Firefox-Familie / Firefox family
+  "Opera *",
+  "Chromium *",
+  "Thorium *",
   "Mozilla Firefox *",
-  "Waterfox *",
-  "Pale Moon *",
-  "SeaMonkey *",
   "LibreWolf *",
+  "Waterfox *",
+  "Zen *",
   "Floorp *",
-  "Basilisk *",
-  "Midori *",
-  "Lunascape Phoebe *",
-
-  # Mail: Konten, Zertifikate und Verlauf liegen im Profil (nicht als Zwischenspeicher).
-  # Mail: accounts, certificates and history live in the profile, not in a cache.
   "Thunderbird *",
+]
 
+# Beginnen genauso, sind aber etwas anderes. / Begin the same but are something else.
+own_module_not = ["Brave Dwarves *", "Brave Origin *", "Opera GX *", "Chromium Embedded Framework *"]
+
+# Gespeicherte Passwörter löscht nichts, und nichts schwächt den Schutz eines Browsers (HSTS, Safe Browsing,
+# Sperrlisten, Zertifikate). / Nothing deletes saved passwords or weakens the protection of a browser.
+skip_like = ["* Saved Usernames & Passwords *", "* Saved Credentials *", "* Security & Threat Detection *"]
+
+skip = [
   # Gespeicherte Anmeldungen, Verbindungen und Schlüssel: nie anfassen.
   # Saved credentials, connections and keys: never touch.
   "Windows Credential Manager Saved Credentials *",
@@ -66,115 +56,57 @@ skip = [
   "Windows Installer *",
   "Windows Event Logs *",
   "Windows Password Reset Audit *",
-  "1Browser Security & Threat Detection *",  # löscht Sperrlisten für Zertifikate, Safe-Browsing-Daten und HSTS, schwächt die Sicherheit
-  "360 Secure Browser Security & Threat Detection *",  # löscht Sperrlisten für Zertifikate, Safe-Browsing-Daten und HSTS, schwächt die Sicherheit
-  "Arc Security & Threat Detection *",  # Löscht HSTS, Safe-Browsing-, Sperrlisten- und Zertifikatsdaten: schwächt die Sicherheit des Browsers
-  "AOL Shield Security & Threat Detection *",  # Löscht HSTS, Safe-Browsing-, Sperrlisten- und Zertifikatsdaten: schwächt die Sicherheit des Browsers
   "Autodesk Revit *",  # löscht LDF-Dateien der LocalDB: Datenbankinstanz wird beschädigt
-  "Avast Secure Browser Security & Threat Detection *",  # löscht HSTS-Status, Safe-Browsing- und Zertifikats-/Sperrdaten: schwächt die Sicherheit
-  "AVG Secure Browser Security & Threat Detection *",  # löscht HSTS-Status, Safe-Browsing- und Zertifikats-/Sperrdaten: schwächt die Sicherheit
-  "Avira Secure Browser Security & Threat Detection *",  # löscht HSTS-Status, Safe-Browsing- und Zertifikats-/Sperrdaten: schwächt die Sicherheit
   "Be My Eyes *",  # löscht Zertifikatssperrlisten, SmartScreen, Safe Browsing, HSTS und Client-Zertifikate
-  "Brave Origin Security & Threat Detection *",  # löscht HSTS, Sperrlisten, Safe Browsing und Client-Zertifikate
-  "Brave Security & Threat Detection *",  # löscht HSTS, Sperrlisten, Safe Browsing und Client-Zertifikate
   "Basilisk Caches *",  # löscht cert9.db, Client-Zertifikatsauswahl und HSTS-Zustand
   "BlackBeltPrivacy DarkNet *",  # löscht 3rdParty (mitgelieferte Programmteile) und Docs
-  "BriskBard Security & Threat Detection *",  # löscht HSTS, Sperrlisten, Safe Browsing und Client-Zertifikate
-  "BrowserOS Security & Threat Detection *",  # löscht HSTS (TransportSecurity), Safe Browsing, Sperrlisten und PKI-Daten: schwächt Sicherheit
-  "Cent Browser Security & Threat Detection *",  # löscht HSTS (TransportSecurity), Safe Browsing, Sperrlisten und PKI-Daten: schwächt Sicherheit
-  "CCleaner Browser Security & Threat Detection *",  # löscht HSTS (TransportSecurity), Safe Browsing, Sperrlisten und PKI-Daten: schwächt Sicherheit
-  "Chromium Security & Threat Detection *",  # löscht HSTS (TransportSecurity), Safe Browsing, Sperrlisten und PKI-Daten: schwächt Sicherheit
   "CorelDRAW Graphics Suite X7 *",  # löscht Setup-Ordner im Programmverzeichnis; Reparatur und Deinstallation brechen
-  "Comet Security & Threat Detection *",  # löscht HSTS-Zustand, Safe Browsing, Zertifikatssperrlisten und Client-Zertifikate; schwächt Sicherheit
-  "Coc Coc Security & Threat Detection *",  # löscht HSTS-Zustand, Safe Browsing, Zertifikatssperrlisten und Client-Zertifikate; schwächt Sicherheit
-  "Comodo Dragon Security & Threat Detection *",  # löscht HSTS-Zustand, Safe Browsing, Zertifikatssperrlisten und Client-Zertifikate; schwächt Sicherheit
-  "Cromite Security & Threat Detection *",  # löscht HSTS-Liste, Zertifikatssperren, Client-Zertifikate und Safe-Browsing-Daten; schwächt die Sicherheit
-  "Ecosia Browser Security & Threat Detection *",  # entfernt Safe Browsing, Zertifikats- und HSTS-Daten: schwächt Sicherheit
   "DuckDuckGo Caches *",  # löscht *.ldb, CURRENT, MANIFEST, Journale: zerstört Browser-Datenbanken
   "Dropbox *",  # löscht Sync-Datenbanken, SQLite-WAL/Journal und ganz LocalAppData\Dropbox: Beschädigung, Neuverknüpfung
-  "DuckDuckGo Security & Threat Detection *",  # entfernt Safe Browsing, Sperrlisten, HSTS, Client-Zertifikate: schwächt Sicherheit
-  "Epic Privacy Browser Security & Threat Detection *",  # löscht Sperrlisten, Safe-Browsing-Daten und Client-Zertifikate: schwächt die Sicherheit
   "FlashPeak SlimJet Caches *",  # LevelDB-Dateien, Journale und LOCK im Profil: kann Datenbanken beschädigen
-  "FlashPeak SlimJet Security & Threat Detection *",  # löscht Sperrlisten, Safe-Browsing-Daten und Client-Zertifikate: schwächt die Sicherheit
   "FLEXnet *",  # Sicherung des Lizenzspeichers: Lizenzen können unwiederbringlich sein
   "Epic Privacy Browser Caches *",  # LevelDB-Dateien, Journale und LOCK im Profil: kann Datenbanken beschädigen
   "ESET *",  # Updfiles/Oldfiles eines Virenscanners: kann Updates und Rollback stören
   "Floorp Caches *",  # cert9.db, security_state, Sperrdatei: Zertifikate und Sicherheitszustand gehen verloren
   "Foxit PhantomPDF *",  # löscht CMap-Ressourcen (*.lst) des OCR-Plugins im Programmordner
-  "Ghost Browser Security & Threat Detection *",  # schwächt Sicherheit: Safe Browsing, Sperrlisten, HSTS, Client-Zertifikate
   "GoldKey Acellus *",  # löscht Safe Browsing, Zertifikatsperrlisten, HSTS und Client-Zertifikate der App
   "GEAR DIFx *",  # Downloaded Installations (MSI-Quellen fremder Programme) und unbekannte GUID-Ordner komplett
-  "Genspark Browser Security & Threat Detection *",  # schwächt Sicherheit: Safe Browsing, Sperrlisten, HSTS, Client-Zertifikate
-  "Google Chrome Security & Threat Detection *",  # löscht HSTS-Status, Safe-Browsing- und Sperrlisten, Client-Zertifikate: schwächt Sicherheit
-  "Helium Security & Threat Detection *",  # löscht HSTS-Status, Safe-Browsing- und Sperrlisten, Client-Zertifikate: schwächt Sicherheit
   "IceCat Caches *",  # löscht cert9.db (Zertifikate), HSTS-Status und security_state (Sperrdaten)
-  "Jatter Security & Threat Detection *",  # Löscht HSTS, Sperrlisten für Zertifikate, Safe-Browsing-Daten und Client-Zertifikate: schwächt die Sicherheit
-  "Iridium Security & Threat Detection *",  # Löscht HSTS, Sperrlisten für Zertifikate, Safe-Browsing-Daten und Client-Zertifikate: schwächt die Sicherheit
   "Kaspersky *",  # greift in Datenbanken (-wal, -shm, strg*) des Virenschutzes ein; kann Schutz beschädigen
   "Lexware *",  # Löschen der Datenbank-Transaktionsprotokolle kann die Buchhaltung unbrauchbar machen
   "Lexmark Inkjet *",  # entfernt Installationspfade aus der Registry
   "Logitech LogiOptions *",  # löscht die Programmdateien von LogiBolt unter Program Files
   "Microsoft HTML Help *",  # löscht mitgelieferte Hilfedateien (*.chw, *.cnt) in %WinDir%\Help
-  "Microsoft Edge Security & Threat Detection *",  # löscht Safe-Browsing-Listen, Sperrlisten, HSTS-Status und Client-Zertifikate
   "McAfee *",  # löscht Firewall-Daten (MPF\data) und Daten des Virenschutzes
-  "Maxthon Security & Threat Detection *",  # löscht Safe-Browsing-Listen, Sperrlisten, HSTS-Status und Client-Zertifikate
   "Malwarebytes *",  # löscht Registry-Hives, Konfigurationssicherungen und Daten des Schutzdienstes
-  "NAVER Whale Security & Threat Detection *",  # löscht HSTS, Zertifikatssperrlisten, Safe Browsing, Client-Zertifikate; schwächt Sicherheit
   "Mullvad Caches *",  # als Cache benannt, löscht aber Zertifikate (cert9.db), HSTS- und Sperrlistenstatus
   "Mozilla Firefox Caches *",  # als Cache benannt, löscht aber Zertifikate (cert9.db), HSTS- und Sperrlistenstatus
   "Mypal Caches *",  # als Cache benannt, löscht aber Zertifikate (cert9.db), HSTS- und Sperrlistenstatus
   "Multi Password Recovery *",  # löscht Treiberdienst, Enum-, CLSID- und Dateityp-Schlüssel in HKLM; beschädigt das Programm
   "Nuclear Dawn Developer Files *",  # Löscht Skripte für Einheiten und Fahrzeuge sowie SDK-Werkzeuge; Spieldateien fehlen danach
-  "Norton Secure Browser Security & Threat Detection *",  # Löscht HSTS-Status, Sperrlisten für Zertifikate, Safe-Browsing-Daten und Client-Zertifikate und schwächt so den Schutz
   "Nuclear Dawn SK Gamemode *",  # Entfernt die Karten eines Spielmodus aus der Installation
-  "Norton Neo Security & Threat Detection *",  # Löscht HSTS-Status, Sperrlisten für Zertifikate, Safe-Browsing-Daten und Client-Zertifikate und schwächt so den Schutz
   "Nuclear Dawn Custom Content *",  # Löscht ganze Modell- und Materialordner sowie Karten nach weiten Mustern; das Spiel wird beschädigt
   "Nuclear Dawn Tutorials *",  # Entfernt Tutorial-Karten, Medien und Stimmen; das Tutorial ist danach kaputt
   "PC Trek Advanced Password Recovery Suite *",  # löscht eine exe aus dem Programmordner
-  "Opera GX Security & Threat Detection *",  # löscht HSTS-Zustand, Sperrlisten, Safe-Browsing-Daten und Client-Zertifikate: schwächt Sicherheit
   "Pet Pals: Animal Doctor *",  # löscht die mitgelieferte Java-Laufzeit (jre) des Spiels
-  "Opera Security & Threat Detection *",  # löscht HSTS-Zustand, Sperrlisten, Safe-Browsing-Daten und Client-Zertifikate: schwächt Sicherheit
-  "QQBrowser Security & Threat Detection *",  # loescht HSTS, Safe Browsing, Sperrlisten, Client-Zertifikate: schwaecht Sicherheit
-  "Samsung Internet Security & Threat Detection *",  # loescht HSTS-, Safe-Browsing-, PKI- und Sperrlisten-Daten des Browsers, schwaecht die Sicherheit
-  "Shift Security & Threat Detection *",  # löscht HSTS-Status, Sperrlisten für Zertifikate, Safe-Browsing-Daten und Clientzertifikate; schwächt die Sicherheit
-  "Sigma Security & Threat Detection *",  # löscht HSTS-Status, Sperrlisten für Zertifikate, Safe-Browsing-Daten und Clientzertifikate; schwächt die Sicherheit
-  "Sleipnir Security & Threat Detection *",  # löscht HSTS-Status, Sperrlisten für Zertifikate, Safe-Browsing-Daten und Clientzertifikate; schwächt die Sicherheit
   "Steam Installers *",  # Löscht in allen Spielordnern *setup*.exe, DSETUP*.DLL, Hilfs-DLLs, *.ini u. a.; Spiele können danach defekt sein
-  "Supermium Security & Threat Detection *",  # Löscht HSTS-Zustand, Zertifikatssperrlisten, Safe-Browsing-Daten und Client-Zertifikate; schwächt die Sicherheit
   "Thorium Caches *",  # Löscht LevelDB-Dateien (CURRENT, MANIFEST, *.ldb), beschädigt Profil
   "Thunderbird Caches *",  # Löscht cert9.db und Sicherheitszustand
   "The Dream Machine *",  # Löscht Spieldateien
   "System Mechanic *",  # Löscht XML/TXT im Programmordner und Systemdateien
-  "Thorium Security & Threat Detection *",  # Entfernt HSTS, Sperrlisten, Safe Browsing, Client-Zertifikate
-  "UC Security & Threat Detection *",  # entfernt HSTS, Sperrlisten, Safe-Browsing-Daten und Clientzertifikate: schwächt Sicherheit
   "TVersity *",  # löscht *.1/*.2/*.3 in System32 und alle *.exe im Codec-Pack-Ordner
-  "Ulaa Security & Threat Detection *",  # entfernt HSTS, Sperrlisten, Safe-Browsing-Daten und Clientzertifikate: schwächt Sicherheit
   "Windows Mail *",  # Löschen von Prüfpunkt und Transaktionsprotokollen kann die Mail-Datenbank zerstören
   "Waterfox Caches *",  # löscht cert9.db, SiteSecurityServiceState und ClientAuthRememberList: Zertifikate und HSTS gehen verloren
   "WinAce *",  # *.cnt sind Inhaltsdateien der Programmhilfe von WinAce
-  "Wavebox Security & Threat Detection *",  # löscht HSTS, Safe-Browsing-, Sperr- und Zertifikatsdaten; schwächt die Sicherheit
-  "Vivaldi Security & Threat Detection *",  # löscht HSTS, Safe-Browsing-, Sperr- und Zertifikatsdaten; schwächt die Sicherheit
   "Windows Logs *",  # catroot2/CatRoot (Signaturprüfung) und BITS-Warteschlange; kann Windows Update beschädigen
   "Windows Subsystems *",  # Sammeleintrag löscht Windows-Konfiguration (MIME, Datenträgerbereinigung, Installationsquellen, SRU)
-  "Yandex Security & Threat Detection *",  # schwächt Sicherheit: HSTS, Sperrlisten, Safe Browsing, Client-Zertifikate
   "Yandex Caches *",  # löscht *.ldb, CURRENT, MANIFEST und beschädigt so Datenbanken des Profils
   "Zen Caches *",  # löscht cert9.db, SiteSecurityServiceState und security_state: Zertifikate und Schutz weg
   "Windows Recycle Bin *",  # Von windows-system.toml abgedeckt (recycle-bin). / Covered by windows-system.toml (recycle-bin).
   "32bit Web Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "AVG Secure Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "ArtisBrowser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "Avira Secure Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "BrowserOS *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "CCleaner Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "Ecosia Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "FlashPeak SlimJet *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
   "Gainedge Better Explorer *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "Genspark Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "Ghost Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
   "Lynx Web Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
   "NetSurf Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "Norton Secure Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "QQBrowser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
 ]
 
 # Hinweis: "Windows Error Reporting *" bleibt drin. Nur ReportArchive und
