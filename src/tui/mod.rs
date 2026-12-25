@@ -180,7 +180,7 @@ struct Tui {
     runs_in: Option<Stream<Vec<Run>>>,
     /// how a program would be removed, and then what it left
     removal: Option<(Program, Stream<Option<Finding>>)>,
-    leftovers: Option<Stream<Vec<Finding>>>,
+    leftovers: Option<Stream<Result<Vec<Finding>, Text>>>,
 
     page: Option<Page>,
     ask: Option<Ask>,
@@ -446,10 +446,10 @@ impl Tui {
                 }
             }
         }
-        if let Some(left) = stream::take(&mut self.leftovers, &mut self.changed).pop()
-            && !left.is_empty()
-        {
-            self.ask_leftovers(left);
+        match stream::take(&mut self.leftovers, &mut self.changed).pop() {
+            Some(Ok(left)) if !left.is_empty() => self.ask_leftovers(left),
+            Some(Err(why)) => self.warn(get(&why).to_owned()),
+            _ => {}
         }
         for facts in stream::take(&mut self.facts_in, &mut self.changed) {
             match facts {

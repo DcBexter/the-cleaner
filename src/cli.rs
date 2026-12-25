@@ -557,7 +557,11 @@ impl Cli {
         }
         let mut halves = self.carry_out(&Task::clean(self.world, vec![finding.clone()]), 1);
         let gone = halves.iter().any(|half| !half.done.is_empty());
-        let left = if gone { self.world.leftovers(&program) } else { Vec::new() };
+        let left = if gone { self.world.leftovers(&program) } else { Ok(Vec::new()) };
+        let left = left.unwrap_or_else(|why| {
+            eprintln!("{}", get(&why));
+            Vec::new()
+        });
         let away = || self.carry_out(&Task::clean(self.world, left.clone()), left.len());
         if self.args.json {
             // One answer is one document, so everything has to be done by then.
@@ -582,9 +586,9 @@ impl Cli {
         if !wanted {
             // The program is no longer in the list, so nobody can ask for its leftovers again.
             print(t(
-                "Das bleibt und wird später nicht mehr gefunden. Die Orte stehen oben. \
+                "Das bleibt und wird später vielleicht nicht mehr gefunden. Die Orte stehen oben. \
                      Mit --leftovers geht es beim Entfernen gleich mit weg.",
-                "This stays and is not found again later. The places are above. \
+                "This stays and may not be found again later. The places are above. \
                      With --leftovers it goes together with the program.",
             ))?;
             return Ok(end);

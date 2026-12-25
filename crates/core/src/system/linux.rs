@@ -148,11 +148,7 @@ impl Manager {
         let with_names = |(program, start): (&str, &[&str])| {
             command(program, &start.iter().copied().chain(names.iter().map(String::as_str)).collect::<Vec<_>>())
         };
-        let refused = Some(t(
-            "Nichts wurde entfernt, meist braucht noch etwas anderes diese Pakete",
-            "Nothing was removed, usually something else still needs these packages",
-        ));
-        let question = first.map(|first| Fixed { refused, ..with_names(first) });
+        let question = first.map(|first| with_names(first).asks());
         question.into_iter().chain([with_names((self.program(), start))]).collect()
     }
 }

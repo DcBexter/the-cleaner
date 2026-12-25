@@ -4,7 +4,7 @@
 //! The system is asked once per run. After that every question is only a comparison of texts.
 
 use crate::context;
-use crate::finding::FileSet;
+use crate::finding::{FileSet, Way};
 use crate::sweep;
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -394,6 +394,7 @@ impl Places {
             Level::Free => {}
             Level::Shared if real_pattern && flat => {}
             Level::Inside if real_pattern => set.whole = false,
+            Level::Inside if set.leftover && set.way == Way::Bin && self.is_of_a_program(&set.folder) => {}
             Level::Windir if flat && !set.only.is_empty() && set.only.iter().all(|p| ends_with(p, WINDIR_ENDINGS)) => {}
             _ if flat && self.orphaned_installers(&set) => {}
             _ => return None,
@@ -405,6 +406,12 @@ impl Places {
         }
         set.whole &= !self.temp.contains(&key);
         Some(set)
+    }
+
+    /// Below the folder programs are installed in, and in no library
+    fn is_of_a_program(&self, folder: &Path) -> bool {
+        let key = norm(folder);
+        self.programs.iter().any(|place| is_in(&key, place)) && !self.in_library(folder)
     }
 
     /// Single packages in %WinDir%\Installer, each by its full name: the ones Windows no longer knows.
@@ -938,7 +945,6 @@ fn mount_points(text: &[u8]) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::finding::Way;
 
     fn home() -> PathBuf {
         std::env::home_dir().expect("a profile")
@@ -1117,6 +1123,12 @@ mod tests {
         assert!(places.guard(only(programs.join("Tool"), "*.log")).is_some());
         assert!(places.guard(FileSet::all(programs.join("Tool"), Way::Bin)).is_none());
         assert!(places.protected(programs.parent().unwrap()) && places.protected(&programs));
+        let left = |folder: PathBuf, way| {
+            let set = FileSet { whole: true, leftover: true, ..FileSet::all(folder, way) };
+            places.guard(set).is_some_and(|set| set.whole)
+        };
+        assert!(left(programs.join("Tool"), Way::Bin) && left(programs.join("Maker/Tool"), Way::Bin));
+        assert!(!left(programs.clone(), Way::Bin) && !left(programs.join("Tool"), Way::ForGood));
         let real = if cfg!(windows) { system::folder("PROGRAMFILES").unwrap() } else { "/opt".into() };
         assert!(protected(&real) && protected(&real.join("Common Files")) && !protected(&real.join("x/cache")));
     }

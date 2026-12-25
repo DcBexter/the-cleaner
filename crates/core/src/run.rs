@@ -176,14 +176,22 @@ unsafe extern "system" {
     fn NtResumeProcess(process: windows::Win32::Foundation::HANDLE) -> windows::Win32::Foundation::NTSTATUS;
 }
 
-/// Starts the program as the root of a tree. `bound`: without a window, and it ends with us.
-fn start(program: &Path, args: &[&str], bound: bool) -> Result<(Child, Tree), RunError> {
+/// Where the answer of a program comes from
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Heard {
+    Output,
+    Errors,
+}
+
+/// Starts the program as the root of a tree. `heard`: it answers a question, so it has no window and ends with us.
+fn start(program: &Path, args: &[&str], heard: Option<Heard>) -> Result<(Child, Tree), RunError> {
     if !program.is_absolute() {
         return Err(RunError::NotAbsolute);
     }
+    let bound = heard.is_some();
     let mut command = Command::new(program);
-    command.stdin(Stdio::null()).stderr(Stdio::null());
-    command.stdout(if bound { Stdio::piped() } else { Stdio::null() });
+    let pipe = |from| if heard == Some(from) { Stdio::piped() } else { Stdio::null() };
+    command.stdin(Stdio::null()).stdout(pipe(Heard::Output)).stderr(pipe(Heard::Errors));
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -250,7 +258,7 @@ impl Family {
     fn start(program: &Path, args: &[&str]) -> Result<Self, RunError> {
         #[cfg(windows)]
         let strangers = processes().into_iter().map(|(id, _)| id).collect();
-        match start(program, args, false) {
+        match start(program, args, None) {
             Ok((child, tree)) => Ok(Self {
                 #[cfg(windows)]
                 line: Descent::new(strangers, child.id()),
@@ -578,8 +586,21 @@ fn decode(bytes: &[u8]) -> String {
 /// Starts `program` with `args`. When the time is up or `stop` is set, the whole tree ends. Only for questions, never for
 /// something that changes the system.
 pub fn run(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> Result<Output, RunError> {
-    let (mut child, tree) = start(program, args, true)?;
-    let pipe = child.stdout.take();
+    ask(program, args, limits, stop, Heard::Output)
+}
+
+/// Like [`run`], but the output is what the program writes as errors. For tools that answer that way, such as rpm.
+#[cfg(unix)]
+pub fn run_for_errors(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> Result<Output, RunError> {
+    ask(program, args, limits, stop, Heard::Errors)
+}
+
+fn ask(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool, heard: Heard) -> Result<Output, RunError> {
+    let (mut child, tree) = start(program, args, Some(heard))?;
+    let pipe: Option<Box<dyn Read + Send>> = match heard {
+        Heard::Output => child.stdout.take().map(|pipe| Box::new(pipe) as _),
+        Heard::Errors => child.stderr.take().map(|pipe| Box::new(pipe) as _),
+    };
     let max = limits.max_output;
     // The output is always read, a full pipe would block. That happens in a thread of its own.
     let (out_tx, out_rx) = mpsc::channel();
@@ -809,6 +830,14 @@ mod tests {
         assert!(line.goes_on(&[(10, 7), (13, 10), (12, 11)]));
         assert_eq!(line.members, [12].into());
         assert!(!line.goes_on(&[(10, 7), (13, 10)]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_what_is_asked_for_is_heard() {
+        let (stop, args) = (AtomicBool::new(false), ["-c", "echo a; echo b >&2"]);
+        assert_eq!(run(Path::new("/bin/sh"), &args, limits(5000), &stop).unwrap().stdout, "a\n");
+        assert_eq!(run_for_errors(Path::new("/bin/sh"), &args, limits(5000), &stop).unwrap().stdout, "b\n");
     }
 
     #[cfg(unix)]

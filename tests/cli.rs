@@ -154,7 +154,10 @@ fn the_sizes_of_programs_stand_in_one_column() {
 #[test]
 fn whoever_keeps_leftovers_hears_that_this_was_the_only_chance() {
     let (code, out, _) = end(&["--demo", "programs", "remove", "program:setup:7-Zip", "--yes"]);
-    assert!(code == 0 && out.contains("--leftovers") && says(&out, "nicht mehr gefunden", "not found again"), "{out}");
+    assert!(
+        code == 0 && out.contains("--leftovers") && says(&out, "nicht mehr gefunden", "not be found again"),
+        "{out}"
+    );
 }
 
 /// A computer of its own for the settings, in a folder that goes away again.

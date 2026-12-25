@@ -2,11 +2,12 @@
 
 use crate::finding::RegData;
 use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, WIN32_ERROR,
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, FILETIME,
+    WIN32_ERROR,
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ,
-    REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
+    REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -27,9 +28,13 @@ impl Drop for Key {
 
 impl Key {
     pub fn open(key: &str) -> Option<Self> {
-        let (hive, path) = key.split_once('\\')?;
-        let root = if hive == "HKLM" { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER };
-        open(root, path).ok()
+        Self::try_open(key).ok()?
+    }
+
+    /// Like `open`, but tells "not there" (`Ok(None)`) from "may not be read".
+    pub fn try_open(key: &str) -> Result<Option<Self>, WIN32_ERROR> {
+        let Some((hive, path)) = key.split_once('\\') else { return Ok(None) };
+        if_there(open(if hive == "HKLM" { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER }, path))
     }
 
     /// For calls that want the key itself. It stays open as long as `self` lives.
@@ -44,11 +49,7 @@ impl Key {
 
     /// Like `child`, but tells "not there" (`Ok(None)`) from "may not be read".
     pub fn try_child(&self, path: &str) -> Result<Option<Self>, WIN32_ERROR> {
-        match open(self.0, path) {
-            Ok(key) => Ok(Some(key)),
-            Err(ERROR_FILE_NOT_FOUND) => Ok(None),
-            Err(e) => Err(e),
-        }
+        if_there(open(self.0, path))
     }
 
     /// The names of all keys below. An error ends the list: then there are fewer entries, never wrong ones.
@@ -190,6 +191,26 @@ impl Key {
         let RegData { kind, data } = self.value(name)?;
         (kind == REG_DWORD.0).then(|| Some(u32::from_le_bytes(data.try_into().ok()?)))?
     }
+
+    /// When a value in this key was last written, in Unix seconds.
+    pub fn written(&self) -> Option<i64> {
+        let mut time = FILETIME::default();
+        // SAFETY: `time` is valid memory for the result, everything else stays empty.
+        let rc = unsafe {
+            RegQueryInfoKeyW(self.0, None, None, None, None, None, None, None, None, None, None, Some(&mut time))
+        };
+        // 100 nanoseconds since 1601
+        let ticks = (i64::from(time.dwHighDateTime) << 32) | i64::from(time.dwLowDateTime);
+        (rc == ERROR_SUCCESS && ticks > 0).then(|| ticks / 10_000_000 - 11_644_473_600)
+    }
+}
+
+fn if_there(key: Result<Key, WIN32_ERROR>) -> Result<Option<Key>, WIN32_ERROR> {
+    match key {
+        Ok(key) => Ok(Some(key)),
+        Err(ERROR_FILE_NOT_FOUND) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 fn open(root: HKEY, path: &str) -> Result<Key, WIN32_ERROR> {
@@ -249,6 +270,9 @@ mod tests {
         let service = Key::open(r"HKLM\SYSTEM\CurrentControlSet\Services\Dhcp").unwrap();
         assert!(service.lines("DependOnService").iter().any(|name| name.eq_ignore_ascii_case("afd")));
         assert!(service.lines("ImagePath").is_empty(), "a single text");
+        assert!(Key::try_open(r"HKCU\Surely Not Here\At All").is_ok_and(|key| key.is_none()));
+        assert!(Key::try_open(r"HKLM\SECURITY\Policy").is_err(), "only Windows itself may look in there");
+        assert!(windows.written().is_some_and(|time| time > 1_400_000_000));
     }
 
     #[test]

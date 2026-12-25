@@ -39,9 +39,9 @@ pub(crate) fn account() -> &'static str {
 }
 
 #[cfg(windows)]
-pub(crate) use sys::sid_of;
-#[cfg(windows)]
 pub(super) use sys::{Local, descriptor, key_is_closed, may_give_away, own_token};
+#[cfg(windows)]
+pub(crate) use sys::{is_always_admin, sid_of};
 
 /// Creates one folder for our own data with administrator rights: others may look at the names, and with `readable`
 /// into the files, but never write. One that is already there is left as it is, ask [`only_admins`] afterwards.
@@ -306,7 +306,7 @@ mod sys {
 
     /// Does this account always have administrator rights? That is the built-in administrator, or Windows without the
     /// question. Then every program it starts has them, and there is nothing to protect from it.
-    fn is_always_admin() -> bool {
+    pub(crate) fn is_always_admin() -> bool {
         static ALWAYS: OnceLock<bool> = OnceLock::new();
         *ALWAYS.get_or_init(|| {
             let mut kind = TOKEN_ELEVATION_TYPE::default();

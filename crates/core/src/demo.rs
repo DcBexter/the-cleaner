@@ -601,7 +601,7 @@ mod tests {
                 Plan::Command(list) => list.is_empty(),
                 Plan::DiskCleanup(list) => list.is_empty(),
                 Plan::Changes(list) => list.is_empty(),
-                Plan::Rows(_) => false,
+                _ => false,
             };
             assert!(empty, "{}", finding.id);
         }

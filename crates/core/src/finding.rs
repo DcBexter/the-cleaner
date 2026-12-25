@@ -4,7 +4,7 @@
 use crate::context::Context;
 use crate::places;
 use crate::sweep;
-use crate::text::Text;
+use crate::text::{Text, t};
 use rust_bausteine::files;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
@@ -74,6 +74,9 @@ pub struct FileSet {
     pub way: Way,
     /// Parts below the folder that stay, also when they only appear after the search
     pub spared: Vec<Spared>,
+    /// What a program left that is gone. Only such a folder may go as a whole where programs are installed, and only into
+    /// the recycle bin. Whoever installed the program again since the search keeps it: `sweep` looks for programs in it.
+    pub leftover: bool,
 }
 
 /// What a [`FileSet`] leaves alone in one of its subfolders.
@@ -100,6 +103,7 @@ impl FileSet {
             older_than_days: None,
             way,
             spared: Vec::new(),
+            leftover: false,
         }
     }
 
@@ -268,8 +272,21 @@ pub struct Fixed {
     /// Folders and files that get smaller by it. They are measured before and after, and the difference is what counts
     /// as freed. Empty: the size of the finding counts.
     pub frees: Vec<PathBuf>,
-    /// For a command that only asks whether the next one may start: what its no means. What it said itself follows.
+    /// For a command that changes nothing and only says whether the next one may start: what its no means. What it said
+    /// itself follows. It does not count as done.
     pub refused: Option<Text>,
+}
+
+impl Fixed {
+    /// Asks a package manager whether the packages can go, before the command that removes them.
+    #[cfg_attr(windows, allow(dead_code, reason = "package managers are only on Linux"))]
+    pub(crate) fn asks(self) -> Self {
+        let refused = t(
+            "Nichts wurde entfernt, meist braucht noch etwas anderes diese Pakete",
+            "Nothing was removed, usually something else still needs these packages",
+        );
+        Self { refused: Some(refused), ..self }
+    }
 }
 
 /// The proof that a command did its work.
@@ -449,6 +466,9 @@ pub(crate) enum Plan {
     Rows(Vec<Rows>),
     /// Each one whole or not at all. One that is not possible does not hold up the others.
     Changes(Vec<Change>),
+    /// An app from the Store, by the full name of its package. It goes for this user only, together with its data.
+    #[cfg(windows)]
+    App(String),
 }
 
 /// What is left to get something back after `sweep`. The interface says it beforehand.
@@ -684,7 +704,6 @@ pub struct Open {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::text::t;
 
     fn make(area: Area, risk: Risk) -> Finding {
         let sets = vec![FileSet::all("x".into(), Way::Bin)];

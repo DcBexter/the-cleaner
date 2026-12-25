@@ -2,8 +2,10 @@
 //! out the work; `tests/guard.rs` watches that nobody else does it.
 //!
 //! Two areas work here: kern-dateien owns `files`, kern-aenderungen owns `changes`, `registry`, `services`, `tasks`,
-//! `units`, `command`, `missing` and `rights`. `rows` belongs to the browsers.
+//! `units`, `command`, `missing` and `rights`. `rows` belongs to the browsers, `apps` to the programs.
 
+#[cfg(windows)]
+mod apps;
 mod changes;
 mod command;
 mod disk_cleanup;
@@ -159,6 +161,8 @@ fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, pr
             "Nur ein Hinweis, hier ändert The Cleaner nichts",
             "Only a hint, The Cleaner changes nothing here",
         )),
+        #[cfg(windows)]
+        Plan::App(name) => apps::remove(name, finding.bytes),
         Plan::Changes(list) => {
             // Traces are never saved, a copy would be the same trace again.
             let journal = (finding.area != Area::Traces).then_some(journal);
@@ -206,6 +210,8 @@ fn first_path(finding: &Finding) -> String {
         Plan::DiskCleanup(parts) => parts.first().map(|part| (*part).to_owned()),
         Plan::Rows(list) => list.first().map(|rows| rows.db.display().to_string()),
         Plan::Changes(list) => list.first().map(changes::name_of),
+        #[cfg(windows)]
+        Plan::App(name) => Some(name.clone()),
     }
     .unwrap_or_default()
 }

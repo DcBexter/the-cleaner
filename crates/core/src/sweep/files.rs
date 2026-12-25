@@ -5,6 +5,7 @@ use super::{Outcome, rights};
 use crate::context::{self, Context};
 use crate::finding::{FileSet, Part, Way};
 use crate::places::{self, Places};
+use crate::programs::holds_program;
 use crate::progress::Progress;
 use crate::text::{Text, t};
 use rust_bausteine::files::{self, Entry, Go, Gone, HardLinks, Place, Skip, Why};
@@ -185,6 +186,9 @@ impl<'a> Work<'a> {
                 break;
             }
             match self.open(set) {
+                Ok(Some((_, real))) if real.leftover && holds_program(&real.folder) => {
+                    why.push(t("Dort liegt wieder ein Programm", "There is a program in it again"));
+                }
                 Ok(Some((place, real))) => {
                     let (gone, all_reached) = self.remove(place, &real, progress);
                     total.bytes += gone.bytes;

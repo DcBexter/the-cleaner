@@ -118,8 +118,8 @@ impl World {
         if self.is_sample() { demo::remove(program) } else { programs::remove(program) }
     }
 
-    pub fn leftovers(self, program: &Program) -> Vec<Finding> {
-        if self.is_sample() { demo::leftovers(program) } else { programs::leftovers(&Context::new(), program) }
+    pub fn leftovers(self, program: &Program) -> Result<Vec<Finding>, Text> {
+        if self.is_sample() { Ok(demo::leftovers(program)) } else { programs::leftovers(&Context::new(), program) }
     }
 
     pub fn switch(self, item: &Item, on: bool) -> Option<Finding> {

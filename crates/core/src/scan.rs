@@ -6,7 +6,7 @@ use crate::claims::Claims;
 use crate::context::Context;
 use crate::finding::{Area, Finding};
 use crate::progress::Progress;
-use crate::{browsers, dev, orphans, rules, system};
+use crate::{browsers, dev, orphans, programs, rules, system};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -24,6 +24,7 @@ const SOURCES: &[(Source, &[Area])] = &[
     (system::find, &[Area::System]),
     (orphans::find, &[Area::Orphans]),
     (dev::find, &[Area::Developer]),
+    (programs::find_leftovers, &[Area::Orphans]),
 ];
 const BROWSERS: &[Area] = &[Area::Programs, Area::Traces];
 
