@@ -29,9 +29,10 @@ installiert)
   # daran sehen die Schritte danach, was bleibt und was mitgeht
   mkdir "$daten"
   if kennt_zeitplan; then
-    if ! command -v crontab; then
-      if command -v apt-get; then apt-get install -qy cron; elif command -v dnf; then dnf install -qy cronie; else zypper -nq install cronie; fi
-    fi >/dev/null
+    # Beides bringt jedes eingerichtete System mit, nur die Abbilder nicht. Den Ordner legt openSUSE erst beim Start an.
+    if command -v apt-get; then apt-get install -qy cron
+    elif command -v dnf; then dnf install -qy cronie util-linux
+    else zypper -nq install cronie util-linux && mkdir -p /var/spool/cron/tabs; fi >/dev/null
     id probe || useradd -m probe
     runuser -u probe -- env HOME=/home/probe the-cleaner-cli schedule weekly
     zeitplan
