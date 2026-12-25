@@ -1,12 +1,13 @@
-//! Dienste, Autostart und App-Pfade aus der Registry. Nur lesen: Entfernen folgt, sobald `sweep` das kann. Jede Art
-//! ist ein Fund mit allen Einträgen als Beispiele.
+//! Dienste, Autostart und App-Pfade aus der Registry. Jede Art ist ein Fund mit allen Einträgen als Beispiele.
+//! Entfernen geschieht über `Change` (Sicherung im Journal), `sweep` prüft, was davon erlaubt ist.
 
-use super::command::{Probe, Verdict, judge};
+use super::command::{Presence, Probe, Verdict, judge};
 use crate::context::Context;
-use crate::finding::{Area, Finding, Part, Plan, RegTarget, Risk};
+use crate::finding::{Area, Change, Finding, Part, Plan, Risk};
 use crate::text::{Text, t};
 use std::fs;
-use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+use std::thread;
+use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
 use windows::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW, RegEnumValueW,
@@ -31,54 +32,59 @@ const APP_PATHS: &[&str] = &[
     r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths",
 ];
 
-/// Ein Eintrag, dessen Programm fehlt: Anzeige, Schlüssel zum Entfernen und ob Adminrechte nötig sind.
+/// Ein Eintrag, dessen Programm fehlt: Anzeige, die Änderung zum Entfernen und ob Adminrechte nötig sind.
 struct Hit {
     label: String,
-    target: RegTarget,
+    change: Change,
     admin: bool,
 }
 
+/// Die Arten laufen gleichzeitig, jede in ihrem eigenen Thread. Die langsamste bestimmt die Zeit, nicht die Summe.
 pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
     let probe = System { cx };
-    let services = services(&probe);
-    emit(
-        found,
-        "orphan:services",
-        "Dienst ohne Programm",
-        t("Ein Dienst, dessen Programm nicht mehr da ist.", "A service whose program is gone."),
-        t("Der Dienst wird entfernt und startet nicht mehr.", "The service is removed and no longer starts."),
-        services,
-    );
-    let mut autostart = Vec::new();
-    for (root, path, admin) in run_keys() {
-        autostart.extend(values_gone(&probe, root, path, admin));
-    }
-    emit(
-        found,
-        "orphan:autostart",
-        "Autostart ohne Programm",
-        t(
-            "Ein Programm, das beim Anmelden starten soll, dessen Datei fehlt.",
-            "A program that should start at sign-in, whose file is missing.",
-        ),
-        t("Beim Anmelden startet dieser Eintrag nicht mehr.", "This entry no longer starts at sign-in."),
-        autostart,
-    );
-    let mut app_paths = Vec::new();
-    for (root, path, admin) in app_path_keys() {
-        app_paths.extend(app_paths_gone(&probe, root, path, admin));
-    }
-    emit(
-        found,
-        "orphan:app-paths",
-        "Startpfad ohne Programm",
-        t(
-            "Ein Eintrag, mit dem Windows ein Programm über seinen Namen findet, dessen Datei fehlt.",
-            "An entry Windows uses to find a program by name, whose file is missing.",
-        ),
-        t("Der Name findet danach kein Programm mehr.", "The name no longer finds a program."),
-        app_paths,
-    );
+    let probe: &dyn Probe = &probe;
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            emit(
+                found,
+                "orphan:services",
+                "Dienst ohne Programm",
+                t("Ein Dienst, dessen Programm nicht mehr da ist.", "A service whose program is gone."),
+                t("Der Dienst wird entfernt und startet nicht mehr.", "The service is removed and no longer starts."),
+                services(probe),
+            )
+        });
+        scope.spawn(|| {
+            let autostart =
+                run_keys().into_iter().flat_map(|(root, path, admin)| values_gone(probe, root, path, admin));
+            emit(
+                found,
+                "orphan:autostart",
+                "Autostart ohne Programm",
+                t(
+                    "Ein Programm, das beim Anmelden starten soll, dessen Datei fehlt.",
+                    "A program that should start at sign-in, whose file is missing.",
+                ),
+                t("Beim Anmelden startet dieser Eintrag nicht mehr.", "This entry no longer starts at sign-in."),
+                autostart.collect(),
+            )
+        });
+        scope.spawn(|| {
+            let app_paths =
+                app_path_keys().into_iter().flat_map(|(root, path, admin)| app_paths_gone(probe, root, path, admin));
+            emit(
+                found,
+                "orphan:app-paths",
+                "Startpfad ohne Programm",
+                t(
+                    "Ein Eintrag, mit dem Windows ein Programm über seinen Namen findet, dessen Datei fehlt.",
+                    "An entry Windows uses to find a program by name, whose file is missing.",
+                ),
+                t("Der Name findet danach kein Programm mehr.", "The name no longer finds a program."),
+                app_paths.collect(),
+            )
+        });
+    });
 }
 
 /// Schickt einen Fund, wenn es Einträge gibt. Adminrechte gelten, sobald ein Eintrag aus HKLM stammt.
@@ -89,7 +95,7 @@ fn emit(found: &(dyn Fn(Finding) + Sync), id: &str, title: &str, what: Text, aft
     let admin = hits.iter().any(|hit| hit.admin);
     let count = hits.len() as u64;
     let parts = hits.iter().map(|hit| Part { name: hit.label.clone(), bytes: 0 }).collect();
-    let plan = Plan::Registry(hits.into_iter().map(|hit| hit.target).collect());
+    let plan = Plan::Changes(hits.into_iter().map(|hit| hit.change).collect());
     // Riskant, aber nie vorausgewählt: Ein Dienst oder Autostart kann auch Eigenes enthalten.
     let mut finding = Finding::new(id, Area::Orphans, Risk::Touchy, title, what, after, plan).measured(0, count, parts);
     finding.admin = admin;
@@ -110,7 +116,7 @@ fn services(probe: &dyn Probe) -> Vec<Hit> {
         if judge(&image, probe) == Verdict::Gone {
             hits.push(Hit {
                 label: format!("{name} -> {image}"),
-                target: RegTarget { key: format!(r"HKLM\{SERVICES}\{name}"), value: None },
+                change: Change::RegKey { key: format!(r"HKLM\{SERVICES}\{name}") },
                 admin: true,
             });
         }
@@ -140,7 +146,7 @@ fn values_gone(probe: &dyn Probe, root: HKEY, path: &str, admin: bool) -> Vec<Hi
         .filter(|(_, command)| judge(command, probe) == Verdict::Gone)
         .map(|(name, command)| Hit {
             label: format!("{name} -> {command}"),
-            target: RegTarget { key: format!(r"{hive}\{path}"), value: Some(name) },
+            change: Change::RegValue { key: format!(r"{hive}\{path}"), name },
             admin,
         })
         .collect()
@@ -156,7 +162,7 @@ fn app_paths_gone(probe: &dyn Probe, root: HKEY, path: &str, admin: bool) -> Vec
         if judge(&target, probe) == Verdict::Gone {
             hits.push(Hit {
                 label: format!("{name} -> {target}"),
-                target: RegTarget { key: format!(r"{hive}\{path}\{name}"), value: None },
+                change: Change::RegKey { key: format!(r"{hive}\{path}\{name}") },
                 admin,
             });
         }
@@ -174,9 +180,14 @@ impl Probe for System<'_> {
         self.cx.var(name)
     }
 
-    fn exists(&self, path: &str) -> bool {
-        // Eine Verknüpfung zählt selbst, auch wenn ihr Ziel fehlt. So bleibt im Zweifel alles stehen.
-        fs::symlink_metadata(path).is_ok()
+    fn exists(&self, path: &str) -> Presence {
+        // Eine Verknüpfung zählt selbst, auch wenn ihr Ziel fehlt. Nur „nicht gefunden“ heißt fehlend. Zugriff
+        // verweigert oder ein anderer Fehler heißt unklar, und unklar bleibt stehen.
+        match fs::symlink_metadata(path) {
+            Ok(_) => Presence::Here,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Presence::Missing,
+            Err(_) => Presence::Unknown,
+        }
     }
 
     fn fixed_drive(&self, letter: char) -> bool {
@@ -206,7 +217,8 @@ impl Key {
         (rc == ERROR_SUCCESS).then_some(Key(key))
     }
 
-    /// Namen der Unterschlüssel. Ein Fehler beim Lesen beendet die Liste, was übrig bleibt, ist vollständig.
+    /// Namen der Unterschlüssel. Jeder Fehler außer „zu lang“ beendet die Liste, dann ist sie nicht vollständig.
+    /// Das ist gewollt: Lieber ein Eintrag weniger als eine halbe Liste, die falsch wirkt.
     fn subkeys(&self) -> Vec<String> {
         let mut names = Vec::new();
         for index in 0..u32::MAX {
@@ -216,11 +228,10 @@ impl Key {
             let rc = unsafe {
                 RegEnumKeyExW(self.0, index, Some(PWSTR(buf.as_mut_ptr())), &mut len, None, None, None, None)
             };
-            if rc == ERROR_NO_MORE_ITEMS {
-                break;
-            }
             if rc == ERROR_SUCCESS {
                 names.push(String::from_utf16_lossy(&buf[..len as usize]));
+            } else if rc != ERROR_MORE_DATA {
+                break;
             }
         }
         names
@@ -248,12 +259,12 @@ impl Key {
                     Some(&mut data_len),
                 )
             };
-            if rc == ERROR_NO_MORE_ITEMS {
-                break;
-            }
             if rc == ERROR_SUCCESS && (kind == REG_SZ || kind == REG_EXPAND_SZ) {
                 let title = String::from_utf16_lossy(&name[..name_len as usize]);
                 out.push((title, decode(&data[..data_len as usize])));
+            } else if rc != ERROR_SUCCESS && rc != ERROR_MORE_DATA {
+                // Ende der Liste oder ein Fehler: weiter zählen hätte keinen Sinn, also hier aufhören.
+                break;
             }
         }
         out
@@ -327,9 +338,9 @@ mod tests {
     fn the_registry_is_read_without_changes() {
         assert!(Key::open(HKEY_LOCAL_MACHINE, SERVICES).is_some_and(|key| !key.subkeys().is_empty()));
         assert!(Key::open(HKEY_LOCAL_MACHINE, r"SOFTWARE\Nichts\Gibt\Es\Hier").is_none());
-        // Jeder Fund muss einen Schlüssel zum Entfernen haben, sonst wäre er nicht umkehrbar aufzuräumen.
+        // Jeder Fund muss Änderungen zum Entfernen haben, sonst wäre er nicht umkehrbar aufzuräumen.
         find(&Context::new(), &|finding| {
-            assert!(matches!(&finding.plan, Plan::Registry(targets) if !targets.is_empty()));
+            assert!(matches!(&finding.plan, Plan::Changes(changes) if !changes.is_empty()));
         });
     }
 }

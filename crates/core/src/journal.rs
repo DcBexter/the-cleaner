@@ -3,6 +3,7 @@
 
 use crate::context::Context;
 use crate::finding::Change;
+use crate::sweep::registry;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, Write};
@@ -26,6 +27,14 @@ pub struct Entry {
     pub result: String,
 }
 
+/// Ein Registry-Wert wie er war: Name, Typ und Daten als Bytes. Zurückholen schreibt genau das wieder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SavedValue {
+    pub name: String,
+    pub kind: u32,
+    pub data: Vec<u8>,
+}
+
 /// Eine Sicherung: die Änderung und, wo nötig, der alte Inhalt.
 #[derive(Serialize, Deserialize)]
 struct Backup {
@@ -33,6 +42,9 @@ struct Backup {
     /// Die alten Bytes, nicht Text: auch eine Datei mit fremder Kodierung kommt unverändert zurück.
     /// `None` heißt, es gab die Datei nicht.
     before: Option<Vec<u8>>,
+    /// Registry: die Werte, wie sie vor dem Löschen waren. Fehlt das Feld, gab es nichts zu sichern.
+    #[serde(default)]
+    values: Vec<SavedValue>,
 }
 
 pub struct Journal {
@@ -104,6 +116,7 @@ impl Journal {
 
     /// Sichert eine Änderung, bevor sie angewendet wird. `n` zählt die Änderungen eines Laufs.
     pub fn backup(&self, run: u64, n: usize, change: &Change) -> io::Result<()> {
+        let mut values = Vec::new();
         let before = match change {
             Change::WriteText { path, .. } => match fs::read(path) {
                 Ok(bytes) => Some(bytes),
@@ -113,10 +126,18 @@ impl Journal {
                 Err(e) => return Err(e),
             },
             Change::MoveFile { .. } => None,
+            Change::RegValue { key, name } => {
+                values = registry::snapshot(key, Some(name)).map_err(io::Error::other)?;
+                None
+            }
+            Change::RegKey { key } => {
+                values = registry::snapshot(key, None).map_err(io::Error::other)?;
+                None
+            }
         };
         let dir = self.dir.join("backups");
         fs::create_dir_all(&dir)?;
-        let backup = Backup { change: change.clone(), before };
+        let backup = Backup { change: change.clone(), before, values };
         let json = serde_json::to_string(&backup).map_err(io::Error::other)?;
         fs::write(dir.join(format!("{run}-{n:04}.json")), json)
     }
@@ -139,6 +160,9 @@ impl Journal {
                     Some(bytes) => fs::write(path, bytes)?,
                     None => fs::remove_file(path)?,
                 },
+                Change::RegValue { key, .. } | Change::RegKey { key } => {
+                    registry::restore(&key, &backup.values).map_err(io::Error::other)?;
+                }
             }
             fs::remove_file(file)?;
             undone += 1;
