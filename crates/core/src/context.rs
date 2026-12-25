@@ -241,6 +241,25 @@ fn ask_elevated() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
+/// A search needs a lot of memory for a moment, and the allocators keep it for the next one. A window that stays open
+/// gives it back.
+pub fn give_back_memory() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+        // HEAP_OPTIMIZE_RESOURCES_INFORMATION: the version is 1, and there are no flags.
+        let how = [1u32, 0];
+        // SAFETY: the structure goes along with its size, and no heap means all of them. Nothing in use is touched.
+        let _ =
+            unsafe { HeapSetInformation(None, HeapOptimizeResources, Some(how.as_ptr().cast()), size_of_val(&how)) };
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: takes a number and changes nothing that is in use.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

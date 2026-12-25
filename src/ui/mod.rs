@@ -370,6 +370,12 @@ impl App {
         app.apply_look(ctx);
         // Not any earlier, although it needs no window: beside it the graphics driver takes twice as long to open one.
         app.search(ctx);
+        // A picture chooses its tab later, when the sample data is here.
+        if app.start.shot.is_none()
+            && let Some(tab) = Tab::from_name(&app.start.tab)
+        {
+            app.go(ctx, tab);
+        }
         app
     }
 
