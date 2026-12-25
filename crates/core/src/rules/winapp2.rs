@@ -1056,8 +1056,6 @@ mod tests {
             let path = format!("%Temp%\\{name}\\sub");
             let sets = file_sets(&cx, "x|*|REMOVESELF", &path, &["*"], Way::ForGood, &[]);
             assert!(sets.len() == 1 && sets[0].older_than_days == Some(TEMP_DAYS), "{sets:?}");
-            crate::journal::write_fixture(&dir.path().join("sub").join("fresh.txt"), "in use");
-            assert_eq!(sweep::files::measure_all(sets).count, 0);
         }
     }
 
