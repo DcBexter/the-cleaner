@@ -8,7 +8,7 @@ use super::{remedy, restart_due, trim_off};
 use crate::background::Item;
 use crate::context::{self, Context};
 use crate::finding::{Fixed, Plan};
-use crate::system::reg::{Key, wide};
+use crate::orphans::{Key, wide};
 use crate::system::{self, command, system32};
 use crate::text::{Text, t};
 use std::collections::BTreeMap;

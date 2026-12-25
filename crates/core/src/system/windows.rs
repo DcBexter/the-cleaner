@@ -1,9 +1,9 @@
 //! Windows. Every size is read without administrator rights, the commands themselves need them.
 
-use super::reg::Key;
 use super::{Words, command, large};
 use crate::context::Context;
 use crate::finding::{Area, FileSet, Finding, Part, Plan, Risk, Way};
+use crate::orphans::Key;
 use crate::sweep::tasks::Com;
 use crate::text::{Text, t};
 use rust_bausteine::files;
@@ -48,14 +48,14 @@ pub(crate) fn drive() -> &'static str {
     system32().to_str().and_then(|folder| folder.get(..2)).unwrap_or("C:")
 }
 
-pub(super) fn find(_cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
+pub(super) fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
     let system = system32();
     let drive = &PathBuf::from(format!("{}\\", drive()));
     thread::scope(|scope| {
         scope.spawn(|| replaced_updates(system).map(found));
         scope.spawn(|| previous_windows(drive).map(found));
         scope.spawn(|| setup_files(drive).map(found));
-        scope.spawn(|| setup_images(drive).map(found));
+        scope.spawn(|| setup_images(cx, drive).map(found));
         scope.spawn(|| delivery().map(found));
         hibernation(system, drive).map(found);
     });
@@ -72,7 +72,7 @@ fn replaced_updates(system: &Path) -> Option<Finding> {
         // Parts of updates and of features that were never switched on are replaced as well, but only whole updates go.
         .filter(|name| name.starts_with("Package_for_"))
         .filter(|name| packages.child(name).and_then(|key| key.number("CurrentState")) == Some(SUPERSEDED))
-        .map(|name| Part { name, bytes: 0 })
+        .map(|name| Part::new(name, 0))
         .collect();
     if old.is_empty() {
         return None;
@@ -132,7 +132,7 @@ fn measure(folders: &[PathBuf]) -> Option<Measured> {
     for folder in folders.iter().filter(|folder| is_folder(folder)) {
         let sum = files::measure(folder, &AtomicBool::new(false));
         if sum.bytes > 0 || sum.denied > 0 {
-            parts.push(Part { bytes: sum.bytes, name: folder.display().to_string() });
+            parts.push(Part::new(folder.display().to_string(), sum.bytes));
             whole &= sum.denied == 0;
         }
     }
@@ -193,13 +193,14 @@ const IMAGES: [&str; 3] = ["$Windows.~WS", r"ESD\Windows", r"ESD\Download"];
 
 /// The disk cleanup only touches the three folders when all of them are there. Otherwise they stay for ever, so then
 /// they go as plain files.
-fn setup_images(drive: &Path) -> Option<Finding> {
+fn setup_images(cx: &Context, drive: &Path) -> Option<Finding> {
     let images = IMAGES.map(|folder| drive.join(folder));
     if images.iter().all(|folder| is_folder(folder)) {
         return None;
     }
     let set = |folder| FileSet { whole: true, ..FileSet::all(folder, Way::ForGood) };
     let mut finding = Finding::of_files(
+        cx,
         "system:setup-images",
         Area::System,
         Risk::Costs,
@@ -237,7 +238,7 @@ fn hibernation(system: &Path, drive: &Path) -> Option<Finding> {
 /// shrink the file, then to switch it off, so the sizes never add up to more than there is.
 fn shrink_hibernation(system: &Path, drive: &Path, bytes: u64, memory: u64) -> Option<Finding> {
     let power = system.join("powercfg.exe");
-    let file = |bytes| vec![Part { name: drive.join("hiberfil.sys").display().to_string(), bytes }];
+    let file = |bytes| vec![Part::new(drive.join("hiberfil.sys").display().to_string(), bytes)];
     let small = memory / 5;
     if bytes > memory / 10 * 3 {
         let words = Words {
@@ -300,7 +301,7 @@ fn delivery() -> Option<Finding> {
         ),
         source: DELIVERY_SOURCE,
     };
-    let part = vec![Part { name: "DeliveryOptimization".to_owned(), bytes }];
+    let part = vec![Part::new("DeliveryOptimization".to_owned(), bytes)];
     Some(large("delivery", Risk::Costs, words, bytes, part, Plan::DiskCleanup(vec!["Delivery Optimization Files"])))
 }
 

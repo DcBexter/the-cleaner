@@ -107,8 +107,8 @@ fn amount(finding: &Finding, german: bool) -> String {
     }
 }
 
-fn german(cx: &Context) -> bool {
-    !cx.var("LANG").is_some_and(|lang| lang.starts_with("en"))
+fn german() -> bool {
+    !std::env::var("LANG").is_ok_and(|lang| lang.starts_with("en"))
 }
 
 fn human(bytes: u64) -> String {
@@ -182,7 +182,7 @@ fn print_report(report: &Report, json: bool, german: bool) -> Result<(), String>
 
 fn run(args: Args) -> Result<(), String> {
     let cx = Context::new();
-    let german = german(&cx);
+    let german = german();
     // Damaged or missing settings hold nothing up, the defaults apply.
     let settings = match Settings::file().map(|file| Settings::load(&file)) {
         Some(Err(_)) => Settings::unread(),

@@ -11,7 +11,8 @@ area = "system"
 risk = "safe"
 what = ["Temporäre Dateien von Programmen, die älter als einen Tag sind", "Temporary files of programs that are older than one day"]
 after = ["Programme legen neue Dateien an, wenn sie sie brauchen.", "Programs create new files when they need them."]
-windows = ["%TEMP%"]
+# Both: whoever moved %TEMP% still has the usual folder, and some programs only know that one.
+windows = ["%TEMP%", "%LOCALAPPDATA%/Temp"]
 min_age_days = 1
 source = "https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-gettemppathw"
 

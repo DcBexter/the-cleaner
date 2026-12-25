@@ -342,6 +342,73 @@ fn may_delete_key(key: &str) -> bool {
     listed(KEYS, &parts) || of_a_program(&parts, true) || is_trace(&parts, None)
 }
 
+/// A file type or a kind of link of a program, such as `Player.mp3`: a key right below `Software\Classes`. Not on the list,
+/// because its name does not say whose it is. It only goes when nothing in it works any more, see [`commands_of_type`].
+pub(crate) fn is_type(key: &str) -> bool {
+    split(key).is_some_and(|parts| {
+        parts.len() == 4
+            && parts[1..3] == ["software", "classes"].map(str::to_owned)
+            && !parts[3].starts_with('.')
+            && !SYSTEM_TYPES.contains(&parts[3].as_str())
+            && !SYSTEM_PLACES.contains(&parts[3].as_str())
+    })
+}
+
+/// Values that say: this entry of a menu is not started by its command.
+#[cfg(any(windows, test))]
+pub(crate) const OTHER_WAYS: &[&str] =
+    &["ExplorerCommandHandler", "SubCommands", "ExtendedSubCommandsKey", "CommandStateHandler"];
+
+/// The commands of a file type, one for each entry below `shell`, and the classes that take files for it. `None` when
+/// there is more to it than commands and a picture, or when one of them is started another way.
+#[cfg(any(windows, test))]
+pub(crate) fn commands_of_type(tree: &[SavedKey]) -> Option<(Vec<String>, Vec<String>)> {
+    let top = tree.first()?.key.len();
+    let (mut commands, mut drops) = (Vec::new(), Vec::new());
+    let mut verbs = 0;
+    for saved in tree {
+        let below = saved.key.get(top..)?.to_lowercase();
+        let has = |name: &str| saved.values.iter().any(|(value, _)| value.eq_ignore_ascii_case(name));
+        match below.split('\\').skip(1).collect::<Vec<_>>()[..] {
+            [] | ["defaulticon"] | ["shell"] => {}
+            ["shell", _] if !OTHER_WAYS.iter().any(|name| has(name)) => verbs += 1,
+            ["shell", _, "command"] if !has("DelegateExecute") => {
+                commands.extend(saved.values.iter().find(|(name, _)| name.is_empty()).map(|(_, data)| text_of(data)));
+            }
+            // A class that takes the files, on top of the command
+            ["shell", _, "droptarget"] => {
+                let class = saved.values.iter().find(|(name, _)| name.eq_ignore_ascii_case("Clsid"))?;
+                drops.push(text_of(&class.1));
+            }
+            // Old programs were told by message what to do. Without the program nobody listens.
+            ["shell", _, "ddeexec", ..] => {}
+            _ => return None,
+        }
+    }
+    let complete = commands.len() == verbs;
+    // Often the same for all entries
+    for list in [&mut commands, &mut drops] {
+        list.sort();
+        list.dedup();
+    }
+    complete.then_some((commands, drops))
+}
+
+/// The programs and libraries a class names, as command lines, wherever it is registered.
+#[cfg(windows)]
+pub(crate) fn commands_of_class(class: &str) -> Result<Vec<String>, Text> {
+    let mut commands = Vec::new();
+    for list in [r"HKLM\SOFTWARE\Classes", r"HKCU\Software\Classes"] {
+        for view in ["CLSID", r"WOW6432Node\CLSID"] {
+            for (server, library) in [("LocalServer32", false), ("InprocServer32", true)] {
+                let line = value(&format!(r"{list}\{view}\{class}\{server}"), "")?.map(|data| text_of(&data));
+                commands.extend(line.map(|line| if library { format!("\"{line}\"") } else { line }));
+            }
+        }
+    }
+    Ok(commands)
+}
+
 /// A COM class. The key only has a number, so [`serves_windows`] has to look inside.
 pub(crate) fn is_class(key: &str) -> bool {
     split(key)
@@ -1063,6 +1130,48 @@ mod tests {
 
     fn key(key: &str) -> bool {
         allowed(&Change::RegKey { key: key.to_owned() }).is_ok()
+    }
+
+    /// A type is not on the list, its name says nothing. What is in it decides.
+    #[test]
+    fn a_file_type_is_only_commands_and_a_picture() {
+        assert!(is_type(r"HKLM\SOFTWARE\Classes\Player.mp3") && is_type(r"HKCU\Software\Classes\player"));
+        assert!(!key(r"HKLM\SOFTWARE\Classes\Player.mp3"), "only after a look into it");
+        for other in [r"Classes\.mp3", r"Classes\exefile", r"Classes\Directory", r"Classes\Player.mp3\shell", "Player"]
+        {
+            assert!(!is_type(&format!(r"HKLM\SOFTWARE\{other}")), "{other}");
+        }
+        let tree = |keys: &[(&str, &str, &str)]| {
+            let saved = |(below, name, text): &(&str, &str, &str)| {
+                let data = RegData { kind: 1, data: text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+                SavedKey {
+                    key: format!(r"HKLM\SOFTWARE\Classes\Player{below}"),
+                    values: vec![((*name).into(), data)],
+                    rights: None,
+                }
+            };
+            keys.iter().map(saved).collect::<Vec<_>>()
+        };
+        let mut keys = vec![
+            ("", "", "Player"),
+            (r"\DefaultIcon", "", "x.dll,1"),
+            (r"\Shell", "", "open"),
+            (r"\Shell\open", "Icon", "x"),
+            (r"\Shell\open\Command", "", "x.exe %1"),
+        ];
+        assert_eq!(commands_of_type(&tree(&keys)), Some((vec!["x.exe %1".into()], vec![])));
+        keys.push((r"\shell\open\DropTarget", "Clsid", "{1}"));
+        assert_eq!(commands_of_type(&tree(&keys)), Some((vec!["x.exe %1".into()], vec!["{1}".into()])));
+        for more in [
+            (r"\shellex\IconHandler", "", "{2}"),
+            (r"\CLSID", "", "{2}"),
+            (r"\shell\print", "", "an entry without a command"),
+            (r"\shell\open", "ExplorerCommandHandler", "{2}"),
+            (r"\shell\open\command", "DelegateExecute", "{2}"),
+        ] {
+            let keys: Vec<_> = keys.iter().copied().chain([more]).collect();
+            assert_eq!(commands_of_type(&tree(&keys)), None, "{more:?}");
+        }
     }
 
     #[test]

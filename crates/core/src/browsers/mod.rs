@@ -445,7 +445,7 @@ fn whole(folder: PathBuf) -> FileSet {
 fn build(cx: &Context, job: &Job, install: &Install, profile: Option<&Profile>, keep: &Keep) -> Option<Finding> {
     let chromium = install.browser.engine == Engine::Chromium;
     let kind = job.kind;
-    let Some(profile) = profile else { return files(kind, install, None, job.sets.clone(), keep) };
+    let Some(profile) = profile else { return files(cx, kind, install, None, job.sets.clone(), keep) };
     let list = match (kind, chromium) {
         (Kind::History, true) => traces::chromium_history(&install.data, &profile.data),
         (Kind::History, false) => traces::firefox_history(&profile.data),
@@ -461,7 +461,7 @@ fn build(cx: &Context, job: &Job, install: &Install, profile: Option<&Profile>, 
             let list = vec![traces::firefox_storage(&profile.data, job.sets.clone())];
             return data(cx, kind, install, profile, keep, list);
         }
-        _ => return files(kind, install, Some(profile), job.sets.clone(), keep),
+        _ => return files(cx, kind, install, Some(profile), job.sets.clone(), keep),
     };
     rows(cx, kind, install, profile, keep, list.into_iter().filter(|rows| sweep::rows::exists(&rows.db)).collect())
 }
@@ -522,7 +522,7 @@ fn data(
 ) -> Option<Finding> {
     let (mut bytes, mut count, mut trouble) = (0, 0, None);
     for rows in &mut list {
-        let found = sweep::files::measure_all(std::mem::take(&mut rows.files));
+        let found = sweep::files::measure_all(cx, std::mem::take(&mut rows.files));
         rows.files = found.sets;
         bytes += found.bytes;
         count += found.count;
@@ -544,8 +544,15 @@ fn data(
     Some(finding.measured(bytes, count, Vec::new()))
 }
 
-fn files(kind: Kind, install: &Install, profile: Option<&Profile>, sets: Vec<FileSet>, keep: &Keep) -> Option<Finding> {
-    let found = sweep::files::measure_all(sets);
+fn files(
+    cx: &Context,
+    kind: Kind,
+    install: &Install,
+    profile: Option<&Profile>,
+    sets: Vec<FileSet>,
+    keep: &Keep,
+) -> Option<Finding> {
+    let found = sweep::files::measure_all(cx, sets);
     if found.count == 0 {
         return None;
     }

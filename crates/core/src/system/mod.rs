@@ -9,8 +9,6 @@ mod os;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod os;
-#[cfg(windows)]
-pub(crate) mod reg;
 #[cfg(unix)]
 pub(crate) use os::{ask_with, compare};
 #[cfg(all(windows, test))]
@@ -103,7 +101,7 @@ mod tests {
     /// Nobody can see it anywhere else, and the text asks to read the list.
     #[test]
     fn everything_a_command_removes_is_named() {
-        let parts = (0..120).map(|nr| Part { name: format!("lib{nr}"), bytes: nr }).collect();
+        let parts = (0..120).map(|nr| Part::new(format!("lib{nr}"), nr)).collect();
         let words = Words { title: Text::same("x"), what: Text::same("x"), after: Text::same("x"), source: "x" };
         let finding = large("x", Risk::Touchy, words, 1, parts, Plan::Command(Vec::new()));
         assert_eq!((finding.count, finding.parts.len(), finding.parts[0].bytes), (120, 120, 119));

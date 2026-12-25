@@ -403,7 +403,7 @@ fn plan(cx: &Context, rules: &Rules, entry: &Entry) -> Vec<Finding> {
             let risk = over.and_then(|o| o.risk).or(class.map(|c| c.risk)).unwrap_or(Risk::Touchy);
             let area = class.map_or(Area::Programs, |c| c.area);
             let id = if multi { format!("winapp2:{}#{nr}", entry.name) } else { format!("winapp2:{}", entry.name) };
-            let mut finding = Finding::of_files(&id, area, risk, Text::same(&title), what, after, sets)?;
+            let mut finding = Finding::of_files(cx, &id, area, risk, Text::same(&title), what, after, sets)?;
             finding.source = Some(format!("Winapp2: {}", entry.name));
             Some(if reviewed { finding } else { finding.unreviewed() })
         })

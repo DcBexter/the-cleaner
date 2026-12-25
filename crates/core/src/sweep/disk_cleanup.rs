@@ -22,12 +22,10 @@ pub(super) fn run(parts: &[&'static str], progress: &Progress) -> Outcome {
 #[cfg(windows)]
 mod win {
     use super::Outcome;
+    use crate::orphans::{Key, wide};
     use crate::progress::Progress;
     use crate::sweep::failed;
-    use crate::system::{
-        self,
-        reg::{Key, wide},
-    };
+    use crate::system;
     use crate::text::{Text, t};
     use windows::Win32::Foundation::E_ABORT;
     use windows::Win32::System::Com::{

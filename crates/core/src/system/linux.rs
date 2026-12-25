@@ -259,7 +259,7 @@ fn files_in(folder: &Path, goes: &(dyn Fn(&str) -> bool + Sync)) -> Option<Part>
         Go::Into
     });
     let bytes = bytes.into_inner().unwrap_or_else(|e| e.into_inner());
-    (bytes > 0).then(|| Part { name: folder.display().to_string(), bytes })
+    (bytes > 0).then(|| Part::new(folder.display().to_string(), bytes))
 }
 
 // --- packages nobody needs any more ---
@@ -283,7 +283,7 @@ fn unneeded(manager: Manager) -> Vec<Finding> {
             // prints the escaped one as it is.
             let args = ["-q", "-C", "repoquery", "--unneeded", "--qf", "%{name}.%{arch}\t%{installsize}\n"];
             let all = sizes(&ask("/usr/bin/dnf", &args).unwrap_or_default(), 1);
-            all.into_iter().map(|(name, bytes)| Part { name, bytes }).collect()
+            all.into_iter().map(|(name, bytes)| Part::new(name, bytes)).collect()
         }
         Manager::Zypper => {
             // Only what is installed counts for this, reading the lists of all repositories would take seconds.
@@ -309,13 +309,13 @@ fn unneeded(manager: Manager) -> Vec<Finding> {
             // -p only prints what would go, with everything that only these packages needed.
             let args: Vec<&str> = ["-Rsp", "--print-format", "%n\t%s"].into_iter().chain(top).collect();
             let all = sizes(&ask("/usr/bin/pacman", &args).unwrap_or_default(), 1);
-            all.into_iter().map(|(name, bytes)| Part { name, bytes }).collect()
+            all.into_iter().map(|(name, bytes)| Part::new(name, bytes)).collect()
         }
         Manager::Xbps => {
             let names = ask("/usr/bin/xbps-query", &["-O"]).unwrap_or_default();
             // `name-1.2_3`, and only the name is taken by the other questions.
             let names = names.lines().filter_map(|line| line.trim().rsplit_once('-').map(|(name, _)| name.to_owned()));
-            names.map(|name| Part { bytes: void_size(&name), name }).collect()
+            names.map(|name| Part::new(&name, void_size(&name))).collect()
         }
         Manager::Portage => {
             let text = ask("/usr/bin/emerge", &["--pretend", "--quiet", "--color=n", "--depclean"]);
@@ -324,7 +324,7 @@ fn unneeded(manager: Manager) -> Vec<Finding> {
                 let file = Path::new("/var/db/pkg").join(name.trim_start_matches('=')).join("SIZE");
                 fs::read_to_string(file).ok().and_then(|text| text.trim().parse().ok()).unwrap_or(0)
             };
-            names.into_iter().map(|name| Part { bytes: size(&name), name }).collect()
+            names.into_iter().map(|name| Part::new(&name, size(&name))).collect()
         }
     };
     parts.retain(|part| is_name(&part.name));
@@ -364,7 +364,7 @@ fn unneeded(manager: Manager) -> Vec<Finding> {
 /// Every name with its size. One that the answer does not name has size 0, it is still removed.
 fn named(names: Vec<String>, answer: &str, unit: u64) -> Vec<Part> {
     let sizes = sizes(answer, unit);
-    names.into_iter().map(|name| Part { bytes: sizes.get(&name).copied().unwrap_or(0), name }).collect()
+    names.into_iter().map(|name| Part::new(&name, sizes.get(&name).copied().unwrap_or(0))).collect()
 }
 
 /// `Remv libaa1 [1.4p5-51.1]` from `apt-get -s autoremove`
@@ -559,7 +559,7 @@ fn old_kernels(manager: Manager) -> Option<Finding> {
                 let boot = files_in(Path::new("/boot"), &|name| {
                     name.ends_with(&format!("-{version}")) || name.contains(&format!("-{version}."))
                 });
-                Part { name: (*version).to_owned(), bytes: modules.bytes + boot.map_or(0, |part| part.bytes) }
+                Part::new((*version).to_owned(), modules.bytes + boot.map_or(0, |part| part.bytes))
             };
             let parts: Vec<Part> = old.iter().map(part).collect();
             let args: Vec<&str> = ["rm"].into_iter().chain(old.iter().copied()).collect();
@@ -610,7 +610,7 @@ fn old_rpm_kernels(list: &str, drivers: &str, running: &str) -> (usize, Vec<Part
     let mut parts: Vec<Part> = packages
         .iter()
         .filter(|(_, version, _)| gone.contains(&without_arch(version)))
-        .map(|(name, version, bytes)| Part { name: format!("{name}-{version}"), bytes: *bytes })
+        .map(|(name, version, bytes)| Part::new(format!("{name}-{version}"), *bytes))
         .collect();
     let driver = |line: &str| {
         let mut columns = line.split('\t');
@@ -618,7 +618,7 @@ fn old_rpm_kernels(list: &str, drivers: &str, running: &str) -> (usize, Vec<Part
         let needs =
             |version: &String| columns.clone().any(|need| need.strip_prefix(UNAME) == Some(&format!(" {version}")));
         let name = format!("{name}-{version}");
-        (old.iter().any(needs) && is_name(&name)).then(|| Some(Part { name, bytes: size.parse().ok()? }))?
+        (old.iter().any(needs) && is_name(&name)).then(|| Some(Part::new(name, size.parse().ok()?)))?
     };
     for part in drivers.lines().filter_map(driver) {
         // The modules of the kernel itself need it as well.
@@ -645,7 +645,7 @@ fn flatpak(folder: &Path, system: bool) -> Option<Finding> {
             // The folder between them is the kind of processor.
             let versions = fs::read_dir(runtimes.join(&id)).into_iter().flatten().flatten();
             let size = |folder: PathBuf| files::measure(&folder, &AtomicBool::new(false)).bytes;
-            Part { bytes: versions.map(|arch| size(arch.path().join(&branch))).sum(), name: format!("{id} {branch}") }
+            Part::new(format!("{id} {branch}"), versions.map(|arch| size(arch.path().join(&branch))).sum())
         })
         .collect();
     if parts.is_empty() {
@@ -694,7 +694,7 @@ fn snaps() -> Option<Finding> {
         .iter()
         .map(|(name, revision)| {
             let file = format!("/var/lib/snapd/snaps/{name}_{revision}.snap");
-            Part { name: format!("{name} ({revision})"), bytes: fs::metadata(file).map_or(0, |meta| meta.len()) }
+            Part::new(format!("{name} ({revision})"), fs::metadata(file).map_or(0, |meta| meta.len()))
         })
         .collect();
     let words = Words {
@@ -749,7 +749,7 @@ fn journal(folder: &Path) -> Option<Finding> {
         after: t("Ältere Vorfälle lassen sich nicht mehr nachlesen.", "Older incidents can no longer be looked up."),
         source: "https://www.freedesktop.org/software/systemd/man/latest/journalctl.html",
     };
-    let part = vec![Part { name: folder.display().to_string(), bytes }];
+    let part = vec![Part::new(folder.display().to_string(), bytes)];
     // Only closed files can go, so the open ones are closed first.
     let shrink = command("/usr/bin/journalctl", &["--rotate", &format!("--vacuum-size={}M", JOURNAL_KEEPS >> 20)]);
     Some(large("journal", Risk::Costs, words, bytes, part, Plan::Command(vec![shrink])))
@@ -848,7 +848,7 @@ mod tests {
 
     #[test]
     fn the_parts_of_a_kernel_are_never_offered_apart() {
-        let of = |names: &[&str]| names.iter().map(|n| Part { name: (*n).to_owned(), bytes: 1 }).collect::<Vec<_>>();
+        let of = |names: &[&str]| names.iter().map(|n| Part::new((*n).to_owned(), 1)).collect::<Vec<_>>();
         let names = |parts: &[Part]| parts.iter().map(|part| part.name.clone()).collect::<Vec<_>>();
         let have = |list: &[&str]| list.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
         let all = ["jq", "linux-base", "linux-image-7.0.0-43-generic", "linux-main-modules-zfs-7.0.0-43-generic"];
