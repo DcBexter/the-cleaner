@@ -1,263 +1,523 @@
-# Build- und Cache-Ordner in Projekten. Nur mit Beleg daneben (marker) angefasst.
+# Build and cache folders of projects. Read by crates/core/src/dev/projects.rs.
+#
+# marker   One of these lies in the project folder (`*` and subfolders allowed, `../` looks further up). Required.
+# folders  These folders beside it go, as a whole. `**/name` means anywhere in the project.
+# proof    One of these must lie in the folder that goes. Without proof the marker alone has to be enough.
+# busy     While one of these programs runs, nothing is deleted (names without .exe).
+# repos    The tool itself puts Git repositories in there. Otherwise a folder with a repository inside is never offered.
+# risk     safe: the next build or start makes it again by itself. Only this is ever ticked, after 14 quiet days.
+#          costs: has to be installed, downloaded or built by hand before the project runs again.
+#          touchy: may hold something of your own.
+# The first rule that takes a folder wins.
 
 [[project]]
 title = "Rust"
 marker = ["Cargo.toml"]
 folders = ["target"]
-proof = ["CACHEDIR.TAG"]
-risk = "costs"
-after = ["Der nächste Build kompiliert das Projekt komplett neu.", "The next build compiles the whole project again."]
-
-[[project]]
-title = "AWS SAM"
-marker = ["template.yaml"]
-folders = [".aws-sam"]
+proof = ["CACHEDIR.TAG", ".rustc_info.json"]
+busy = ["cargo", "rustc"]
 risk = "safe"
-after = ["sam build erzeugt den Ordner neu.", "sam build creates the folder again."]
+after = ["Der nächste Build kompiliert das Projekt komplett neu und dauert länger.", "The next build compiles the whole project again and takes longer."]
 
 [[project]]
-title = "vcpkg (CMake)"
-marker = ["vcpkg.json"]
-folders = ["build/vcpkg_installed"]
+title = "Node"
+# Only beside a lock file: a finished program may come with node_modules too, and would not run without it.
+marker = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "../../package-lock.json", "../../yarn.lock", "../../pnpm-lock.yaml", "../../bun.lock"]
+folders = ["node_modules"]
 risk = "costs"
-after = ["Der nächste CMake-Lauf installiert die Bibliotheken neu.", "The next CMake run installs the libraries again."]
-
-[[project]]
-title = "Vite"
-marker = ["package.json"]
-folders = ["node_modules/.vite"]
-risk = "safe"
-after = ["Vite bündelt die Abhängigkeiten beim nächsten Start neu.", "Vite bundles the dependencies again on the next start."]
-
-[[project]]
-title = "Turborepo"
-marker = ["turbo.json"]
-folders = [".turbo/cache"]
-risk = "safe"
-after = ["Tasks laufen beim nächsten turbo run vollständig, also langsamer.", "Tasks run in full on the next turbo run, so slower."]
-
-[[project]]
-title = "Ruff"
-marker = ["pyproject.toml"]
-folders = [".ruff_cache"]
-risk = "safe"
-after = ["Ruff prüft beim nächsten Lauf alles neu.", "Ruff checks everything again on the next run."]
-
-[[project]]
-title = "pytest"
-marker = ["pyproject.toml"]
-folders = [".pytest_cache"]
-risk = "safe"
-after = ["Der Cache füllt sich beim nächsten Lauf neu.", "The cache fills up again on the next run."]
-
-[[project]]
-title = "Terraform"
-marker = [".terraform.lock.hcl"]
-folders = [".terraform"]
-risk = "costs"
-after = ["terraform init lädt die Anbieter-Plugins neu. Die Angabe des Backends geht verloren und muss neu gesetzt werden.", "terraform init loads the provider plugins again. The backend setting is lost and must be set again."]
-
-[[project]]
-title = "Maven"
-marker = ["pom.xml"]
-folders = ["target"]
-risk = "costs"
-after = ["Der nächste Maven-Lauf baut das Projekt neu.", "The next Maven run builds the project again."]
-
-[[project]]
-title = "Gradle"
-marker = ["build.gradle", "build.gradle.kts"]
-folders = ["build", ".gradle"]
-risk = "costs"
-after = ["Der nächste Gradle-Lauf baut das Projekt neu.", "The next Gradle run builds the project again."]
-
-[[project]]
-title = ".NET"
-marker = ["*.csproj"]
-folders = ["bin", "obj"]
-risk = "safe"
-after = ["dotnet build erzeugt die Ordner neu.", "dotnet build creates the folders again."]
-
-[[project]]
-title = "CMake"
-marker = ["CMakeCache.txt"]
-folders = ["CMakeFiles"]
-risk = "costs"
-after = ["Der nächste CMake-Lauf prüft alles neu.", "The next CMake run checks everything again."]
-
-[[project]]
-title = "Unity"
-marker = ["ProjectSettings/ProjectVersion.txt"]
-folders = ["Library", "Temp"]
-risk = "costs"
-after = ["Unity importiert die Assets beim nächsten Öffnen neu.", "Unity imports the assets again on the next open."]
-
-[[project]]
-title = "Unreal Engine"
-marker = ["*.uproject"]
-folders = ["Intermediate", "DerivedDataCache", "Binaries", "Saved/Logs"]
-risk = "costs"
-after = ["Die Engine erzeugt die Ordner beim nächsten Build neu.", "The engine creates the folders again on the next build."]
-
-[[project]]
-title = "Flutter"
-marker = ["pubspec.yaml"]
-folders = ["build", ".dart_tool"]
-risk = "costs"
-after = ["flutter pub get und der nächste Build erzeugen sie neu.", "flutter pub get and the next build create them again."]
-
-[[project]]
-title = "PHP Composer"
-marker = ["composer.json"]
-folders = ["vendor"]
-proof = ["autoload.php"]
-risk = "costs"
-after = ["composer install lädt die Pakete neu.", "composer install loads the packages again."]
-
-[[project]]
-title = "Ruby Bundler"
-marker = ["Gemfile"]
-folders = ["vendor/bundle"]
-risk = "costs"
-after = ["bundle install lädt die Gems neu.", "bundle install loads the gems again."]
-
-[[project]]
-title = "Elixir Mix"
-marker = ["mix.exs"]
-folders = ["_build", "deps"]
-risk = "costs"
-after = ["mix deps.get und mix compile bauen sie neu.", "mix deps.get and mix compile rebuild them."]
-
-[[project]]
-title = "Haskell Stack"
-marker = ["stack.yaml"]
-folders = [".stack-work"]
-risk = "costs"
-after = ["stack build baut das Projekt neu.", "stack build rebuilds the project."]
-
-[[project]]
-title = "Haskell Cabal"
-marker = ["*.cabal"]
-folders = ["dist-newstyle"]
-risk = "costs"
-after = ["cabal build baut das Projekt neu.", "cabal build rebuilds the project."]
-
-[[project]]
-title = "Zig"
-marker = ["build.zig"]
-folders = ["zig-cache"]
-risk = "safe"
-after = ["Der nächste zig build baut neu.", "The next zig build rebuilds."]
-
-[[project]]
-title = "Swift Package Manager"
-marker = ["Package.swift"]
-folders = [".build"]
-risk = "costs"
-after = ["swift build baut das Paket neu.", "swift build rebuilds the package."]
-
-[[project]]
-title = "Godot"
-marker = ["project.godot"]
-folders = [".godot"]
-risk = "costs"
-after = ["Godot importiert die Ressourcen beim nächsten Öffnen neu.", "Godot imports the resources again on the next open."]
+after = ["Vor dem nächsten Start müssen die Pakete neu installiert werden, zum Beispiel mit „npm install“.", "Before the next start the packages must be installed again, for example with “npm install”."]
 
 [[project]]
 title = "Next.js"
-marker = ["package.json"]
+marker = ["next.config.*"]
 folders = [".next"]
-risk = "safe"
-after = ["next build und next dev erzeugen den Ordner neu.", "next build and next dev create the folder again."]
+proof = ["cache", "server", "BUILD_ID", "dev", "trace"]
+risk = "costs"
+after = ["„next dev“ baut neu. „next start“ braucht vorher „next build“.", "“next dev” builds again. “next start” needs “next build” first."]
 
 [[project]]
 title = "Nuxt"
-marker = ["nuxt.config.ts", "nuxt.config.js"]
-folders = [".nuxt", ".output"]
+marker = ["nuxt.config.*"]
+folders = [".nuxt"]
 risk = "safe"
-after = ["nuxt dev und nuxt build erzeugen sie neu.", "nuxt dev and nuxt build create them again."]
+after = ["„nuxt dev“ und „nuxt build“ erzeugen den Ordner neu.", "“nuxt dev” and “nuxt build” create the folder again."]
+
+[[project]]
+title = "Nuxt"
+marker = ["nuxt.config.*"]
+folders = [".output"]
+proof = ["nitro.json"]
+risk = "costs"
+after = ["Das fertige Programm entsteht erst mit „nuxt build“ wieder.", "The finished program only comes back with “nuxt build”."]
 
 [[project]]
 title = "SvelteKit"
-marker = ["svelte.config.js"]
+marker = ["svelte.config.*"]
 folders = [".svelte-kit"]
 risk = "safe"
 after = ["Der nächste Start erzeugt den Ordner neu.", "The next start creates the folder again."]
+
+[[project]]
+title = "Astro"
+marker = ["astro.config.*"]
+folders = [".astro"]
+risk = "safe"
+after = ["Der nächste Start erzeugt den Ordner neu.", "The next start creates the folder again."]
+
+[[project]]
+title = "Docusaurus"
+marker = ["docusaurus.config.*"]
+folders = [".docusaurus"]
+risk = "safe"
+after = ["Der nächste Start erzeugt den Ordner neu.", "The next start creates the folder again."]
+
+[[project]]
+title = "Gatsby"
+marker = ["gatsby-config.*"]
+folders = [".cache"]
+risk = "safe"
+after = ["Der nächste Lauf baut die Seite komplett neu.", "The next run builds the whole site again."]
 
 [[project]]
 title = "Parcel"
 marker = ["package.json"]
 folders = [".parcel-cache"]
 risk = "safe"
-after = ["Parcel baut beim nächsten Lauf neu.", "Parcel builds again on the next run."]
+after = ["Parcel baut beim nächsten Lauf alles neu.", "Parcel builds everything again on the next run."]
+
+[[project]]
+title = "Vite"
+marker = ["package.json"]
+folders = ["node_modules/.vite", ".vite"]
+proof = ["deps", "deps_ssr", "vitest", "manifest.json"]
+risk = "safe"
+after = ["Vite bündelt die Abhängigkeiten beim nächsten Start neu.", "Vite bundles the dependencies again on the next start."]
+
+[[project]]
+title = "Webpack, Babel"
+marker = ["package.json"]
+folders = ["node_modules/.cache"]
+risk = "safe"
+after = ["Der nächste Build ist einmal langsamer.", "The next build is slower once."]
 
 [[project]]
 title = "Angular"
 marker = ["angular.json"]
 folders = [".angular/cache"]
 risk = "safe"
-after = ["Der Angular-Cache füllt sich beim nächsten Lauf neu.", "The Angular cache fills up again on the next run."]
+after = ["Der nächste Build ist einmal langsamer.", "The next build is slower once."]
 
 [[project]]
-title = "Python virtualenv"
-marker = ["requirements.txt", "pyproject.toml"]
+title = "Turborepo"
+marker = ["turbo.json", "turbo.jsonc"]
+folders = [".turbo"]
+risk = "safe"
+after = ["Der nächste Lauf führt alle Aufgaben wieder aus.", "The next run does all tasks again."]
+
+[[project]]
+title = "Nx"
+marker = ["nx.json"]
+folders = [".nx/cache", ".nx/workspace-data"]
+risk = "safe"
+after = ["Der nächste Lauf führt alle Aufgaben wieder aus.", "The next run does all tasks again."]
+
+[[project]]
+title = "Rush"
+marker = ["rush.json"]
+folders = ["common/temp"]
+risk = "costs"
+after = ["„rush install“ lädt die Pakete neu.", "“rush install” loads the packages again."]
+
+[[project]]
+title = ".NET"
+marker = ["*.csproj", "*.fsproj", "*.vbproj"]
+folders = ["obj"]
+proof = ["project.assets.json", "*.nuget.g.props", "*.nuget.dgspec.json", "Debug", "Release"]
+busy = ["msbuild"]
+risk = "safe"
+after = ["Der nächste Build erzeugt den Ordner neu.", "The next build creates the folder again."]
+
+[[project]]
+title = ".NET"
+marker = ["*.csproj", "*.fsproj", "*.vbproj"]
+folders = ["bin/Debug", "bin/Release", "bin/x64/Debug", "bin/x64/Release"]
+busy = ["msbuild"]
+risk = "safe"
+after = ["Der nächste Build erzeugt die Programme neu.", "The next build creates the programs again."]
+
+[[project]]
+title = "NuGet"
+marker = ["*.sln", "*.slnx"]
+folders = ["packages"]
+proof = ["repositories.config", "*/*.nupkg"]
+busy = ["msbuild"]
+risk = "costs"
+after = ["„nuget restore“ lädt die Pakete neu.", "“nuget restore” loads the packages again."]
+
+[[project]]
+title = "Visual C++"
+marker = ["*.vcxproj"]
+folders = ["Debug", "Release", "x64", "ARM64", "Win32"]
+proof = ["*.tlog", "*/*.tlog", "*/*/*.tlog"]
+busy = ["msbuild", "cl"]
+risk = "safe"
+after = ["Der nächste Build erzeugt alles neu.", "The next build creates everything again."]
+
+[[project]]
+title = "Maven"
+marker = ["pom.xml"]
+folders = ["target"]
+proof = ["classes", "test-classes", "maven-status", "maven-archiver", "surefire-reports", "generated-sources"]
+risk = "safe"
+after = ["Der nächste Maven-Lauf baut das Projekt neu.", "The next Maven run builds the project again."]
+
+[[project]]
+title = "Gradle"
+marker = ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]
+folders = ["build"]
+proof = ["classes", "libs", "tmp", "intermediates", "generated", "resources", "kotlin", "outputs", "reports"]
+risk = "safe"
+after = ["Der nächste Gradle-Lauf baut das Projekt neu.", "The next Gradle run builds the project again."]
+
+[[project]]
+title = "Gradle"
+marker = ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]
+folders = [".gradle", ".kotlin", ".cxx", ".externalNativeBuild"]
+risk = "safe"
+after = ["Der nächste Gradle-Lauf prüft alles neu.", "The next Gradle run checks everything again."]
+
+[[project]]
+title = "Scala (sbt)"
+marker = ["build.sbt"]
+folders = ["target", "project/target", "project/project"]
+proof = ["streams", "scala-*", "global-logging", "target", "config-classes", "task-temp-directory"]
+risk = "safe"
+after = ["Der nächste sbt-Lauf baut das Projekt neu.", "The next sbt run builds the project again."]
+
+[[project]]
+title = "Scala (Mill)"
+marker = ["build.mill", "build.mill.scala", "build.sc"]
+folders = ["out"]
+proof = ["mill-*"]
+risk = "safe"
+after = ["Der nächste Mill-Lauf baut das Projekt neu.", "The next Mill run builds the project again."]
+
+[[project]]
+title = "Clojure"
+marker = ["deps.edn", "shadow-cljs.edn"]
+folders = [".cpcache", ".shadow-cljs"]
+risk = "safe"
+after = ["Der nächste Start rechnet die Abhängigkeiten neu aus.", "The next start works out the dependencies again."]
+
+[[project]]
+title = "Clojure (Leiningen)"
+marker = ["project.clj"]
+folders = ["target"]
+proof = ["classes", "stale", "default", "base+system+user+dev"]
+risk = "safe"
+after = ["Der nächste Lauf baut das Projekt neu.", "The next run builds the project again."]
+
+[[project]]
+title = "CMake"
+marker = ["CMakeLists.txt"]
+folders = ["build", "build-*", "build_*", "cmake-build-*", "out", "_build", "builds"]
+proof = ["CMakeCache.txt", "*/CMakeCache.txt", "*/*/CMakeCache.txt"]
+busy = ["cmake", "ninja"]
+repos = true
+risk = "safe"
+after = ["Der nächste Build richtet alles neu ein und kompiliert von vorn.", "The next build sets everything up again and compiles from scratch."]
+
+[[project]]
+title = "CMake"
+marker = ["CMakeCache.txt"]
+folders = ["CMakeFiles"]
+busy = ["cmake", "ninja"]
+risk = "safe"
+after = ["Der nächste CMake-Lauf prüft und kompiliert alles neu.", "The next CMake run checks and compiles everything again."]
+
+[[project]]
+title = "Meson"
+marker = ["meson.build"]
+folders = ["build", "builddir", "build-*", "_build"]
+proof = ["meson-private"]
+busy = ["meson", "ninja"]
+risk = "costs"
+after = ["„meson setup“ legt den Ordner neu an. Eigene Einstellungen dafür müssen Sie neu angeben.", "“meson setup” creates the folder again. You have to give your own options for it again."]
+
+[[project]]
+title = "vcpkg"
+marker = ["vcpkg.json"]
+folders = ["vcpkg_installed"]
+proof = ["vcpkg"]
+risk = "costs"
+after = ["Der nächste Build installiert die Bibliotheken neu.", "The next build installs the libraries again."]
+
+[[project]]
+title = "vcpkg"
+marker = [".vcpkg-root"]
+folders = ["buildtrees", "packages", "downloads"]
+busy = ["vcpkg"]
+repos = true
+risk = "costs"
+after = ["vcpkg lädt und baut Pakete bei Bedarf neu. Installierte Bibliotheken bleiben.", "vcpkg loads and builds packages again when needed. Installed libraries stay."]
+
+[[project]]
+title = "Unity"
+marker = ["ProjectSettings/ProjectVersion.txt"]
+folders = ["Library", "Temp", "Obj", "Logs"]
+busy = ["unity"]
+repos = true
+risk = "costs"
+after = ["Unity importiert beim nächsten Öffnen alles neu. Das kann bei großen Projekten sehr lange dauern.", "Unity imports everything again on the next open. With large projects this can take very long."]
+
+[[project]]
+title = "Unreal Engine"
+marker = ["*.uproject"]
+folders = ["Intermediate", "DerivedDataCache", "Saved/Logs", "Saved/Crashes"]
+busy = ["unrealeditor", "ue4editor"]
+risk = "costs"
+after = ["Der nächste Start kompiliert Shader und Projekt neu.", "The next start compiles shaders and the project again."]
+
+[[project]]
+title = "Unreal Engine"
+# Only with source code: bought plugins and projects without it cannot be built again.
+marker = ["Source/*.Target.cs"]
+folders = ["Binaries"]
+busy = ["unrealeditor", "ue4editor"]
+risk = "costs"
+after = ["Das Projekt muss vor dem nächsten Start neu gebaut werden.", "The project must be built again before the next start."]
+
+[[project]]
+title = "Godot"
+marker = ["project.godot"]
+folders = [".godot", ".import"]
+busy = ["godot"]
+risk = "safe"
+after = ["Godot importiert beim nächsten Öffnen alles neu.", "Godot imports everything again on the next open."]
+
+[[project]]
+title = "Flutter, Dart"
+marker = ["pubspec.yaml"]
+folders = [".dart_tool"]
+risk = "safe"
+after = ["„flutter run“ erzeugt den Ordner neu.", "“flutter run” creates the folder again."]
+
+[[project]]
+title = "Flutter, Dart"
+marker = ["pubspec.yaml"]
+folders = ["build"]
+proof = ["flutter_assets", "app", "windows", "linux", "web", "native_assets", "*.cache.dill.track.dill", ".last_build_id"]
+risk = "safe"
+after = ["Der nächste Build kompiliert alles neu.", "The next build compiles everything again."]
+
+[[project]]
+title = "PHP Composer"
+marker = ["composer.lock"]
+folders = ["vendor"]
+proof = ["composer/installed.json"]
+repos = true
+risk = "costs"
+after = ["Vor dem nächsten Start müssen die Pakete mit „composer install“ neu geladen werden.", "Before the next start the packages must be loaded again with “composer install”."]
+
+[[project]]
+title = "Ruby Bundler"
+marker = ["Gemfile.lock"]
+folders = ["vendor/bundle"]
+proof = ["ruby"]
+repos = true
+risk = "costs"
+after = ["Vor dem nächsten Start müssen die Gems mit „bundle install“ neu geladen werden.", "Before the next start the gems must be loaded again with “bundle install”."]
+
+[[project]]
+title = "Jekyll"
+marker = ["_config.yml"]
+folders = [".jekyll-cache"]
+risk = "safe"
+after = ["Der nächste Lauf baut die Seite neu.", "The next run builds the site again."]
+
+[[project]]
+title = "Elixir Mix"
+marker = ["mix.exs"]
+folders = ["_build"]
+proof = ["dev", "test", "prod"]
+risk = "safe"
+after = ["Der nächste Lauf kompiliert das Projekt neu.", "The next run compiles the project again."]
+
+[[project]]
+title = "Elixir Mix"
+marker = ["mix.lock"]
+folders = ["deps"]
+proof = ["*/mix.exs", "*/rebar.config"]
+repos = true
+risk = "costs"
+after = ["„mix deps.get“ lädt die Pakete neu.", "“mix deps.get” loads the packages again."]
+
+[[project]]
+title = "Erlang rebar3"
+marker = ["rebar.config"]
+folders = ["_build"]
+proof = ["default"]
+repos = true
+risk = "costs"
+after = ["Der nächste Lauf lädt die Pakete und kompiliert neu.", "The next run loads the packages and compiles again."]
+
+[[project]]
+title = "Haskell Stack"
+marker = ["stack.yaml", "package.yaml", "*.cabal"]
+folders = [".stack-work"]
+risk = "safe"
+after = ["„stack build“ baut das Projekt neu.", "“stack build” builds the project again."]
+
+[[project]]
+title = "Haskell Cabal"
+marker = ["*.cabal", "cabal.project"]
+folders = ["dist-newstyle"]
+repos = true
+risk = "safe"
+after = ["„cabal build“ baut das Projekt neu.", "“cabal build” builds the project again."]
+
+[[project]]
+title = "OCaml Dune"
+marker = ["dune-project"]
+folders = ["_build"]
+proof = ["log", ".lock", "default"]
+risk = "safe"
+after = ["„dune build“ baut das Projekt neu.", "“dune build” builds the project again."]
+
+[[project]]
+title = "Zig"
+marker = ["build.zig"]
+folders = [".zig-cache", "zig-cache"]
+risk = "safe"
+after = ["Der nächste Build kompiliert neu.", "The next build compiles again."]
+
+[[project]]
+title = "Swift"
+marker = ["Package.swift"]
+folders = [".build"]
+repos = true
+risk = "safe"
+after = ["„swift build“ lädt die Pakete und baut neu.", "“swift build” loads the packages and builds again."]
+
+[[project]]
+title = "D (dub)"
+marker = ["dub.json", "dub.sdl"]
+folders = [".dub"]
+risk = "safe"
+after = ["Der nächste Build kompiliert neu.", "The next build compiles again."]
+
+[[project]]
+title = "Elm"
+marker = ["elm.json"]
+folders = ["elm-stuff"]
+risk = "safe"
+after = ["Der nächste Build kompiliert neu.", "The next build compiles again."]
+
+[[project]]
+title = "PlatformIO"
+marker = ["platformio.ini"]
+folders = [".pio"]
+repos = true
+risk = "costs"
+after = ["Der nächste Build lädt die Bibliotheken und kompiliert neu.", "The next build loads the libraries and compiles again."]
+
+[[project]]
+title = "Python-Umgebung"
+title_en = "Python environment"
+# With a lock file one command restores exactly this environment.
+marker = ["uv.lock", "poetry.lock", "pdm.lock", "Pipfile.lock"]
 folders = [".venv", "venv"]
 proof = ["pyvenv.cfg"]
 risk = "costs"
-after = ["Die Umgebung muss neu eingerichtet werden.", "The environment must be set up again."]
+after = ["Die Umgebung muss neu eingerichtet werden, zum Beispiel mit „uv sync“ oder „poetry install“.", "The environment must be set up again, for example with “uv sync” or “poetry install”."]
 
 [[project]]
-title = "tox"
-marker = ["tox.ini"]
+title = "Python-Umgebung"
+title_en = "Python environment"
+marker = ["requirements*.txt", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile"]
+folders = [".venv", "venv", "env"]
+proof = ["pyvenv.cfg"]
+risk = "touchy"
+after = ["Das Programm läuft erst wieder, wenn Sie die Umgebung neu einrichten. Von Hand installierte Pakete stehen nirgends.", "The program only runs again once you set the environment up again. Packages installed by hand are written down nowhere."]
+
+[[project]]
+title = "Python: tox, nox"
+marker = ["tox.ini", "noxfile.py", "pyproject.toml", "setup.cfg"]
 folders = [".tox", ".nox"]
-risk = "costs"
-after = ["tox baut die Umgebungen beim nächsten Lauf neu.", "tox rebuilds the environments on the next run."]
-
-[[project]]
-title = "mypy"
-marker = ["pyproject.toml"]
-folders = [".mypy_cache"]
 risk = "safe"
-after = ["mypy prüft beim nächsten Lauf alles neu.", "mypy checks everything again on the next run."]
+after = ["Der nächste Lauf legt die Testumgebungen neu an.", "The next run creates the test environments again."]
 
 [[project]]
-title = "Python bytecode"
-marker = ["pyproject.toml"]
+title = "Python"
+marker = ["pyproject.toml", "setup.py", "setup.cfg", "requirements*.txt", "pytest.ini", "mypy.ini", "ruff.toml", ".ruff.toml", "tox.ini", "*.py"]
+folders = [".pytest_cache", ".mypy_cache", ".ruff_cache"]
+proof = ["CACHEDIR.TAG"]
+risk = "safe"
+after = ["Prüfungen und Tests laufen beim nächsten Mal einmal vollständig.", "Checks and tests run in full once the next time."]
+
+[[project]]
+title = "Python"
+marker = ["pyproject.toml", "setup.py", "setup.cfg", "requirements*.txt", "Pipfile", "manage.py"]
 folders = ["**/__pycache__"]
 risk = "safe"
-after = ["Python legt die Dateien beim nächsten Import neu an.", "Python creates the files again on the next import."]
+after = ["Python legt die Dateien beim nächsten Start neu an.", "Python creates the files again on the next start."]
+
+[[project]]
+title = "Python"
+marker = ["setup.py", "pyproject.toml"]
+folders = ["build"]
+proof = ["bdist.*", "lib", "lib.*"]
+risk = "safe"
+after = ["Der nächste Build des Pakets erzeugt den Ordner neu.", "The next build of the package creates the folder again."]
+
+[[project]]
+title = "Sphinx"
+marker = ["conf.py", "source/conf.py"]
+folders = ["_build", "build"]
+proof = ["doctrees", ".doctrees", "html/.buildinfo", "*/.buildinfo"]
+risk = "safe"
+after = ["Der nächste Lauf baut die Dokumentation neu.", "The next run builds the documentation again."]
+
+[[project]]
+title = "Terraform"
+marker = [".terraform.lock.hcl", "*.tf"]
+folders = [".terraform"]
+repos = true
+risk = "costs"
+after = ["„terraform init“ lädt die Plugins neu. Angaben zum Backend, die nicht im Projekt stehen, müssen Sie neu machen.", "“terraform init” loads the plugins again. Backend settings that are not in the project have to be given again."]
+
+[[project]]
+title = "Terragrunt"
+marker = ["terragrunt.hcl", "root.hcl"]
+folders = [".terragrunt-cache"]
+repos = true
+risk = "costs"
+after = ["Der nächste Lauf lädt Module und Plugins neu.", "The next run loads modules and plugins again."]
+
+[[project]]
+title = "AWS SAM"
+marker = ["template.yaml", "template.yml", "samconfig.toml"]
+folders = [".aws-sam"]
+risk = "safe"
+after = ["„sam build“ erzeugt den Ordner neu.", "“sam build” creates the folder again."]
+
+[[project]]
+title = "AWS CDK"
+marker = ["cdk.json"]
+folders = ["cdk.out"]
+risk = "safe"
+after = ["„cdk synth“ erzeugt den Ordner neu.", "“cdk synth” creates the folder again."]
 
 [[project]]
 title = "Serverless Framework"
-marker = ["serverless.yml"]
+marker = ["serverless.yml", "serverless.yaml", "serverless.ts", "serverless.js", "serverless.json"]
 folders = [".serverless"]
 risk = "safe"
 after = ["Der nächste Deploy erzeugt den Ordner neu.", "The next deploy creates the folder again."]
 
 [[project]]
 title = "SonarScanner"
-marker = ["sonar-project.properties"]
+marker = ["sonar-project.properties", "pom.xml", "build.gradle", "*.sln"]
 folders = [".scannerwork"]
 risk = "safe"
-after = ["Der nächste Scan baut den Ordner neu.", "The next scan creates the folder again."]
-
-[[project]]
-title = "Meson"
-marker = ["meson.build"]
-folders = ["builddir"]
-risk = "costs"
-after = ["meson setup legt das Build-Verzeichnis neu an.", "meson setup creates the build directory again."]
-
-[[project]]
-title = "vcpkg (Zwischenstand)"
-marker = [".vcpkg-root"]
-folders = ["buildtrees", "packages", "downloads"]
-risk = "costs"
-after = ["vcpkg baut die Pakete neu; installierte Bibliotheken bleiben.", "vcpkg builds the packages again; installed libraries stay."]
-
-[[project]]
-title = "node_modules"
-marker = ["package.json"]
-folders = ["node_modules"]
-risk = "costs"
-after = ["npm install lädt die Pakete neu.", "npm install loads the packages again."]
+after = ["Der nächste Scan erzeugt den Ordner neu.", "The next scan creates the folder again."]

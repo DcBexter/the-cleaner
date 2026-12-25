@@ -48,6 +48,14 @@ pub(crate) fn measure_all(sets: Vec<FileSet>) -> Measured {
     all
 }
 
+/// Like [`measure_all`] for one large folder, and `each` sees every entry on the way, also those that stay. So whoever has
+/// to know more about a folder (is a repository in it?) does not walk through it a second time.
+pub(crate) fn measure_watched(set: FileSet, now: i64, each: &(dyn Fn(&Entry) + Sync)) -> Option<(FileSet, u64, u64)> {
+    let set = places::guard(set)?;
+    let (bytes, count) = measure_large(&real(&set).ok()?, now, each);
+    Some((set, bytes, count))
+}
+
 /// So many folders are walked on the calling thread before the parallel walk takes over.
 const SMALL: usize = 256;
 
@@ -62,7 +70,7 @@ fn measure(set: &FileSet, now: i64) -> (u64, u64) {
     while let Some(folder) = folders.pop() {
         seen += 1;
         if seen > SMALL {
-            return measure_large(set, now);
+            return measure_large(set, now, &|_| {});
         }
         let (hits, below) = level(set, &folder, now);
         bytes += hits.iter().map(|file| file.bytes).sum::<u64>();
@@ -74,9 +82,10 @@ fn measure(set: &FileSet, now: i64) -> (u64, u64) {
     (bytes, count)
 }
 
-fn measure_large(set: &FileSet, now: i64) -> (u64, u64) {
+fn measure_large(set: &FileSet, now: i64, each: &(dyn Fn(&Entry) + Sync)) -> (u64, u64) {
     let (bytes, count) = (AtomicU64::new(0), AtomicU64::new(0));
     files::walk(&set.folder, &|entry: &Entry| {
+        each(entry);
         if set.accepts(entry, now) {
             bytes.fetch_add(entry.bytes, Ordering::Relaxed);
             count.fetch_add(1, Ordering::Relaxed);
@@ -243,7 +252,7 @@ mod tests {
 
     /// Measures, deletes, and checks that both say the same. Then the number of files and the bytes.
     fn both(set: &FileSet, now: i64) -> (u64, u64) {
-        let (measured, large) = (measure(set, now), measure_large(set, now));
+        let (measured, large) = (measure(set, now), measure_large(set, now, &|_| {}));
         let gone = remove(set, &Progress::new(), now).unwrap();
         assert_eq!((gone.bytes, gone.count, gone.left), (measured.0, measured.1, 0), "announced and done differ");
         assert_eq!(measured, large, "small and large folders are measured differently");

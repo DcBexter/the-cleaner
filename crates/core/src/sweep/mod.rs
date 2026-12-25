@@ -6,6 +6,8 @@
 
 mod changes;
 mod command;
+#[cfg(windows)]
+mod disks;
 pub(crate) mod files;
 pub(crate) mod registry;
 mod rows;
@@ -93,6 +95,8 @@ fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, pr
         Plan::Files(sets) => files::clean(sets, progress),
         Plan::Command(list) => command::run_all(list, finding.bytes, progress),
         Plan::Rows(rows) => rows::clean(rows),
+        #[cfg(windows)]
+        Plan::Shrink(disk) => disks::shrink(disk, progress),
         Plan::Changes(list) => {
             // Traces are never saved, a copy would be the same trace again.
             let save = finding.area != Area::Traces;
@@ -113,6 +117,8 @@ fn first_path(finding: &Finding) -> String {
         Plan::Files(sets) => sets.first().map(|set| set.folder.display().to_string()),
         Plan::Command(list) => list.first().map(|fixed| fixed.program.display().to_string()),
         Plan::Rows(Rows::Clear { db, .. } | Rows::Unkept { db, .. }) => Some(db.display().to_string()),
+        #[cfg(windows)]
+        Plan::Shrink(disk) => Some(disk.display().to_string()),
         Plan::Changes(list) => list.first().map(|change| match change {
             Change::MoveFile { from, .. } => from.display().to_string(),
             Change::WriteText { path, .. } => path.display().to_string(),

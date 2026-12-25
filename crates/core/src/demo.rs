@@ -598,7 +598,7 @@ mod tests {
                 Plan::Files(sets) => sets.is_empty(),
                 Plan::Command(list) => list.is_empty(),
                 Plan::Changes(list) => list.is_empty(),
-                Plan::Rows(_) => false,
+                _ => false,
             };
             assert!(empty, "{}", finding.id);
         }

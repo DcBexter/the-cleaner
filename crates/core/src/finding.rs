@@ -187,6 +187,9 @@ pub(crate) enum Plan {
     Command(Vec<Fixed>),
     Rows(Rows),
     Changes(Vec<Change>),
+    /// Makes the file of a virtual disk smaller. What is in it stays.
+    #[cfg(windows)]
+    Shrink(PathBuf),
 }
 
 /// What is left to get something back after `sweep`. The interface says it beforehand.
