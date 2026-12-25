@@ -105,9 +105,7 @@ mod tests {
             assert!(needed(Kind::Package, name).is_some(), "{name}");
         }
         assert!(needed(Kind::Package, "linuxdoc-tools").is_none());
-        for name in
-            ["NVIDIA HD Audio Driver 1.4.6.6", "Focusrite Audio Drivers 4.150.0.432", "Corsair iCUE 5 VHID Drivers v3"]
-        {
+        for name in ["NVIDIA HD Audio Driver 1.0", "Focusrite Audio Drivers 1.0", "Corsair VHID Drivers v1"] {
             assert!(needed(Kind::Setup, name).is_some(), "{name}");
         }
         assert!(needed(Kind::Setup, "Display Driver Uninstaller").is_none());
