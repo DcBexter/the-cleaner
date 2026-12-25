@@ -163,6 +163,18 @@ linux = ["$XDG_CACHE_HOME/Google/AndroidStudio*/caches", "$XDG_CACHE_HOME/Google
 busy = ["studio64", "studio"]
 source = "https://developer.android.com/studio/troubleshoot"
 
+# Exactly the two folders "sdk flush" empties. It is a function of the shell and no program, so nobody can call it.
+[[rule]]
+id = "sdkman-temp"
+title = "SDKMAN"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Archive und Angaben dazu", "Downloaded archives and notes about them"]
+after = ["Installierte Fassungen bleiben. Neue lädt SDKMAN wie immer.", "Installed versions stay. New ones are downloaded as always."]
+linux = ["~/.sdkman/tmp", "~/.sdkman/var/metadata"]
+env = ["SDKMAN_DIR/tmp", "SDKMAN_DIR/var/metadata"]
+source = "https://raw.githubusercontent.com/sdkman/sdkman-cli/master/src/main/bash/sdkman-flush.sh"
+
 [[rule]]
 id = "coursier-cache"
 title = "Coursier (Scala)"

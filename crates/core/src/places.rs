@@ -479,6 +479,12 @@ pub fn protected(real: &Path) -> bool {
     now().protected(real)
 }
 
+/// Is this a folder many programs share, such as the profile, `AppData` or the one programs are installed in? What lies
+/// right below belongs to one of them.
+pub(crate) fn shared(real: &Path) -> bool {
+    !matches!(now().level(real), Level::Free | Level::Inside)
+}
+
 /// Is this a temp folder or anything below one? Files there need to be some days old.
 pub fn temp_root(real: &Path) -> bool {
     now().temp_root(real)

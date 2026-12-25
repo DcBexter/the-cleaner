@@ -41,6 +41,10 @@ impl Outcome {
                 "Im Internet liegt gerade eine ältere Liste. Die bisherigen Regeln gelten weiter.",
                 "There is an older list on the internet right now. The rules from before still count.",
             ),
+            Self::Refused(Refused::Before) => t(
+                "Die Liste im Internet passte schon beim letzten Mal nicht. Die bisherigen Regeln gelten weiter.",
+                "The list on the internet was already no good the last time. The rules from before still count.",
+            ),
             Self::Refused(Refused::Elevated) => t(
                 "Mit Adminrechten gelten nur die eingebauten Regeln. Bitte ohne Adminrechte aktualisieren.",
                 "With administrator rights only the rules in the program count. Please update without them.",
@@ -181,6 +185,8 @@ mod tests {
     #[test]
     fn every_outcome_has_a_sentence_in_both_languages() {
         let older = Refused::Older { have: 2, offered: 1 };
+        let of = |why| Outcome::Refused(why).text();
+        assert_ne!(of(Refused::Before), of(Refused::NotText), "nothing was loaded");
         for outcome in [
             Outcome::Unchanged,
             Outcome::Updated(Changes { new: 12, changed: 3 }),
@@ -188,6 +194,7 @@ mod tests {
             Outcome::Refused(older),
             Outcome::Refused(Refused::Elevated),
             Outcome::Refused(Refused::NotText),
+            Outcome::Refused(Refused::Before),
             Outcome::Failed("x".into()),
         ] {
             assert!(!outcome.text().de.is_empty() && !outcome.text().en.is_empty());

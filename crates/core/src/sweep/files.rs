@@ -23,7 +23,13 @@ pub(crate) struct Measured {
     pub bytes: u64,
     pub count: u64,
     pub parts: Vec<Part>,
+    /// The [`LOCK`] of every program whose data lies in the sets, or below them
+    pub locks: Vec<PathBuf>,
 }
+
+/// Chromium, and with it Electron and WebView2, holds this file for as long as it runs. It lies beside [`STATE`].
+pub(crate) const LOCK: &str = if cfg!(windows) { "lockfile" } else { "SingletonLock" };
+pub(crate) const STATE: &str = "Local State";
 
 /// The way every source measures: bytes and number of the files that `sweep` would delete. A file that several sets
 /// take counts once, for the first of them. The bytes of a file with several names count when all of them go.
@@ -103,7 +109,7 @@ impl<'a> Work<'a> {
         let mut before: Vec<FileSet> = Vec::new();
         for set in sets {
             let Ok(Some((_, real))) = self.open(&set) else { continue };
-            let (bytes, count) = self.measure(&real, &before, names, stop);
+            let (bytes, count, locks) = self.measure(&real, &before, names, stop);
             if stop.load(Relaxed) {
                 return Measured::default();
             }
@@ -113,6 +119,7 @@ impl<'a> Work<'a> {
             all.parts.push(Part::new(set.name(), bytes));
             all.bytes += bytes;
             all.count += count;
+            all.locks.extend(locks);
             all.sets.push(FileSet { folder: set.folder, ..real.clone() });
             before.push(real);
         }
@@ -121,11 +128,15 @@ impl<'a> Work<'a> {
 
     /// Bytes and number of the files `set` takes and none of `before` does, in one walk. Large folders are read by
     /// several threads. All sets come from [`Work::open`]. With `stop` it ends early, and the numbers mean nothing.
-    fn measure(&self, set: &FileSet, before: &[FileSet], names: &Names, stop: &AtomicBool) -> (u64, u64) {
+    /// On the way the locks of all programs show whose data lies below.
+    fn measure(&self, set: &FileSet, before: &[FileSet], names: &Names, stop: &AtomicBool) -> (u64, u64, Vec<PathBuf>) {
         // Almost always empty, so nothing is asked for every file.
         let before: Vec<_> =
             before.iter().filter(|b| b.folder.starts_with(&set.folder) || set.folder.starts_with(&b.folder)).collect();
         let (bytes, count) = (AtomicU64::new(0), AtomicU64::new(0));
+        let locks = Mutex::new(Vec::new());
+        // In a temp folder lie the leftovers of many programs, and one that runs must not hold up all of them.
+        let is_temp = self.places.temp_root(&set.folder);
         files::walk(&set.folder, &|entry: &Entry| {
             if stop.load(Relaxed) {
                 return Go::Stop;
@@ -136,9 +147,12 @@ impl<'a> Work<'a> {
                 count.fetch_add(1, Relaxed);
                 bytes.fetch_add(names.freed(entry), Relaxed);
             }
+            if !is_temp && entry.name == STATE {
+                lock(&locks).push(entry.folder.join(LOCK));
+            }
             if entry.is_folder && !set.deep { Go::Over } else { Go::Into }
         });
-        (bytes.into_inner(), count.into_inner())
+        (bytes.into_inner(), count.into_inner(), locks.into_inner().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Opens the folder of a set and asks `places` twice: about the folder as it was named and about the place where the
@@ -846,6 +860,21 @@ mod tests {
         }
         let waited = (0..20).find_map(|_| try_it()).expect("it never stopped in the middle");
         println!("stopped after {waited:?}");
+    }
+
+    #[test]
+    fn measuring_finds_the_locks_of_programs_further_down() {
+        let (_dir, root) = tree();
+        fs::write(root.join("sub").join(STATE), "{}").unwrap();
+        let measured = |set: FileSet, temp: Vec<PathBuf>| {
+            let places = Places::of(Asked { temp, ..Asked::default() });
+            Work::new(&places, false, now()).measure_all(vec![set], &AtomicBool::new(false)).locks
+        };
+        assert_eq!(measured(all(&root), vec![]), [root.join("sub").join(LOCK)]);
+        let logs = FileSet { only: vec!["*.log".into()], ..all(&root) };
+        assert_eq!(measured(logs.clone(), vec![]).len(), 1);
+        assert!(measured(FileSet { deep: false, ..logs }, vec![]).is_empty(), "it does not get there");
+        assert!(measured(all(&root), vec![root.clone()]).is_empty(), "a temp folder belongs to everybody");
     }
 
     #[test]

@@ -45,6 +45,7 @@ struct Rule {
     #[serde(default)]
     only: Vec<String>,
     /// Files with these names stay everywhere, folders with these names stay at the top, also when they come later.
+    /// `v*/links` is a folder further down.
     #[serde(default)]
     keep: Vec<String>,
     #[serde(default)]
@@ -144,7 +145,11 @@ fn draft(cx: &Context, rule: &Rule) -> Result<Draft, Why> {
 /// The sets for one place of a rule: a folder with everything in it, a file, or `…/*` for what lies in a folder.
 fn take(cx: &Context, rule: &Rule, find: impl Fn(&str) -> Vec<PathBuf>, raw: &str) -> Vec<FileSet> {
     let is_kept = |name: &str| rule.keep.iter().any(|keep| wildcard(keep, name));
-    let spared = rule.keep.iter().map(|name| Spared { below: vec![name.clone()], only: Vec::new(), deep: true });
+    let spared = rule.keep.iter().map(|name| Spared {
+        below: name.split('/').map(str::to_owned).collect(),
+        only: Vec::new(),
+        deep: true,
+    });
     let spared: Vec<Spared> = spared.collect();
     let set = |folder: PathBuf| FileSet {
         only: rule.only.clone(),
@@ -171,8 +176,9 @@ fn take(cx: &Context, rule: &Rule, find: impl Fn(&str) -> Vec<PathBuf>, raw: &st
         } else if level {
             let subfolders = cx.listing(&place);
             let subfolders = subfolders.iter().filter(|e| e.is_dir && !is_kept(&e.name.to_string_lossy()));
-            out.extend(subfolders.map(|e| FileSet { whole: rule.only.is_empty(), ..set(place.join(&e.name)) }));
-            out.push(FileSet { deep: false, ..set(place) });
+            let here = set(place);
+            out.extend(subfolders.map(|e| FileSet { whole: rule.only.is_empty(), ..here.inside(&e.name) }));
+            out.push(FileSet { deep: false, ..here });
         } else {
             out.push(set(place));
         }
@@ -194,7 +200,7 @@ fn command(cx: &Context, rule: &Rule, sets: &[FileSet]) -> Option<Fixed> {
         return None;
     }
     let path = cx.var("PATH")?;
-    // Scripts (`npm.cmd`) would need a shell. For those the files go, the tools keep nothing else in these places.
+    // Scripts (`npm.cmd`) would need a shell. For those the files go. What else a tool has there, `keep` names.
     let file = if cfg!(windows) { format!("{name}.exe") } else { name.clone() };
     let program = std::env::split_paths(&path).filter(|dir| dir.is_absolute()).map(|dir| dir.join(&file));
     let program = program.into_iter().find(|program| program.is_file())?;
@@ -271,9 +277,13 @@ mod tests {
                 let taken = vars[0].0.clone();
                 vars.extend(others.filter(|name| *name != taken).map(|name| (name, String::new())));
                 let vars: Vec<_> = vars.iter().map(|(name, value)| (&**name, &**value)).collect();
-                let found = draft(&Context::fake(&vars, &[]), rule).map(|draft| draft.findings());
+                let cx = Context::fake(&vars, &[]);
+                let found = draft(&cx, rule).map(|draft| draft.findings(&cx));
                 let count: Option<u64> = found.ok().map(|f| f.iter().map(|f| f.count).sum());
-                let expected = (!(env && context::is_elevated())).then_some(1);
+                // With administrator rights no variable leads anywhere, not even %TEMP% when it lies outside of the
+                // profile, as on the runners of GitHub.
+                let elsewhere = raw.starts_with("%TEMP%") && places::needs_admin(dir.path());
+                let expected = (!(env && context::is_elevated()) && !elsewhere).then_some(1);
                 assert_eq!(count, expected, "{}: {raw} (variable: {env})", rule.id);
             }
             counts.0 += 1;
@@ -312,7 +322,7 @@ mod tests {
         let cx = home(dir.path(), &[]);
         let found = |place: &str, rest: &str| draft(&cx, &rule(&format!("{}\n{rest}", at(place))));
         let count =
-            |place: &str, rest: &str| found(place, rest).unwrap().findings().iter().map(|f| f.count).sum::<u64>();
+            |place: &str, rest: &str| found(place, rest).unwrap().findings(&cx).iter().map(|f| f.count).sum::<u64>();
         assert_eq!(count("cache", ""), 4);
         assert_eq!(count("cache", "keep=['virtualenvs', '*.conf']"), 2);
         assert_eq!(count("cache/*", ""), 4, "files and folders in it");
@@ -323,12 +333,34 @@ mod tests {
         assert_eq!(draft(&cx, &rule("env=['OTHER']")).err(), Some(Why::NotHere));
     }
 
+    /// Tools installed with `pnpm add -g` lie in `links`, and `projects` says who else uses what is in there.
+    #[test]
+    fn without_its_command_pnpm_keeps_the_tools_it_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = ["store/v11/files/ab/x", "store/v11/index.db", "store/v11/links/@/tool/cli.js", "bin/pnpm.cmd"];
+        make(&dir.path().join("pnpm"), &files);
+        make(&dir.path().join("pnpm"), &["store/v11/projects/one", "store/v10/links/later.js"]);
+        let root = dir.path().to_str().unwrap();
+        let bin = dir.path().join("pnpm").join("bin");
+        let vars =
+            [("LOCALAPPDATA", root), ("XDG_DATA_HOME", root), ("PNPM_HOME", ""), ("PATH", bin.to_str().unwrap())];
+        let cx = home(dir.path(), &vars);
+        let found = draft(&cx, rules().iter().find(|rule| rule.id == "pnpm-store").unwrap()).unwrap().findings(&cx);
+        assert_eq!((found.len(), found[0].count), (1, 2));
+        let journal = crate::journal::Journal::at(dir.path().join("history"), false);
+        crate::sweep::sweep(&found, &journal, &crate::Progress::new());
+        let is_there = |file: &str| dir.path().join("pnpm/store").join(file).exists();
+        assert!(!is_there("v11/files/ab/x") && !is_there("v11/index.db"));
+        assert!(is_there("v11/links/@/tool/cli.js") && is_there("v11/projects/one") && is_there("v10/links/later.js"));
+    }
+
     #[test]
     fn a_kept_folder_that_comes_after_the_search_stays() {
         let dir = tempfile::tempdir().unwrap();
         make(dir.path(), &["cache/http/b.bin"]);
         let rule = rule(&format!("{}\nkeep=['virtualenvs']", at("cache")));
-        let found = draft(&home(dir.path(), &[]), &rule).unwrap().findings();
+        let cx = home(dir.path(), &[]);
+        let found = draft(&cx, &rule).unwrap().findings(&cx);
         make(dir.path(), &["cache/virtualenvs/one/own.py"]);
         let journal = crate::journal::Journal::at(dir.path().join("history"), false);
         let report = crate::sweep::sweep(&found, &journal, &crate::Progress::new());
@@ -353,8 +385,9 @@ mod tests {
         assert_eq!(folders("TOOL_CACHE", value.to_str().unwrap()), ours(value.clone()));
         assert_eq!(folders("NLTK_DATA", both.to_str().unwrap()), ours(dir.path().join("work")), "this one is a list");
 
-        let system = if cfg!(windows) { r"C:\Program Files\Common Files" } else { "/usr/share" };
-        assert!(Path::new(system).is_dir());
+        // Not /usr/share: on the runners of GitHub everybody may write there.
+        let system = if cfg!(windows) { r"C:\Program Files\Common Files" } else { "/etc" };
+        assert!(Path::new(system).is_dir() && places::needs_admin(Path::new(system)));
         assert_eq!(folders("TOOL_CACHE", system), Err(Why::NotHere));
         let cx = home(dir.path(), &[("TEMP", system), ("LOCALAPPDATA", dir.path().to_str().unwrap())]);
         assert!(draft(&cx, &rule("windows=['%TEMP%']")).is_err(), "neither by a changed %TEMP%");
@@ -372,7 +405,7 @@ mod tests {
         assert!(command.is_none_or(|c| c.program.is_absolute() && c.args == ["clean"] && c.frees == [cache]));
         assert!(draft("script").command.is_none(), "no shell");
         assert!(draft("missing").command.is_none());
-        let found = draft("tool").findings();
+        let found = draft("tool").findings(&cx);
         assert_eq!((found.len(), found[0].count, found[0].bytes), (1, 1, 7), "measured like the files");
     }
 }

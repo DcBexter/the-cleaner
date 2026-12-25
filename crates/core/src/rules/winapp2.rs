@@ -5,6 +5,7 @@
 
 use super::ask::Registry;
 use super::paths::{exists, folders, spared};
+use super::programs::{add as add_name, exe, exes_in, named};
 use super::{Draft, add, area, glob, pair, par_map, risk};
 use crate::context::{self, Context};
 use crate::finding::{Area, Change, FileSet, Risk, Spared, Way};
@@ -627,6 +628,7 @@ fn plan(cx: &Context, registry: &Registry, rules: &Rules, entry: Entry, fresh: b
 
     // The list has a group of its own for what belongs to Windows.
     let is_windows = entry.pairs().any(|pair| pair == ("LangSecRef", "3025"));
+    let busy = if is_windows || groups.is_empty() { Vec::new() } else { programs(cx, registry, entry) };
     // The star at the end only says that the entry comes from winapp2.
     let title = entry.name.trim_end_matches('*').trim_end();
     let fill = |text: &Text| Text { de: text.de.replace("{app}", title), en: text.en.replace("{app}", title) };
@@ -647,13 +649,30 @@ fn plan(cx: &Context, registry: &Registry, rules: &Rules, entry: Entry, fresh: b
             reviewed,
             fresh,
             admin: false,
-            busy: Vec::new(),
+            busy: busy.clone(),
             sets,
             command: None,
             changes,
             app: None,
         })
         .collect()
+}
+
+/// The programs an entry is looked for by: a program file, the folder it is installed in, or its key.
+fn programs(cx: &Context, registry: &Registry, entry: Entry) -> Vec<String> {
+    let mut names = Vec::new();
+    for (_, value) in entry.pairs().filter(|(key, _)| key.starts_with("Detect") && *key != "DetectOS") {
+        if let Some((hive, rest)) = split_key(value) {
+            let last = rest.rsplit('\\').next().filter(|_| registry.exists(hive, rest)).and_then(named);
+            last.into_iter().for_each(|name| add_name(&mut names, name));
+        } else if let Some(name) = value.rsplit('\\').next().and_then(exe).filter(|_| exists(cx, value)) {
+            add_name(&mut names, name.to_owned());
+        } else {
+            let folders = folders(cx, value);
+            folders.iter().flat_map(|folder| exes_in(cx, folder)).for_each(|name| add_name(&mut names, name));
+        }
+    }
+    names
 }
 
 /// The same key or value? The list also names the 32 bit keys, and it does not always write them alike.
@@ -833,6 +852,27 @@ mod tests {
         assert_eq!(class("%LocalAppData%\\Packages\\X_1\\AC\\TokenBroker", "*"), Some(("credentials", true)));
     }
 
+    /// A profile of a browser may lie in a folder called `Cache`. What is in it is no cache because of that.
+    #[test]
+    fn data_of_web_sites_is_never_a_cache() {
+        let rules = rules().unwrap();
+        let names = ["file system", "sync data", "web applications", "extension state", "local storage", "indexeddb"];
+        let mut count = 0;
+        for entry in built_in().entries.iter().filter(|entry| !rules.skips(entry.name)) {
+            let over = rules.overrides.get(entry.name);
+            let is_own = |nr| over.is_some_and(|o| o.risk == Some(Risk::Touchy) || o.touchy.contains(&nr));
+            for key in entry.keys().filter(|key| key.file && !is_own(key.nr)) {
+                let path = parts(key.value).0.to_lowercase();
+                if names.iter().any(|name| path.ends_with(&format!("\\default\\{name}"))) {
+                    let (_, class) = rules.class_of(parts(key.value).0, "*").unwrap();
+                    assert_ne!(class.risk, Risk::Safe, "{} {}: {}", entry.name, key.nr, class.id);
+                    count += 1;
+                }
+            }
+        }
+        assert!(count > 50, "{count}");
+    }
+
     #[test]
     fn the_same_class_id_always_means_the_same() {
         let mut known: HashMap<&str, &Class> = HashMap::new();
@@ -902,7 +942,7 @@ mod tests {
             let text = format!("[App *]\nRegKey1={key}\nRegKey2={}\n{rest}", key.to_uppercase());
             let entry = parse_list(&text).entries[0];
             let drafts = plan(&Context::new(), &registry, rules().unwrap(), entry, false);
-            let found: Vec<_> = drafts.iter().flat_map(Draft::findings).collect();
+            let found: Vec<_> = drafts.iter().flat_map(|draft| draft.findings(&Context::new())).collect();
             found.iter().map(|f| (f.id.ends_with("@registry-admin") && f.admin, f.count)).collect::<Vec<_>>()
         };
         if registry.exists("HKLM", &key[5..]) {
@@ -951,7 +991,7 @@ mod tests {
                 // As administrator nothing goes from here into the recycle bin. That is not what these tests are about.
                 drafts.iter_mut().flat_map(|draft| &mut draft.sets).for_each(|set| set.way = Way::ForGood);
             }
-            (drafts.iter().flat_map(Draft::findings).collect(), dir)
+            (drafts.iter().flat_map(|draft| draft.findings(&Context::new())).collect(), dir)
         }
 
         fn count(files: &[&str], text: &str) -> u64 {
@@ -1002,7 +1042,7 @@ mod tests {
             std::fs::create_dir_all(&own).unwrap();
             write_fixture(&own.join("x.dat"), "mine");
             let sets = found[0].plan_files().unwrap().to_vec();
-            assert_eq!((found[0].count, sweep::files::measure_all(sets).count), (3, 3));
+            assert_eq!((found[0].count, sweep::files::measure_all(&Context::new(), sets).count), (3, 3));
         }
 
         #[test]
@@ -1020,6 +1060,19 @@ mod tests {
             assert!(!with("DetectOS=|6.1\nDetectFile=%AppData%\\App"), "the version rules it out");
             assert!(!with("DetectOS=6.1|\nDetectFile=%AppData%\\Other"), "the version alone is not enough");
             assert!(!with("SpecialDetect=DET_MOZILLA") && !with("SpecialDetect=DET_UNKNOWN"));
+        }
+
+        #[test]
+        fn an_entry_names_the_programs_it_is_looked_for_by() {
+            let files = ["roaming/App/x.log", "wide/App/Tool64.exe", "wide/App/uninstall.exe", "narrow/Other/one.exe"];
+            let busy = |detect: &str| {
+                let text = format!("[App *]\n{detect}\nFileKey1=%AppData%\\App|*.log");
+                drafts(&files, &text).0.into_iter().flat_map(|draft| draft.busy).collect::<Vec<_>>()
+            };
+            assert_eq!(busy("DetectFile=%ProgramFiles%\\App"), ["Tool64"]);
+            assert_eq!(busy("DetectFile1=%ProgramFiles%\\Other\\one.exe\nDetectFile2=%AppData%\\No\\two.exe"), ["one"]);
+            assert_eq!(busy("Detect=HKCU\\Software\\Microsoft"), ["Microsoft"]);
+            assert!(busy("LangSecRef=3025\nDetectFile=%ProgramFiles%\\App").is_empty(), "Windows itself always runs");
         }
 
         #[test]
@@ -1081,7 +1134,8 @@ mod tests {
         #[test]
         fn temp_folders_keep_the_last_seven_days_also_further_down() {
             let cx = Context::new();
-            let dir = tempfile::tempdir().unwrap();
+            // With administrator rights Windows names the folder, and that is not always the one from the environment.
+            let dir = tempfile::tempdir_in(cx.var("TEMP").unwrap()).unwrap();
             std::fs::create_dir_all(dir.path().join("sub")).unwrap();
             let name = dir.path().file_name().unwrap().to_string_lossy().into_owned();
             let path = format!("%Temp%\\{name}\\sub");

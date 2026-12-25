@@ -10,6 +10,7 @@ mod ask;
 mod generic;
 mod own;
 mod paths;
+mod programs;
 pub mod store;
 mod winapp2;
 
@@ -36,13 +37,11 @@ mod ask {
 
 use crate::claims::Claims;
 use crate::context::Context;
-use crate::finding::{Area, Change, FileSet, Finding, Fixed, Part, Plan, Risk, way_below};
+use crate::finding::{Area, Change, FileSet, Finding, Fixed, Part, Plan, Risk};
 use crate::places;
 use crate::sweep;
 use crate::text::{Text, t};
 use serde::Deserialize;
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
@@ -59,7 +58,7 @@ pub fn find_built_in(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
 
 fn find_in(cx: &Context, source: winapp2::Source, found: &(dyn Fn(Finding) + Sync)) {
     let mut claims = Claims::default();
-    let programs = Programs::default();
+    let programs = programs::Programs::default();
     let programs = &programs;
     thread::scope(|scope| {
         let generic = scope.spawn(|| generic::drafts(cx));
@@ -71,10 +70,14 @@ fn find_in(cx: &Context, source: winapp2::Source, found: &(dyn Fn(Finding) + Syn
             }
             scope.spawn(move || {
                 par_map(&drafts, |draft| {
-                    let locks = locks(cx, &draft.sets);
-                    for mut finding in draft.findings() {
-                        programs.add_to(&mut finding);
-                        finding.locks.clone_from(&locks);
+                    let (locks, mut busy) = programs::owners(cx, &draft.sets);
+                    // Somebody wrote down what has to be closed for our own rules.
+                    if draft.id.starts_with("own:") {
+                        busy.clear();
+                    }
+                    for mut finding in draft.findings(cx) {
+                        programs.add_to(&mut finding, &busy);
+                        finding.locks.extend(locks.iter().cloned());
                         found(finding);
                     }
                     Some(())
@@ -88,54 +91,6 @@ fn find_in(cx: &Context, source: winapp2::Source, found: &(dyn Fn(Finding) + Syn
         finish(generic.join().unwrap_or_default());
         finish(winapp2.join().unwrap_or_default());
     });
-}
-
-/// Which program has to be closed for a folder. Only our own rules name them. What the other sources find next to such a
-/// folder belongs to the same program: the cache of Discord is one rule, its code cache comes from another source.
-#[derive(Default)]
-struct Programs(OnceLock<Vec<(PathBuf, Vec<String>)>>);
-
-impl Programs {
-    fn learn(&self, own: &[Draft]) {
-        let folders = |draft: &Draft| draft.sets.iter().map(|set| home_of(&set.folder)).collect::<Vec<_>>();
-        let busy = own.iter().filter(|draft| !draft.busy.is_empty());
-        let known = busy.flat_map(|draft| folders(draft).into_iter().map(|folder| (folder, draft.busy.clone())));
-        let _ = self.0.set(known.collect());
-    }
-
-    fn add_to(&self, finding: &mut Finding) {
-        let Some(sets) = finding.plan_files() else { return };
-        let known = self.0.get().into_iter().flatten();
-        let known = known.filter(|(home, _)| sets.iter().any(|set| way_below(&set.folder, home).is_some()));
-        let names: Vec<String> = known.flat_map(|(_, names)| names.clone()).collect();
-        for name in names {
-            if !finding.busy.contains(&name) {
-                finding.busy.push(name);
-            }
-        }
-    }
-}
-
-/// The folder of the program a cache lies in. Not a folder many programs share.
-fn home_of(cache: &Path) -> PathBuf {
-    let above = cache.parent().filter(|above| !places::protected(above) && !places::temp_root(above));
-    above.unwrap_or(cache).to_path_buf()
-}
-
-/// Chromium, and with it Electron and WebView2, holds this file for as long as it runs.
-const LOCK: &str = if cfg!(windows) { "lockfile" } else { "SingletonLock" };
-
-/// The locks of the programs these folders belong to. The folder with the data of such a program has a "Local State".
-fn locks(cx: &Context, sets: &[FileSet]) -> Vec<PathBuf> {
-    let mut locks: Vec<PathBuf> = Vec::new();
-    for set in sets {
-        let above = set.folder.ancestors().skip(1).take_while(|folder| !places::protected(folder)).take(6);
-        let data = above.filter(|folder| cx.listing(folder).iter().any(|entry| entry.name == "Local State"));
-        locks.extend(data.map(|folder| folder.join(LOCK)));
-    }
-    locks.sort_unstable();
-    locks.dedup();
-    locks
 }
 
 /// The names of the winapp2 entries that fit this computer.
@@ -184,10 +139,10 @@ impl App {
 impl Draft {
     /// Measures. One rule becomes up to four findings: files and registry each for themselves, because a plan is one or
     /// the other, and what needs administrator rights apart, so the rest works without them.
-    fn findings(&self) -> Vec<Finding> {
+    fn findings(&self, cx: &Context) -> Vec<Finding> {
         let mut out = Vec::new();
         if let Some(command) = &self.command {
-            let sum = sweep::files::measure_all(self.sets.clone());
+            let sum = sweep::files::measure_all(cx, self.sets.clone());
             if sum.count > 0 {
                 let finding = self.finding("", Plan::Command(vec![command.clone()]));
                 out.push(finding.measured(sum.bytes, sum.count, sum.parts));
@@ -198,7 +153,7 @@ impl Draft {
             for (suffix, sets) in [("", user), ("@admin", admin)] {
                 let id = format!("{}{suffix}", self.id);
                 let (title, what, after) = (self.title.clone(), self.what.clone(), self.after.clone());
-                out.extend(Finding::of_files(&id, self.area, self.risk, title, what, after, sets));
+                out.extend(Finding::of_files(cx, &id, self.area, self.risk, title, what, after, sets));
             }
         }
         let (user, admin): (Vec<_>, Vec<_>) = self.changes.iter().cloned().partition(|change| match change {
@@ -369,50 +324,6 @@ mod tests {
         assert_eq!(out.len(), 499);
         assert!(out.windows(2).all(|w| w[0] < w[1]));
         assert_eq!(out.first(), Some(&0));
-    }
-
-    #[test]
-    fn a_program_that_runs_keeps_everything_of_it_open() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = std::fs::canonicalize(dir.path()).unwrap().join("Tool");
-        for folder in ["Cache", "Code Cache/js", "Partitions/a/Cache"] {
-            std::fs::create_dir_all(data.join(folder)).unwrap();
-        }
-        crate::journal::write_fixture(&data.join("Local State"), "{}");
-        let set = |folder: &str| FileSet::all(data.join(folder), crate::finding::Way::ForGood);
-        let cx = Context::new();
-        assert_eq!(locks(&cx, &[set("Cache"), set("Partitions/a/Cache")]), [data.join(LOCK)]);
-
-        let finding =
-            |sets| Finding::new("x", Area::Programs, Risk::Safe, t("", ""), t("", ""), t("", ""), Plan::Files(sets));
-        let programs = Programs(vec![(home_of(&data.join("Cache")), vec!["tool".to_owned()])].into());
-        // Below a temp folder nobody knows whose neighbours lie there, so there it is only the cache itself.
-        let mut found = [finding(vec![set("Cache/a")]), finding(vec![set("Code Cache")])];
-        found.iter_mut().for_each(|finding| programs.add_to(finding));
-        assert_eq!(found[0].busy, ["tool"]);
-        assert_eq!(found[1].busy.is_empty(), places::temp_root(&data));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn while_the_program_holds_its_data_nothing_goes() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = std::fs::canonicalize(dir.path()).unwrap().join("Tool");
-        std::fs::create_dir_all(data.join("Cache")).unwrap();
-        for file in ["Local State", LOCK, "Cache/a.bin"] {
-            crate::journal::write_fixture(&data.join(file), "content");
-        }
-        let sets = vec![FileSet::all(data.join("Cache"), crate::finding::Way::ForGood)];
-        let locks = locks(&Context::new(), &sets);
-        let made = Finding::of_files("x", Area::Programs, Risk::Safe, t("a", "a"), t("", ""), t("", ""), sets);
-        let finding = Finding { locks, ..made.unwrap() };
-        let journal = crate::journal::Journal::at(dir.path().join("history"), false);
-        let sweep = || sweep::sweep(std::slice::from_ref(&finding), &journal, &crate::Progress::new());
-
-        let program = sweep::lock::hold(&data.join(LOCK));
-        assert_eq!((sweep().open.len(), data.join("Cache").join("a.bin").exists()), (1, true));
-        drop(program);
-        assert_eq!((sweep().open.len(), data.join("Cache").join("a.bin").exists()), (0, false));
     }
 
     #[test]

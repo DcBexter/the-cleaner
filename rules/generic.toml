@@ -16,6 +16,13 @@
 "obs-studio" = "OBS Studio"
 "winsparkle" = "WinSparkle (Updates)"
 
+# What has to be closed is mostly called like its folder. Here are the ones on Linux that are not, folder in lower case.
+[linux_processes]
+"vscodium" = "codium"
+"code - insiders" = "code-insiders"
+"code - oss" = "code-oss"
+"obs-studio" = "obs"
+
 # --- Chromium and Electron programs ---
 # Found on the reference machine: about 13 program folders in AppData\Roaming and about 20 in AppData\Local
 # with a "Local State" file, plus two "User Data" folders one level deeper.

@@ -2,6 +2,7 @@
 //! A folder only counts when its proof lies there. That covers programs no list knows.
 
 use super::paths::{folders_below, folders_wide};
+use super::programs::exes_in;
 use super::{App, Draft, Title, area, pair, par_map, risk};
 use crate::context::Context;
 use crate::finding::{FileSet, Way};
@@ -21,6 +22,8 @@ struct File {
     generic: Vec<Rule>,
     /// What a program is called whose folder has a name nobody knows, by that name in lower case
     names: HashMap<String, String>,
+    /// What the process of a program is called on Linux whose folder has another name, by that name in lower case
+    linux_processes: HashMap<String, String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -169,22 +172,10 @@ fn version(name: &str) -> (Vec<u64>, bool, Vec<(String, u64)>) {
 /// The programs in the folders of all versions and the one above. An update puts the new version beside the old one while
 /// that is still running.
 fn programs_in(cx: &Context, above: Option<&Path>, versions: &[PathBuf]) -> Vec<String> {
-    // Many programs bring these along, one that runs may belong to any of them.
-    const HELPERS: &[&str] = &["update", "squirrel", "crashpad_handler", "elevate"];
     let versions = versions.iter().map(PathBuf::as_path).filter(|folder| folder.parent() == above);
-    let mut names = Vec::new();
-    for folder in above.into_iter().chain(versions) {
-        for entry in cx.listing(folder).iter().filter(|entry| !entry.is_dir) {
-            let name = entry.name.to_string_lossy().into_owned();
-            let Some(stem) = name.get(..name.len().saturating_sub(4)).filter(|_| name.to_lowercase().ends_with(".exe"))
-            else {
-                continue;
-            };
-            if !HELPERS.contains(&stem.to_lowercase().as_str()) && !names.iter().any(|n| n == stem) {
-                names.push(stem.to_owned());
-            }
-        }
-    }
+    let mut names: Vec<String> = above.into_iter().chain(versions).flat_map(|folder| exes_in(cx, folder)).collect();
+    names.sort_unstable();
+    names.dedup();
     names
 }
 
@@ -193,7 +184,7 @@ fn is_there(path: &Path) -> bool {
 }
 
 /// Folders that say what is in them and not whose they are.
-const LAYOUT: &[&str] = &[
+pub(super) const LAYOUT: &[&str] = &[
     "cefcache",
     "ebwebview",
     "qtwebengine",
@@ -217,13 +208,14 @@ const LAYOUT: &[&str] = &[
     "current",
     "default",
     "editor",
+    "packages",
     "webview",
     "webview2",
 ];
 
 /// The name for `{app}`. That is the folder, or the first one above that is not only a part of the layout. For packages
 /// (Store, Flatpak, Snap) it is the name of the package.
-fn app_name(folder: &Path) -> String {
+pub(super) fn app_name(folder: &Path) -> String {
     let names: Vec<String> = folder.iter().map(|part| part.to_string_lossy().into_owned()).collect();
     let after = |above: &[&str]| {
         let at =
@@ -273,6 +265,12 @@ fn product(name: &str) -> &str {
     last.copied().unwrap_or(name)
 }
 
+/// What the process of the program is called that has a folder with this name: nearly always the same.
+pub(super) fn process(folder: &str) -> String {
+    let known = file().linux_processes.get(&folder.to_lowercase()).filter(|_| !cfg!(windows));
+    known.map_or_else(|| product(folder).to_owned(), String::clone)
+}
+
 /// Does another module or rule take care of this folder? By its name or the end of its path.
 fn excluded(rule: &Rule, folder: &Path) -> bool {
     let full = folder.to_string_lossy().replace('\\', "/").to_lowercase();
@@ -287,7 +285,7 @@ mod tests {
     #[test]
     fn no_rule_is_missing_and_every_one_is_sound() {
         assert_eq!(rules().len(), FILE.matches("[[generic]]").count(), "the file does not parse");
-        assert!(file().names.keys().all(|name| *name == name.to_lowercase()));
+        assert!(file().names.keys().chain(file().linux_processes.keys()).all(|name| *name == name.to_lowercase()));
         for rule in rules() {
             assert!(area(&rule.area).is_some() && risk(&rule.risk).is_some(), "{}", rule.id);
             assert!(
@@ -331,7 +329,7 @@ mod tests {
                     // As administrator nothing goes from a folder of the user into the recycle bin.
                     let bin = rule.bin && !crate::context::is_elevated();
                     let rule = Rule { windows: vec![raw.clone()], linux: vec![raw.clone()], bin, ..rule.clone() };
-                    let found: Vec<_> = drafts_of(&cx, &rule).iter().flat_map(Draft::findings).collect();
+                    let found: Vec<_> = drafts_of(&cx, &rule).iter().flat_map(|draft| draft.findings(&cx)).collect();
                     found.iter().map(|f| f.count).sum::<u64>()
                 };
                 let proven = rule.proof.iter().all(|proof| folder.join(proof).exists());

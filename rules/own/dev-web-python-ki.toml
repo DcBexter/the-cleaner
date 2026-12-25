@@ -242,10 +242,13 @@ title = ["pnpm (Pakete)", "pnpm (packages)"]
 area = "developer"
 risk = "costs"
 what = ["Gemeinsamer Paketspeicher von pnpm", "Shared package store of pnpm"]
-after = ["Bestehende Projekte laufen weiter. Das nächste pnpm install lädt fehlende Pakete neu.", "Existing projects keep working. The next pnpm install downloads missing packages again."]
+after = ["Projekte und mit pnpm installierte Programme laufen weiter. Das nächste „pnpm install“ lädt fehlende Pakete neu.", "Projects and programs installed with pnpm keep working. The next “pnpm install” downloads missing packages again."]
 windows = ["%LOCALAPPDATA%/pnpm/store"]
 linux = ["$XDG_DATA_HOME/pnpm/store"]
 env = ["PNPM_HOME/store"]
+# Programs installed for everything (pnpm add -g) and projects with a global virtual store run from "links", and
+# "projects" says who uses it: https://pnpm.io/global-virtual-store
+keep = ["v*/links", "v*/projects"]
 command = ["pnpm", "store", "prune"]
 source = "https://pnpm.io/settings#storedir"
 
@@ -285,6 +288,18 @@ linux = ["$XDG_CACHE_HOME/deno/remote", "$XDG_CACHE_HOME/deno/deps", "$XDG_CACHE
 env = ["DENO_DIR/remote", "DENO_DIR/deps", "DENO_DIR/npm", "DENO_DIR/jsr", "DENO_DIR/gen"]
 busy = ["deno"]
 source = "https://docs.deno.com/runtime/reference/cli/info/"
+
+# Beside them lie state.json with the login and the keys in codesigning. Those stay.
+[[rule]]
+id = "expo-cache"
+title = "Expo"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Fassungen von Expo Go und Listen der Versionen", "Downloaded versions of Expo Go and lists of versions"]
+after = ["Expo lädt sie beim nächsten Start eines Projekts neu. Die Anmeldung bleibt.", "Expo downloads them again when a project starts the next time. You stay signed in."]
+windows = ["%USERPROFILE%/.expo/android-apk-cache", "%USERPROFILE%/.expo/ios-simulator-app-cache", "%USERPROFILE%/.expo/expo-go", "%USERPROFILE%/.expo/versions-cache", "%USERPROFILE%/.expo/schema-cache", "%USERPROFILE%/.expo/native-modules-cache"]
+linux = ["~/.expo/android-apk-cache", "~/.expo/ios-simulator-app-cache", "~/.expo/expo-go", "~/.expo/versions-cache", "~/.expo/schema-cache", "~/.expo/native-modules-cache"]
+source = "https://raw.githubusercontent.com/expo/expo/main/packages/@expo/cli/src/utils/downloadExpoGoAsync.ts"
 
 [[rule]]
 id = "volta-cache"
