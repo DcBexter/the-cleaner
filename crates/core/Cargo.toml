@@ -27,6 +27,10 @@ libc = "0.2"
 # Every feature the areas need, so nobody else has to touch this file.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
+    # Apps from the Store
+    "ApplicationModel",
+    "Foundation_Collections",
+    "Management_Deployment",
     "Win32_Foundation",
     "Win32_NetworkManagement_WindowsFirewall",
     "Win32_Security",

@@ -178,6 +178,17 @@ pub(crate) enum Rows {
     Unkept { db: PathBuf, table: &'static str, column: &'static str, keep: Vec<String> },
 }
 
+/// How a program on Windows is removed. Not a [`Fixed`]: its command line stays word for word as the program registered
+/// it, and whether it worked shows only in the list of programs.
+#[cfg(windows)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Uninstaller {
+    /// `rest` is the command line behind the program. `entry` is the registry key that is gone afterwards.
+    Own { program: PathBuf, rest: String, entry: String },
+    /// The full name of a Store package. It goes for this user only.
+    Store(String),
+}
+
 /// What `sweep` carries out. Nobody outside of this crate can build one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Plan {
@@ -187,6 +198,8 @@ pub(crate) enum Plan {
     Command(Vec<Fixed>),
     Rows(Rows),
     Changes(Vec<Change>),
+    #[cfg(windows)]
+    Uninstall(Uninstaller),
 }
 
 /// What is left to get something back after `sweep`. The interface says it beforehand.

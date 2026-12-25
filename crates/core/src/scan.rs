@@ -4,7 +4,7 @@
 use crate::context::Context;
 use crate::finding::{Area, Finding};
 use crate::progress::Progress;
-use crate::{browsers, dev, orphans, rules, system};
+use crate::{browsers, dev, orphans, programs, rules, system};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -17,7 +17,7 @@ pub type Source = fn(&Context, &(dyn Fn(Finding) + Sync));
 
 /// The groups run one after the other, everything in a group at the same time. Rules come first and win. Browsers need
 /// the list of kept sites, so they are not here but run with the last group.
-const GROUPS: &[&[Source]] = &[&[rules::find], &[system::find, orphans::find, dev::find]];
+const GROUPS: &[&[Source]] = &[&[rules::find], &[system::find, orphans::find, programs::find_leftovers, dev::find]];
 
 /// What to search for. Also what the helper with administrator rights gets, so it finds the same again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

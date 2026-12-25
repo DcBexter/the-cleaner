@@ -25,6 +25,7 @@ RISKS = {"safe", "costs", "touchy"}
 ADVICE = {"keep", "optional", "off"}
 KINDS = {"service", "task", "autostart", "timer"}
 OSES = {"windows", "linux"}
+PROGRAM_KINDS = {"store", "setup", "package", "snap"}
 
 # table name -> (required fields, at least one of these places or fields)
 SPEC = {
@@ -36,9 +37,12 @@ SPEC = {
     "project": (["title", "marker", "folders", "risk", "after"], ["folders"]),
     "entry": (["match", "os", "kind", "advice", "what", "source"], ["match"]),
     "class": (["match", "area", "risk", "what", "after"], ["match"]),
+    "app": (["match", "kind", "without"], ["match"]),
+    "needed": (["match", "kind", "why"], ["match"]),
 }
 TWO_TEXT = {"rule": ["what", "after"], "generic": ["what", "after"],
-            "class": ["what", "after"], "entry": ["what"]}
+            "class": ["what", "after"], "entry": ["what"],
+            "app": ["without"], "needed": ["why"]}
 PLACE_KEYS = ["windows", "linux", "env"]
 DASHES = ("\u2014", "\u2013")  # em dash, en dash
 ROOTS = {
@@ -133,6 +137,8 @@ def check_table(path, table, entry, seen_ids):
             err(path, f"entry {eid}: os unknown")
         if entry.get("advice") in ("optional", "off") and not entry.get("why"):
             err(path, f"entry {eid}: why is required for advice {entry.get('advice')}")
+    if table in ("app", "needed") and entry.get("kind") not in PROGRAM_KINDS:
+        err(path, f"{table} {eid}: kind unknown")
     for field in TWO_TEXT.get(table, []):
         value = entry.get(field)
         if value is not None and (not isinstance(value, list) or len(value) != 2

@@ -1,0 +1,475 @@
+# What comes with Windows or from the maker of the computer, and what has to stay.
+#
+# [[app]]     came with the computer and may go. "without" says in one sentence what is missing then.
+# [[needed]]  is never offered for removal. "why" says why. It wins over [[app]].
+#
+# match: names, * for any part and ? for one character, case does not matter. kind says which names:
+#   store    name of the package in the Microsoft Store, as in Get-AppxPackage
+#   setup    title in the list of installed programs
+#   package  name of a Linux package (rpm, dpkg, pacman, xbps)
+#   snap     name of a snap
+#
+# Names of Windows: https://learn.microsoft.com/en-us/windows/application-management/overview-windows-apps
+# and Get-AppxPackage on Windows 10 22H2 and 11 25H2. Names of the makers: their pages in the Microsoft Store.
+
+# --- Has to stay: Windows ---
+
+[[needed]]
+match = ["Microsoft.WindowsStore", "Microsoft.StorePurchaseApp", "Microsoft.Services.Store.*"]
+kind = "store"
+why = ["Ohne den Microsoft Store lassen sich Apps weder installieren noch aktualisieren.", "Without the Microsoft Store apps can neither be installed nor updated."]
+
+[[needed]]
+match = ["Microsoft.DesktopAppInstaller", "Microsoft.Winget.*"]
+kind = "store"
+why = ["Installiert Apps und stellt winget bereit.", "Installs apps and provides winget."]
+
+[[needed]]
+match = ["Microsoft.SecHealthUI", "Microsoft.Windows.SecHealthUI"]
+kind = "store"
+why = ["Zeigt Virenschutz und Firewall von Windows.", "Shows the virus protection and firewall of Windows."]
+
+[[needed]]
+match = ["Microsoft.WebView2*", "Microsoft.Win32WebViewHost", "Microsoft.MicrosoftEdge", "Microsoft.MicrosoftEdge.*", "Microsoft.MicrosoftEdgeDevToolsClient"]
+kind = "store"
+why = ["Viele Programme zeigen damit ihre Oberfläche an.", "Many programs show their window with it."]
+
+[[needed]]
+match = ["Microsoft.VCLibs.*", "Microsoft.NET.*", "Microsoft.UI.Xaml.*", "Microsoft.WindowsAppRuntime.*", "MicrosoftCorporationII.WinAppRuntime.*", "Microsoft.DirectXRuntime", "Microsoft.Advertising.Xaml*", "Microsoft.Services.*", "Microsoft.AIFabric.*", "Microsoft.Windows.AugLoop.*", "*.ProtocolHandler", "Microsoft.GameInput*"]
+kind = "store"
+why = ["Baustein, den andere Apps brauchen.", "A part other apps need."]
+
+[[needed]]
+match = ["Microsoft.AV1VideoExtension", "Microsoft.AVCEncoderVideoExtension", "Microsoft.HEIFImageExtension", "Microsoft.HEVCVideoExtension*", "Microsoft.MPEG2VideoExtension", "Microsoft.RawImageExtension", "Microsoft.VP9VideoExtensions", "Microsoft.WebMediaExtensions", "Microsoft.WebpImageExtension", "Microsoft.JPEGXLImageExtension", "DolbyLaboratories.*"]
+kind = "store"
+why = ["Ohne sie öffnen sich manche Bilder, Videos oder Töne nicht mehr.", "Without it some pictures, videos or sounds no longer open."]
+
+[[needed]]
+match = ["Microsoft.LanguageExperiencePack*", "Microsoft.Ink.Handwriting.*", "Microsoft.ApplicationCompatibilityEnhancements", "Microsoft.Windows.ShellExperienceHost", "Microsoft.Windows.StartMenuExperienceHost", "Microsoft.WindowsAppRuntime.CBS*"]
+kind = "store"
+why = ["Gehört zu Windows: Sprache, Eingabe oder Oberfläche.", "Part of Windows: language, input or interface."]
+
+[[needed]]
+match = ["Microsoft Visual C++ * Redistributable*", "Microsoft Visual C++ * Runtime*"]
+kind = "setup"
+why = ["Viele Programme und Spiele starten ohne diesen Baustein nicht.", "Many programs and games do not start without this part."]
+
+[[needed]]
+match = ["Microsoft .NET Runtime*", "Microsoft .NET Host*", "Microsoft ASP.NET Core * Runtime*", "Microsoft Windows Desktop Runtime*", "Microsoft Windows Desktop * Runtime*", "Windows App Runtime*", "Microsoft GameInput", "Microsoft DirectX*"]
+kind = "setup"
+why = ["Baustein, den andere Programme zum Starten brauchen.", "A part other programs need to start."]
+
+[[needed]]
+match = ["Microsoft Edge WebView2*", "Microsoft Edge Update", "Microsoft Update Health Tools"]
+kind = "setup"
+why = ["Viele Programme zeigen damit ihre Oberfläche an, oder Windows aktualisiert sich damit.", "Many programs show their window with it, or Windows updates itself with it."]
+
+[[needed]]
+match = ["NVIDIA Graphics Driver*", "NVIDIA Grafiktreiber*", "AMD Software", "AMD Software: *", "Intel* Graphics Driver*", "Intel* Graphics Software*", "Intel* Chipset Device Software*", "AMD Chipset Software", "Intel* Management Engine*", "Realtek Ethernet Controller*", "Realtek*Audio Driver*", "Intel* Rapid Storage*", "Intel* Wireless*", "Intel* PROSet*", "Synaptics*Driver*"]
+kind = "setup"
+why = ["Treiber: Ohne ihn arbeitet ein Teil des Computers schlechter oder gar nicht.", "A driver: without it a part of the computer works worse or not at all."]
+
+# --- Has to stay: Linux ---
+# Whoever removes one of these loses the system, the network, the login or the desktop. Removing something else that
+# would take one of these with it is refused too.
+
+[[needed]]
+match = ["base", "base-files", "base-system", "base-minimal", "base-passwd", "filesystem", "setup", "glibc", "glibc-common", "libc6", "libc-bin", "bash", "bash-sh", "dash", "coreutils", "coreutils-*", "rust-coreutils", "util-linux", "util-linux-*", "shadow", "shadow-utils", "login", "passwd", "sudo", "sudo-rs", "doas", "polkit", "polkitd", "pkexec", "pam", "libpam-*", "systemd", "systemd-*", "udev", "runit*", "openrc", "dbus", "dbus-*", "*-release", "*-release-common", "openSUSE-release*", "ca-certificates*"]
+kind = "package"
+why = ["Gehört zum Grundsystem. Ohne es startet Linux nicht mehr.", "Part of the base system. Linux does not start without it."]
+
+[[needed]]
+match = ["rpm", "rpm-libs", "dnf", "dnf5", "dnf-*", "libdnf*", "python3-dnf*", "yum", "microdnf", "rpm-ostree", "zypper", "libzypp", "dpkg", "apt", "apt-utils", "pacman", "pacman-mirrorlist", "archlinux-keyring", "xbps", "flatpak", "snapd", "PackageKit", "packagekit", "gnome-software", "plasma-discover", "subscription-manager"]
+kind = "package"
+why = ["Installiert und aktualisiert Programme.", "Installs and updates programs."]
+
+[[needed]]
+match = ["kernel", "kernel-core", "kernel-modules*", "kernel-default*", "kernel-firmware*", "linux", "linux-lts", "linux-zen", "linux-hardened", "linux??", "linux???", "linux-base", "linux-image*", "linux-generic*", "linux-firmware*", "dracut*", "mkinitcpio*", "initramfs-tools*", "grub", "grub2*", "grub-common", "grub-pc*", "grub-efi*", "shim*", "efibootmgr", "systemd-boot*", "limine", "refind", "cryptsetup*", "lvm2", "btrfs-progs", "btrfsprogs", "e2fsprogs", "xfsprogs", "mesa", "mesa-*", "Mesa*", "libgl1-mesa-dri", "nvidia-driver*", "nvidia-open*", "nvidia-utils", "akmod-nvidia*", "intel-ucode", "amd-ucode", "intel-microcode", "amd64-microcode", "microcode_ctl"]
+kind = "package"
+why = ["Kern, Treiber oder Start des Systems.", "Kernel, drivers or the start of the system."]
+
+[[needed]]
+match = ["NetworkManager", "NetworkManager-wifi", "network-manager", "networkmanager", "netplan.io", "wicked", "iwd", "wpa_supplicant", "wpasupplicant", "dhcpcd", "openssh-server", "openssh-sshd", "firewalld", "ufw"]
+kind = "package"
+why = ["Verbindet den Computer mit dem Netz oder schützt ihn dort.", "Connects the computer to the network or protects it there."]
+
+[[needed]]
+match = ["gdm", "gdm3", "sddm", "lightdm", "greetd", "plasma-login-manager", "gnome-shell", "gnome-session*", "gnome-settings-daemon", "gnome-control-center", "mutter", "nautilus", "plasma-desktop", "plasma-workspace*", "plasma6-desktop", "plasma6-workspace", "kwin", "kwin-*", "kwin6", "systemsettings", "dolphin", "xfce4-session", "xfce4-settings", "xfwm4", "cinnamon", "cinnamon-session", "mate-session-manager", "cosmic-session", "cosmic-comp", "budgie-desktop", "xorg-server", "xorg-x11-server*", "xserver-xorg*", "xwayland", "xorg-xwayland", "ubuntu-desktop*", "ubuntu-minimal", "ubuntu-standard", "ubuntu-session", "kubuntu-desktop", "xubuntu-desktop", "task-*-desktop", "pipewire", "wireplumber", "pulseaudio"]
+kind = "package"
+why = ["Gehört zur Anmeldung oder zum Desktop.", "Part of the login or the desktop."]
+
+[[needed]]
+match = ["core", "core??", "bare", "snapd", "snapd-desktop-integration", "gnome-3-*", "gnome-??-*", "gtk-common-themes", "kf5-*", "kf6-*", "mesa-????", "pc", "pc-kernel"]
+kind = "snap"
+why = ["Baustein, den andere Snaps brauchen.", "A part other snaps need."]
+
+# --- Came with Windows ---
+
+[[app]]
+match = ["Microsoft.BingNews", "Microsoft.News"]
+kind = "store"
+without = ["Es fehlt die App mit Nachrichten.", "The news app is missing."]
+
+[[app]]
+match = ["Microsoft.BingWeather"]
+kind = "store"
+without = ["Es fehlt die Wetter-App. Das Wetter in der Taskleiste bleibt.", "The weather app is missing. The weather in the taskbar stays."]
+
+[[app]]
+match = ["Microsoft.BingSearch"]
+kind = "store"
+without = ["Die Suche im Startmenü zeigt keine Ergebnisse aus dem Internet mehr.", "The search in the start menu shows no results from the internet any more."]
+
+[[app]]
+match = ["Microsoft.BingFinance", "Microsoft.BingSports", "Microsoft.BingTravel", "Microsoft.BingTranslator", "Microsoft.BingFoodAndDrink", "Microsoft.BingHealthAndFitness"]
+kind = "store"
+without = ["Es fehlt eine App mit Inhalten von Bing.", "An app with content from Bing is missing."]
+
+[[app]]
+match = ["Microsoft.549981C3F5F10"]
+kind = "store"
+without = ["Es fehlt Cortana, das Microsoft eingestellt hat.", "Cortana is missing, which Microsoft has discontinued."]
+
+[[app]]
+match = ["Microsoft.Copilot", "Microsoft.Windows.Ai.Copilot.Provider", "Microsoft.Windows.Copilot"]
+kind = "store"
+without = ["Es fehlt die App Copilot.", "The Copilot app is missing."]
+
+[[app]]
+match = ["Microsoft.GetHelp"]
+kind = "store"
+without = ["Die Problembehandlung in den Einstellungen öffnet sich nicht mehr.", "The troubleshooters in the settings no longer open."]
+
+[[app]]
+match = ["Microsoft.Getstarted"]
+kind = "store"
+without = ["Es fehlen die Tipps zu Windows.", "The tips about Windows are missing."]
+
+[[app]]
+match = ["Microsoft.Microsoft3DViewer", "Microsoft.Print3D", "Microsoft.3DBuilder"]
+kind = "store"
+without = ["3D-Dateien lassen sich nicht mehr ansehen oder drucken.", "3D files can no longer be viewed or printed."]
+
+[[app]]
+match = ["Microsoft.MSPaint"]
+kind = "store"
+without = ["Es fehlt Paint 3D. Das gewöhnliche Paint bleibt.", "Paint 3D is missing. The usual Paint stays."]
+
+[[app]]
+match = ["Microsoft.Paint"]
+kind = "store"
+without = ["Es fehlt Paint zum Malen und Zuschneiden.", "Paint for drawing and cropping is missing."]
+
+[[app]]
+match = ["Microsoft.MicrosoftOfficeHub", "Microsoft.Microsoft365Copilot"]
+kind = "store"
+without = ["Es fehlt der Startpunkt für Microsoft 365. Word und Excel bleiben.", "The entry point for Microsoft 365 is missing. Word and Excel stay."]
+
+[[app]]
+match = ["Microsoft.Office.OneNote"]
+kind = "store"
+without = ["Es fehlt das alte OneNote für Windows 10.", "The old OneNote for Windows 10 is missing."]
+
+[[app]]
+match = ["Microsoft.OutlookForWindows"]
+kind = "store"
+without = ["Es fehlt das neue Outlook. E-Mails auf dem Server bleiben.", "The new Outlook is missing. Mail on the server stays."]
+
+[[app]]
+match = ["microsoft.windowscommunicationsapps"]
+kind = "store"
+without = ["Es fehlen Mail und Kalender, die Microsoft eingestellt hat.", "Mail and Calendar are missing, which Microsoft has discontinued."]
+
+[[app]]
+match = ["Microsoft.MicrosoftSolitaireCollection"]
+kind = "store"
+without = ["Es fehlen die Kartenspiele. Spielstände ohne Anmeldung sind weg.", "The card games are missing. Progress without an account is gone."]
+
+[[app]]
+match = ["Microsoft.MicrosoftStickyNotes"]
+kind = "store"
+without = ["Es fehlen die Kurznotizen. Notizen ohne Microsoft-Konto sind weg.", "Sticky Notes is missing. Notes without a Microsoft account are gone."]
+
+[[app]]
+match = ["Microsoft.MixedReality.Portal", "Microsoft.Windows.HolographicFirstRun"]
+kind = "store"
+without = ["Alte Brillen für Mixed Reality lassen sich nicht mehr einrichten.", "Old mixed reality headsets can no longer be set up."]
+
+[[app]]
+match = ["Microsoft.OneConnect"]
+kind = "store"
+without = ["Es fehlt die App für bezahlte WLAN- und Mobilfunktarife.", "The app for paid Wi-Fi and mobile plans is missing."]
+
+[[app]]
+match = ["Microsoft.People"]
+kind = "store"
+without = ["Es fehlt das Adressbuch von Windows.", "The address book of Windows is missing."]
+
+[[app]]
+match = ["Microsoft.PowerAutomateDesktop"]
+kind = "store"
+without = ["Eigene Abläufe mit Power Automate laufen nicht mehr.", "Your own Power Automate flows no longer run."]
+
+[[app]]
+match = ["Microsoft.ScreenSketch"]
+kind = "store"
+without = ["Windows + Umschalt + S macht keine Bildschirmfotos mehr.", "Windows + Shift + S no longer takes screenshots."]
+
+[[app]]
+match = ["Microsoft.SkypeApp"]
+kind = "store"
+without = ["Es fehlt Skype, das Microsoft eingestellt hat.", "Skype is missing, which Microsoft has discontinued."]
+
+[[app]]
+match = ["Microsoft.Todos"]
+kind = "store"
+without = ["Es fehlt die App für Aufgaben. Aufgaben im Konto bleiben.", "The to-do app is missing. Tasks in the account stay."]
+
+[[app]]
+match = ["Microsoft.Wallet"]
+kind = "store"
+without = ["Es fehlt Microsoft Pay, das es nicht mehr gibt.", "Microsoft Pay is missing, which no longer exists."]
+
+[[app]]
+match = ["Microsoft.Whiteboard"]
+kind = "store"
+without = ["Es fehlt die gemeinsame Tafel. Tafeln im Konto bleiben.", "The shared whiteboard is missing. Boards in the account stay."]
+
+[[app]]
+match = ["Microsoft.Windows.DevHome", "Microsoft.Windows.DevHomeGitHubExtension"]
+kind = "store"
+without = ["Es fehlt Dev Home, das Microsoft eingestellt hat.", "Dev Home is missing, which Microsoft has discontinued."]
+
+[[app]]
+match = ["Microsoft.Windows.Photos", "Microsoft.PhotosLegacy"]
+kind = "store"
+without = ["Bilder öffnen sich erst wieder mit einem anderen Programm.", "Pictures only open again with another program."]
+
+[[app]]
+match = ["Microsoft.WindowsAlarms"]
+kind = "store"
+without = ["Es fehlen Wecker, Stoppuhr und Fokus-Sitzungen.", "Alarms, stopwatch and focus sessions are missing."]
+
+[[app]]
+match = ["Microsoft.WindowsCalculator"]
+kind = "store"
+without = ["Es fehlt der Rechner.", "The calculator is missing."]
+
+[[app]]
+match = ["Microsoft.WindowsCamera"]
+kind = "store"
+without = ["Es fehlt die Kamera-App. Die Kamera geht in anderen Programmen weiter.", "The camera app is missing. The camera still works in other programs."]
+
+[[app]]
+match = ["Microsoft.WindowsFeedbackHub"]
+kind = "store"
+without = ["Rückmeldungen an Microsoft sind nicht mehr möglich.", "Feedback to Microsoft is no longer possible."]
+
+[[app]]
+match = ["Microsoft.WindowsMaps"]
+kind = "store"
+without = ["Es fehlen die Karten von Windows, die Microsoft eingestellt hat.", "Windows Maps is missing, which Microsoft has discontinued."]
+
+[[app]]
+match = ["Microsoft.WindowsNotepad"]
+kind = "store"
+without = ["Textdateien öffnen sich mit dem alten Editor oder einem anderen Programm.", "Text files open with the old Notepad or another program."]
+
+[[app]]
+match = ["Microsoft.WindowsSoundRecorder"]
+kind = "store"
+without = ["Es fehlt die App für Tonaufnahmen.", "The app for sound recordings is missing."]
+
+[[app]]
+match = ["Microsoft.WindowsTerminal"]
+kind = "store"
+without = ["Befehle laufen wieder im alten Konsolenfenster.", "Commands run in the old console window again."]
+
+[[app]]
+match = ["Microsoft.WindowsFileRecovery"]
+kind = "store"
+without = ["Es fehlt das Werkzeug winfr zum Retten gelöschter Dateien.", "The tool winfr for rescuing deleted files is missing."]
+
+[[app]]
+match = ["Microsoft.GamingApp", "Microsoft.XboxApp"]
+kind = "store"
+without = ["Es fehlt die Xbox-App. Spiele aus dem Game Pass starten nicht mehr.", "The Xbox app is missing. Games from Game Pass no longer start."]
+
+[[app]]
+match = ["Microsoft.GamingServices"]
+kind = "store"
+without = ["Spiele aus Microsoft Store und Game Pass lassen sich nicht installieren und starten.", "Games from the Microsoft Store and Game Pass cannot be installed or started."]
+
+[[app]]
+match = ["Microsoft.XboxGamingOverlay", "Microsoft.XboxGameOverlay", "Microsoft.XboxSpeechToTextOverlay"]
+kind = "store"
+without = ["Es fehlt die Game Bar (Windows + G) mit Aufnahmen und Leistungsanzeige.", "The Game Bar (Windows + G) with recordings and performance display is missing."]
+
+[[app]]
+match = ["Microsoft.XboxIdentityProvider", "Microsoft.Xbox.TCUI"]
+kind = "store"
+without = ["In Spielen geht die Anmeldung bei Xbox nicht mehr, auch in einigen von Steam.", "Signing in to Xbox no longer works in games, some from Steam included."]
+
+[[app]]
+match = ["Microsoft.XboxDevices"]
+kind = "store"
+without = ["Xbox-Controller lassen sich nicht mehr anpassen und aktualisieren.", "Xbox controllers can no longer be adjusted and updated."]
+
+[[app]]
+match = ["Microsoft.YourPhone"]
+kind = "store"
+without = ["Das Handy lässt sich nicht mehr mit dem Computer verbinden.", "The phone can no longer be linked to the computer."]
+
+[[app]]
+match = ["Microsoft.ZuneMusic"]
+kind = "store"
+without = ["Musik und Videos öffnen sich erst wieder mit einem anderen Programm.", "Music and videos only open again with another program."]
+
+[[app]]
+match = ["Microsoft.ZuneVideo"]
+kind = "store"
+without = ["Es fehlt die App für Filme und Serien.", "The app for films and series is missing."]
+
+[[app]]
+match = ["MicrosoftCorporationII.MicrosoftFamily"]
+kind = "store"
+without = ["Es fehlt die Übersicht zu Family Safety. Bestehende Regeln gelten weiter.", "The Family Safety overview is missing. Existing rules still apply."]
+
+[[app]]
+match = ["MicrosoftCorporationII.QuickAssist"]
+kind = "store"
+without = ["Niemand kann mehr über die Remotehilfe helfen.", "Nobody can help through Quick Assist any more."]
+
+[[app]]
+match = ["MicrosoftTeams", "MSTeams"]
+kind = "store"
+without = ["Es fehlt Teams. Chats im Konto bleiben.", "Teams is missing. Chats in the account stay."]
+
+[[app]]
+match = ["Clipchamp.Clipchamp"]
+kind = "store"
+without = ["Es fehlt die App zum Schneiden von Videos.", "The app for editing videos is missing."]
+
+[[app]]
+match = ["7EE7776C.LinkedInforWindows", "Microsoft.LinkedIn"]
+kind = "store"
+without = ["Es fehlt die Verknüpfung zu LinkedIn. Die Webseite geht weiter.", "The link to LinkedIn is missing. The website still works."]
+
+[[app]]
+match = ["Microsoft.NetworkSpeedTest", "Microsoft.Office.Sway", "Microsoft.MinecraftUWP", "Microsoft.RemoteDesktop", "Microsoft.Messaging", "Microsoft.CommsPhone", "Microsoft.ConnectivityStore"]
+kind = "store"
+without = ["Es fehlt eine Zusatz-App von Microsoft, die Windows nicht braucht.", "An extra app from Microsoft is missing that Windows does not need."]
+
+[[app]]
+match = ["MicrosoftWindows.Client.WebExperience"]
+kind = "store"
+without = ["Es fehlen die Widgets in der Taskleiste.", "The widgets in the taskbar are missing."]
+
+[[app]]
+match = ["MicrosoftWindows.CrossDevice"]
+kind = "store"
+without = ["Handy und Computer tauschen im Explorer keine Dateien mehr aus.", "Phone and computer no longer share files in Explorer."]
+
+[[app]]
+match = ["Microsoft OneDrive"]
+kind = "setup"
+without = ["Dateien gleichen sich nicht mehr mit der Cloud ab. Was nur dort liegt, bleibt dort.", "Files no longer sync with the cloud. What is only there stays there."]
+
+[[app]]
+match = ["Microsoft Edge"]
+kind = "setup"
+without = ["Es fehlt der Browser Edge. Links öffnen sich im Standardbrowser.", "The Edge browser is missing. Links open in the default browser."]
+
+[[app]]
+match = ["Microsoft 365*", "Office 16 Click-to-Run*"]
+kind = "setup"
+without = ["Es fehlen Word, Excel und die übrigen Programme von Office.", "Word, Excel and the other Office programs are missing."]
+
+# --- Advertising that Windows puts into the start menu ---
+
+[[app]]
+match = ["king.com.*", "*.CandyCrush*", "*.BubbleWitch*", "A278AB0D.*", "*.RoyalRevolt*", "*.HiddenCity*", "Playtika.*", "G5Entertainment.*", "828B5831.*"]
+kind = "store"
+without = ["Es fehlt ein Spiel, das Windows von selbst angeboten hat.", "A game is missing that Windows offered by itself."]
+
+[[app]]
+match = ["SpotifyAB.SpotifyMusic", "4DF9E0F8.Netflix", "Disney.37853FC22B2CE", "AmazonVideo.PrimeVideo", "BytedancePte.Ltd.TikTok", "Facebook.*", "FACEBOOK.*", "9E2F88E3.Twitter", "5319275A.WhatsAppDesktop", "PandoraMediaInc.*", "ClearChannelRadioDigital.iHeartRadio"]
+kind = "store"
+without = ["Es fehlt die App dieses Dienstes. Das Konto und die Webseite bleiben.", "The app of this service is missing. The account and the website stay."]
+
+# --- Came from the maker of the computer ---
+
+[[app]]
+match = ["DellInc.*", "DellInc*"]
+kind = "store"
+without = ["Es fehlt ein Zusatzprogramm von Dell, etwa für Treiber und Einstellungen.", "An extra program from Dell is missing, for example for drivers and settings."]
+
+[[app]]
+match = ["AD2F1837.*"]
+kind = "store"
+without = ["Es fehlt ein Zusatzprogramm von HP, etwa für Drucker, Sondertasten oder Support.", "An extra program from HP is missing, for example for printers, special keys or support."]
+
+[[app]]
+match = ["E046963F.*", "LenovoCorporation.*", "LenovoPCManager*"]
+kind = "store"
+without = ["Es fehlt ein Zusatzprogramm von Lenovo, etwa für Akku, Tasten und Updates.", "An extra program from Lenovo is missing, for example for battery, keys and updates."]
+
+[[app]]
+match = ["B9ECED6F.*"]
+kind = "store"
+without = ["Es fehlt ein Zusatzprogramm von ASUS, etwa für Lüfter, Tasten und Updates.", "An extra program from ASUS is missing, for example for fans, keys and updates."]
+
+[[app]]
+match = ["AcerIncorporated.*"]
+kind = "store"
+without = ["Es fehlt ein Zusatzprogramm von Acer, etwa für Treiber und Akku.", "An extra program from Acer is missing, for example for drivers and battery."]
+
+[[app]]
+match = ["9426MICRO-STARINTERNATION.*"]
+kind = "store"
+without = ["Es fehlt ein Zusatzprogramm von MSI, etwa für Lüfter und Leistung.", "An extra program from MSI is missing, for example for fans and performance."]
+
+[[app]]
+match = ["SAMSUNGELECTRONICSCO.LTD.*", "SAMSUNGELECTRONICSCoLtd.*"]
+kind = "store"
+without = ["Es fehlt ein Zusatzprogramm von Samsung, etwa für Anzeige, Akku und Handy.", "An extra program from Samsung is missing, for example for display, battery and phone."]
+
+[[app]]
+match = ["RealtekSemiconductorCorp.*", "AdvancedMicroDevicesInc-*", "NVIDIACorp.NVIDIAControlPanel", "AppUp.IntelGraphics*", "AppUp.IntelArcSoftware", "WavesAudio.*", "ELANMicroelectronicsCorpo.*", "SynapticsIncorporated.*", "AppUp.ThunderboltControlCenter"]
+kind = "store"
+without = ["Die Einstellungen zu Ton, Grafik oder Touchpad fehlen. Der Treiber bleibt.", "The settings for sound, graphics or touchpad are missing. The driver stays."]
+
+[[app]]
+match = ["5A894077.McAfeeSecurity", "SymantecCorporation.*", "NortonLifeLock.*", "C27EB4BA.Dropbox*", "Expedia.*", "Booking.com*", "*.Booking.com*"]
+kind = "store"
+without = ["Es fehlt ein Angebot, das mit dem Computer kam.", "An offer that came with the computer is missing."]
+
+[[app]]
+match = ["HP Wolf Security*", "HP Sure *", "HP Support Assistant*", "HP Documentation*", "HP Connection Optimizer*", "HP Client Security*", "HP Notifications*", "HP Security Update Service*", "HP Audio Switch*", "HP JumpStart*"]
+kind = "setup"
+without = ["Es fehlt ein Zusatzprogramm von HP. Windows arbeitet ohne es weiter.", "An extra program from HP is missing. Windows works on without it."]
+
+[[app]]
+match = ["Dell SupportAssist*", "Dell Digital Delivery*", "Dell Optimizer*", "Dell Command*", "Dell Update*", "Dell Customer Connect*", "Dell Mobile Connect*", "Dell Power Manager*", "Dell Trusted Device*", "Dell Core Services*"]
+kind = "setup"
+without = ["Es fehlt ein Zusatzprogramm von Dell. Treiber kommen dann nur noch über Windows Update.", "An extra program from Dell is missing. Drivers then only come through Windows Update."]
+
+[[app]]
+match = ["Lenovo Vantage*", "Lenovo System Update*", "Lenovo Welcome*", "Lenovo Now*", "Lenovo Smart*", "Lenovo Service Bridge*", "Lenovo Quick*", "Lenovo Migration*"]
+kind = "setup"
+without = ["Es fehlt ein Zusatzprogramm von Lenovo. Treiber kommen dann nur noch über Windows Update.", "An extra program from Lenovo is missing. Drivers then only come through Windows Update."]
+
+[[app]]
+match = ["ARMOURY CRATE*", "ASUS GIFTBOX*", "ASUS Live Update*", "ASUS Smart*", "ASUS Product Register*", "ASUS Hello*", "ROG Live Service*", "GameVisual*"]
+kind = "setup"
+without = ["Es fehlt ein Zusatzprogramm von ASUS, etwa für Beleuchtung und Lüfter.", "An extra program from ASUS is missing, for example for lighting and fans."]
+
+[[app]]
+match = ["Acer Care Center*", "Acer Collection*", "Acer Configuration Manager*", "Acer Jumpstart*", "Acer Portal*", "Quick Access Service*", "Samsung Update*", "Samsung Settings*", "MSI Center*", "Dragon Center*"]
+kind = "setup"
+without = ["Es fehlt ein Zusatzprogramm des Herstellers. Windows arbeitet ohne es weiter.", "An extra program of the maker is missing. Windows works on without it."]
+
+[[app]]
+match = ["McAfee*", "WebAdvisor by McAfee", "WebAdvisor von McAfee", "Norton Security*", "Norton 360*", "ExpressVPN*", "WildTangent*", "WildGames*", "Dropbox * GB", "Booking.com*", "Amazon Assistant*"]
+kind = "setup"
+without = ["Es fehlt ein Angebot, das mit dem Computer kam. Den Virenschutz übernimmt Windows.", "An offer that came with the computer is missing. Windows takes over the virus protection."]

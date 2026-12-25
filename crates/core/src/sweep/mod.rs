@@ -2,7 +2,7 @@
 //! out the work; `tests/guard.rs` watches that nobody else does it.
 //!
 //! Two areas work here: kern-dateien owns `files`, kern-aenderungen owns `changes`, `registry`, `services`, `tasks`,
-//! `units` and `command`. `rows` belongs to the browsers.
+//! `units` and `command`. `rows` belongs to the browsers, `uninstall` to the programs.
 
 mod changes;
 mod command;
@@ -11,11 +11,15 @@ pub(crate) mod registry;
 mod rows;
 mod services;
 mod tasks;
+#[cfg(windows)]
+mod uninstall;
 mod units;
 
 pub(crate) use changes::{Before, undo};
 
 use crate::context;
+#[cfg(windows)]
+use crate::finding::Uninstaller;
 use crate::finding::{Area, Change, Done, Finding, Open, Plan, Report, Rows};
 use crate::journal::{self, Entry, Journal};
 use crate::progress::Progress;
@@ -93,6 +97,8 @@ fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, pr
         Plan::Files(sets) => files::clean(sets, progress),
         Plan::Command(list) => command::run_all(list, finding.bytes, progress),
         Plan::Rows(rows) => rows::clean(rows),
+        #[cfg(windows)]
+        Plan::Uninstall(how) => uninstall::uninstall(how, finding.bytes, progress),
         Plan::Changes(list) => {
             // Traces are never saved, a copy would be the same trace again.
             let save = finding.area != Area::Traces;
@@ -113,6 +119,10 @@ fn first_path(finding: &Finding) -> String {
         Plan::Files(sets) => sets.first().map(|set| set.folder.display().to_string()),
         Plan::Command(list) => list.first().map(|fixed| fixed.program.display().to_string()),
         Plan::Rows(Rows::Clear { db, .. } | Rows::Unkept { db, .. }) => Some(db.display().to_string()),
+        #[cfg(windows)]
+        Plan::Uninstall(Uninstaller::Own { program, .. }) => Some(program.display().to_string()),
+        #[cfg(windows)]
+        Plan::Uninstall(Uninstaller::Store(name)) => Some(name.clone()),
         Plan::Changes(list) => list.first().map(|change| match change {
             Change::MoveFile { from, .. } => from.display().to_string(),
             Change::WriteText { path, .. } => path.display().to_string(),
