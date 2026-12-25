@@ -1,10 +1,14 @@
 [Desktop Entry]
 Type=Application
 Name=The Cleaner
+GenericName=System Cleaner
+GenericName[de]=Systemreinigung
 Comment=Cleans up your computer and explains first what can go and why
 Comment[de]=Räumt den Computer auf und erklärt vorher, was weg kann und warum
-Exec=the-cleaner
+Exec=the-cleaner --window
 Icon=the-cleaner
-Categories=Utility;
+Categories=System;Filesystem;
+Keywords=clean;cleanup;cache;disk;space;uninstall;autostart;
+Keywords[de]=aufräumen;putzen;löschen;Speicherplatz;Festplatte;deinstallieren;Autostart;
 Terminal=false
 StartupNotify=true

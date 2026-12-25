@@ -246,14 +246,95 @@ impl Change {
     }
 }
 
-/// Rows in an SQLite file of a browser. They are traces, so there is never a copy: one transaction, `secure_delete`,
-/// then the WAL is emptied.
+/// One database of a browser and what goes from it: an SQLite file, or a LevelDB folder with [`Step::Entries`]. They are traces, so there is never a copy: one transaction with
+/// `secure_delete`, then the WAL is emptied and the file shrinks. The search counts with the same [`Count`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Rows {
-    /// All rows of these tables, such as the history. A table that does not exist is skipped.
-    Clear { db: PathBuf, tables: Vec<&'static str> },
-    /// Only rows whose host is not on the list. The list keeps sites with their subdomains.
-    Unkept { db: PathBuf, table: &'static str, column: &'static str, keep: Vec<String> },
+pub(crate) struct Rows {
+    pub db: PathBuf,
+    pub count: Count,
+    /// All in one transaction, in this order
+    pub steps: Vec<Step>,
+    /// Settings files beside it that tell the same in some of their fields. They are emptied after the rows.
+    pub fields: Vec<Fields>,
+    /// Files that tell the same, such as "Visited Links", or that the database keeps account of. They go last, and only
+    /// when the database could be changed.
+    pub files: Vec<FileSet>,
+}
+
+/// Fields of a JSON file that are emptied, everything else in it stays: the way to an object, and names in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Fields {
+    pub file: PathBuf,
+    pub branches: &'static [(&'static [&'static str], &'static [&'static str])],
+}
+
+/// What the user is told as the number of entries. The databases differ between browsers and versions: what needs a
+/// missing table or column (`table` or `table.column`) is left out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Count {
+    /// Several queries are added up: what they need, and a `SELECT COUNT…`
+    Of(&'static [(&'static str, &'static str)]),
+    /// What all [`Step::Except`] and [`Step::Entries`] take
+    Steps,
+    /// The same and the number of [`Rows::files`]: the database keeps account of them. Without one they go all the same.
+    Files,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// A fixed statement: what it needs, and the SQL
+    Run(&'static str, &'static str),
+    Except(Except),
+    /// The entries of a LevelDB that belong to web sites, except these sites
+    Entries(Store, Vec<String>),
+}
+
+/// The LevelDB folders of Chromium, by what is in them
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Store {
+    /// Short texts, `Local Storage`
+    Texts,
+    /// `Service Worker/Database`
+    Workers,
+    /// `Platform Notifications`
+    Messages,
+    /// Which folder in `File System` belongs to whom
+    Files,
+    /// `shared_proto_db`: downloads with their addresses, among the state of many other parts
+    Downloads,
+}
+
+/// Deletes the rows of a table except those `keep` protects by the text in `column`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Except {
+    pub table: &'static str,
+    pub column: &'static str,
+    pub partition: Option<&'static str>,
+    pub only: &'static str,
+    pub keep: Stay,
+}
+
+/// What protects a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Stay {
+    /// The cookie belongs to one of these sites
+    Sites(Vec<String>),
+    /// The same for data of a site, where Chromium writes the site together with the one it is limited to
+    /// (`https://chat.org/^0https://example.com`), or Firefox writes the host backwards. What is not from the web stays.
+    Owners(Vec<String>),
+    /// The page is bookmarked. The bookmarks are read right before deleting.
+    Bookmarked(Bookmarks),
+    /// Something is bookmarked on this host
+    BookmarkedHost(Bookmarks),
+}
+
+/// Where a browser keeps its bookmarks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Bookmarks {
+    /// The profile folder with `Bookmarks` and `AccountBookmarks`
+    Chromium(PathBuf),
+    /// `places.sqlite`
+    Firefox(PathBuf),
 }
 
 /// What `sweep` carries out. Nobody outside of this crate can build one.
@@ -263,7 +344,8 @@ pub(crate) enum Plan {
     /// One after the other, the first failure stops the rest. Cancelling works before the next one.
     #[allow(dead_code, reason = "built by the areas regeln, system, programme and entwickler")]
     Command(Vec<Fixed>),
-    Rows(Rows),
+    /// One database after the other, the first is the one the user is told about.
+    Rows(Vec<Rows>),
     /// Each one whole or not at all. One that is not possible does not hold up the others.
     Changes(Vec<Change>),
 }
@@ -304,6 +386,8 @@ pub struct Finding {
     /// Programs that must not run, as process names without `.exe`. Always filled, running or not: compare with
     /// `context::is_running`. `sweep` asks again right before it starts.
     pub busy: Vec<String>,
+    /// Files a running browser holds, for when its process has another name than we think. `sweep` asks for them too.
+    pub(crate) locks: Vec<PathBuf>,
     pub(crate) plan: Plan,
 }
 
@@ -332,6 +416,7 @@ impl Finding {
             fresh: false,
             admin: false,
             busy: Vec::new(),
+            locks: Vec::new(),
             plan,
         }
     }

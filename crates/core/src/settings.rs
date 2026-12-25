@@ -24,6 +24,9 @@ pub struct Settings {
     pub update_rules: bool,
     /// Sites whose cookies stay
     pub keep_sites: Vec<String>,
+    /// That list was in a file that got damaged. Until somebody sets it again, or says here that there is none, cookies
+    /// and data of sites are not offered.
+    pub keep_sites_lost: bool,
     /// "Do not suggest again": IDs of findings
     pub ignored: BTreeSet<String>,
     /// Ticks the user set or removed himself, by ID
@@ -39,6 +42,7 @@ impl Default for Settings {
             log: true,
             update_rules: true,
             keep_sites: Vec::new(),
+            keep_sites_lost: false,
             ignored: BTreeSet::new(),
             ticks: BTreeMap::new(),
             rest: Map::new(),
@@ -52,9 +56,28 @@ impl Settings {
         Some(settings::folder("The Cleaner", "the-cleaner")?.join("settings.json"))
     }
 
-    /// The settings, or the defaults when there are none yet.
+    /// What to go on with when [`Settings::load`] failed: the defaults, without what needs the list of kept sites.
+    pub fn unread() -> Self {
+        Self { keep_sites_lost: true, ..Self::default() }
+    }
+
+    /// The settings, or the defaults when there are none yet. A damaged file is put aside, and that stays an error until
+    /// somebody saves again.
     pub fn load(file: &Path) -> Result<Self, Problem> {
-        Ok(settings::load(file)?.unwrap_or_default())
+        if let Some(settings) = settings::load(file)? {
+            return Ok(settings);
+        }
+        // `settings.damaged.json`, `settings.damaged-2.json` …
+        let kept = |path: &PathBuf| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+            name.strip_prefix(&*stem).is_some_and(|rest| rest.starts_with(".damaged"))
+        };
+        let beside = file.parent().and_then(|folder| std::fs::read_dir(folder).ok()).into_iter().flatten().flatten();
+        match beside.map(|entry| entry.path()).find(kept) {
+            Some(kept) => Err(Problem::Damaged { kept }),
+            None => Ok(Self::default()),
+        }
     }
 
     /// Changes the file: read, change, write, with nobody in between. Window, terminal and schedule may run at the
@@ -67,9 +90,12 @@ impl Settings {
         let _lock = journal::lock(&file.with_extension("lock"))?;
         let mut settings = match Self::load(file) {
             Err(Problem::Unreadable(e)) => return Err(e),
-            other => other.unwrap_or_default(),
+            other => other.unwrap_or_else(|_| Self::unread()),
         };
+        let sites = settings.keep_sites.clone();
         work(&mut settings);
+        // Whoever changes the list sees what is on it.
+        settings.keep_sites_lost &= settings.keep_sites == sites;
         settings::save(file, &settings)?;
         Ok(settings)
     }
@@ -91,7 +117,11 @@ impl Settings {
 
     /// What to search for with these settings: all areas, without the ignored, cookies of the kept sites stay.
     pub fn wanted(&self) -> Wanted {
-        Wanted { areas: Vec::new(), keep: Keep { sites: self.keep_sites.clone() }, ignored: self.ignored.clone() }
+        Wanted {
+            areas: Vec::new(),
+            keep: Keep { sites: self.keep_sites.clone(), lost: self.keep_sites_lost },
+            ignored: self.ignored.clone(),
+        }
     }
 
     /// Is this finding chosen? The user's own tick wins over ours. An unreviewed rule needs a tick in every run.
@@ -111,6 +141,23 @@ mod tests {
     struct Window {
         #[serde(default)]
         dark: bool,
+    }
+
+    /// The first call puts the damaged file aside. The second one must not take that for "no settings yet".
+    #[test]
+    fn a_damaged_file_costs_nobody_the_kept_sites() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        crate::journal::write_fixture(&file, r#"{"keep_sites":["example.com""#);
+        for _ in 0..3 {
+            assert!(matches!(Settings::load(&file), Err(Problem::Damaged { .. })));
+        }
+        assert!(Settings::unread().wanted().keep.lost);
+        // Any other change makes a new file, but the list is still unknown.
+        Settings::change(&file, |settings| settings.log = false).unwrap();
+        assert!(Settings::load(&file).unwrap().wanted().keep.lost);
+        Settings::change(&file, |settings| settings.keep_sites.push("example.com".into())).unwrap();
+        assert!(!Settings::load(&file).unwrap().wanted().keep.lost);
     }
 
     #[test]
