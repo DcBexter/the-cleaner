@@ -3,6 +3,10 @@
 # gesammelt hat. Die Nummer ergibt sich aus den Titeln der PRs, siehe AGENTS.md.
 # Ohne „veroeffentlichen“: dasselbe ohne Release, die Pakete hängen als Artefakte am Lauf.
 # Die Schritte stehen in DcBexter/rust-bausteine, hier nur, was The Cleaner eigen ist.
+#
+# „# paketskripte“ hinter dem Commit ist der Branch von https://github.com/DcBexter/rust-bausteine/pull/27, er enthält auch
+# Nummer 25: Bauen ab glibc 2.34, das Paket fürs Terminal und packaging/entfernen.sh. Renovate folgt ihm und stellt auf die
+# Version um, sobald es sie gibt, siehe renovate.json. Vorher geht nichts hinaus.
 name: Release
 
 on:
@@ -21,7 +25,7 @@ concurrency:
   group: release-${{ github.ref }}
 
 jobs:
-  # Solange Texte aus der Vorlage übrig sind, geht nichts hinaus.
+  # Solange Texte aus der Vorlage übrig sind oder die Bausteine von einem Branch kommen, geht nichts hinaus.
   platzhalter:
     name: Platzhalter
     runs-on: ubuntu-24.04
@@ -37,10 +41,14 @@ jobs:
           if git grep -nP '\[[^]!]+\](?!\()' -- README.md neuerungen || grep -rnIiE 'mein[- ]?tool|0{8}-0{4}' Cargo.toml packaging; then
             echo "::error::Noch Platzhalter aus der Vorlage, siehe README"; exit 1
           fi
+          # Ein Branch wandert oder verschwindet, dann lässt sich die Version nicht noch einmal bauen
+          if git grep -nE '^(rust-bausteine = .*branch = | +(- )?uses: .*@[0-9a-f]{40} # [^v])' -- '*Cargo.toml' .github/workflows; then
+            echo "::error::rust-bausteine kommt noch von einem Branch, siehe Kommentar oben in release.yml"; exit 1
+          fi
 
   version:
     needs: platzhalter
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@0ce338b1a7b0e0327f27f645992e49db422ba7f6 # v0.4.8
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@661ee8d45e318e81a94ae0f2025c93b65b86cdfd # paketskripte
     with:
       veroeffentlichen: ${{ inputs.veroeffentlichen }}
 
@@ -51,20 +59,24 @@ jobs:
 
   pakete:
     needs: version
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@0ce338b1a7b0e0327f27f645992e49db422ba7f6 # v0.4.8
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@661ee8d45e318e81a94ae0f2025c93b65b86cdfd # paketskripte
     with:
       name: The Cleaner
       version: ${{ needs.version.outputs.version }}
       datei: The-Cleaner
       programm: the-cleaner
-      deb-recommends: xdg-utils
-      rpm-recommends: xdg-utils
+      terminal: the-cleaner-cli
+      # die Frage nach dem Passwort, wenn der Helfer mit Adminrechten startet; im Archiv fehlt sie, siehe packaging/pakete.sh
+      dateien: packaging/polkit/io.github.dcbexter.the-cleaner.policy usr/share/polkit-1/actions
+      terminal-dateien: packaging/polkit/io.github.dcbexter.the-cleaner.policy usr/share/polkit-1/actions
+      deb-recommends: fontconfig, dbus, xdg-utils, xdg-desktop-portal | zenity, pkexec | policykit-1
+      rpm-recommends: fontconfig, xdg-utils, xdg-desktop-portal, polkit
 
   release:
     needs: [version, test, pakete]
     permissions:
       contents: write
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@0ce338b1a7b0e0327f27f645992e49db422ba7f6 # v0.4.8
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@661ee8d45e318e81a94ae0f2025c93b65b86cdfd # paketskripte
     with:
       name: The Cleaner
       tag: ${{ needs.version.outputs.tag }}
@@ -75,6 +87,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@0ce338b1a7b0e0327f27f645992e49db422ba7f6 # v0.4.8
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@661ee8d45e318e81a94ae0f2025c93b65b86cdfd # paketskripte
     with:
       tag: ${{ needs.version.outputs.tag }}

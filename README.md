@@ -29,11 +29,12 @@ Für alle, die Platz und Ordnung wollen, ohne etwas kaputt zu machen: The Cleane
 
 ## Herunterladen
 
-- **Windows 10/11:** [The-Cleaner-Setup.exe](../../releases/latest/download/The-Cleaner-Setup.exe) herunterladen, starten und auf **Installieren** klicken. Danach liegt das Programm auf dem Desktop und im Startmenü. Warnt Windows vorher: „Weitere Informationen“ → „Trotzdem ausführen“.
-- **Windows ohne Installation:** [The-Cleaner.exe](../../releases/latest/download/The-Cleaner.exe) herunterladen und starten.
+- **Windows 10/11:** [The-Cleaner-Setup.exe](../../releases/latest/download/The-Cleaner-Setup.exe) herunterladen, starten und auf **Installieren** klicken. Danach liegt das Programm auf dem Desktop und im Startmenü, und `the-cleaner` geht in jedem Terminal. Adminrechte braucht das nicht. Warnt Windows vorher: „Weitere Informationen“ → „Trotzdem ausführen“.
+- **Windows ohne Installation:** [The-Cleaner.exe](../../releases/latest/download/The-Cleaner.exe) herunterladen und starten, fürs Terminal [the-cleaner-cli.exe](../../releases/latest/download/the-cleaner-cli.exe). Wer beide in denselben Ordner legt, kann auch aufräumen, was Adminrechte braucht.
 - **Ubuntu ab 22.04, Debian ab 12:** [The-Cleaner-Linux-amd64.deb](../../releases/latest/download/The-Cleaner-Linux-amd64.deb) herunterladen und mit `sudo apt install ./The-Cleaner-Linux-amd64.deb` installieren.
-- **Fedora, openSUSE:** [The-Cleaner-Linux-x86_64.rpm](../../releases/latest/download/The-Cleaner-Linux-x86_64.rpm) herunterladen und mit `sudo dnf install ./The-Cleaner-Linux-x86_64.rpm` installieren, in openSUSE mit `sudo zypper install --allow-unsigned-rpm ./The-Cleaner-Linux-x86_64.rpm`.
-- **Anderes Linux:** [The-Cleaner-Linux-x86_64.tar.gz](../../releases/latest/download/The-Cleaner-Linux-x86_64.tar.gz) entpacken und `bin/the-cleaner` starten.
+- **Fedora, openSUSE, RHEL ab 9:** [The-Cleaner-Linux-x86_64.rpm](../../releases/latest/download/The-Cleaner-Linux-x86_64.rpm) herunterladen und mit `sudo dnf install ./The-Cleaner-Linux-x86_64.rpm` installieren, in openSUSE mit `sudo zypper install --allow-unsigned-rpm ./The-Cleaner-Linux-x86_64.rpm`.
+- **Anderes Linux:** [The-Cleaner-Linux-x86_64.tar.gz](../../releases/latest/download/The-Cleaner-Linux-x86_64.tar.gz) entpacken und `bin/the-cleaner --window` starten.
+- **Linux-Server ohne Oberfläche:** dasselbe nur fürs Terminal und ohne Fenster-Bibliotheken, als [.deb](../../releases/latest/download/The-Cleaner-cli-Linux-amd64.deb), [.rpm](../../releases/latest/download/The-Cleaner-cli-Linux-x86_64.rpm) oder [.tar.gz](../../releases/latest/download/The-Cleaner-cli-Linux-x86_64.tar.gz). Der Befehl heißt auch dort `the-cleaner`.
 
 ## So geht’s
 
@@ -43,9 +44,17 @@ Für alle, die Platz und Ordnung wollen, ohne etwas kaputt zu machen: The Cleane
 
 ## Gut zu wissen
 
+- **Aus einem Linux-Terminal** öffnet `the-cleaner --window` das Fenster, `the-cleaner` allein die Oberfläche fürs Terminal.
 - **Updates:** Das Programm meldet neue Versionen und installiert sie auf Klick. Unter **Hilfe → Über The Cleaner** lassen sich auch frühere wählen.
 - **Datenschutz:** Beim Start fragt das Programm höchstens alle sechs Stunden bei GitHub nach einer neuen Version. Das lässt sich unter **Hilfe → Über The Cleaner** abschalten. Sonst bleibt alles auf dem Computer: keine Nutzungsdaten, keine Werbung.
-- **Entfernen:** Unter Windows über **Einstellungen → Apps**, unter Linux über die Paketverwaltung. Die Einstellungen bleiben in `%APPDATA%\The Cleaner`, unter Linux in `~/.config/the-cleaner`.
+- **Entfernen:** Unter Windows über **Einstellungen → Apps**, unter Linux über die Paketverwaltung. Der Zeitplan geht mit. Windows fragt, ob auch Einstellungen, Verlauf und Sicherungen weg sollen.
+- **Ohne Installation:** Vor dem Löschen der Dateien schaltet `the-cleaner-cli schedule off` einen Zeitplan ab.
+- **Ihre Daten** bleiben, bis Sie diese Ordner löschen:
+
+  | | Einstellungen | Verlauf und Sicherungen | Sicherungen von Änderungen mit Adminrechten |
+  |---|---|---|---|
+  | Windows | `%APPDATA%\The Cleaner` | `%LOCALAPPDATA%\The Cleaner` | `%ProgramData%\The Cleaner` |
+  | Linux | `~/.config/the-cleaner` | `~/.local/state/the-cleaner` | `/var/lib/the-cleaner`, unter Debian und Ubuntu löscht ihn auch `apt purge` |
 
 ---
 

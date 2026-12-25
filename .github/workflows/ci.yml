@@ -28,7 +28,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: DcBexter/rust-bausteine/ablauf/pruefen@0ce338b1a7b0e0327f27f645992e49db422ba7f6 # v0.4.8
+      - uses: DcBexter/rust-bausteine/ablauf/pruefen@11a000904381c32b9431c609571d5e859f18a812 # v0.4.10
 
   rules:
     name: Regeln prüfen
@@ -50,11 +50,22 @@ jobs:
     timeout-minutes: 30
     env:
       CLEANER_SYSTEM_TESTS: "1"
+      # wie in ablauf/pruefen, sonst passt dessen Zwischenspeicher nicht
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # rustup liest rust-toolchain.toml, die Runner haben es schon; so bleibt der Job schlank
+      # Kurznamen wie AWS-LC~2.0 wechseln beim Auspacken, aws-lc-sys würde damit jedes Mal neu übersetzt
+      - if: runner.os == 'Windows'
+        run: 'fsutil 8dot3name set C: 1'
+      # den Zwischenspeicher von „test“ mitbenutzen, nie selbst einen ablegen
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test
+          save-if: false
       - name: Systemtests
         shell: bash
         run: cargo test --workspace --locked system_
