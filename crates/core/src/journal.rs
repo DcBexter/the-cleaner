@@ -621,7 +621,8 @@ pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-/// The number of a run: the time in milliseconds, so the numbers sort like the runs.
+/// The number of a run: the time in milliseconds, so the numbers sort like the runs. Two threads that ask at the same
+/// moment get the same one. For runs `Journal::begin` takes care of that, a name needs a word of its own beside it.
 pub fn new_run() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }

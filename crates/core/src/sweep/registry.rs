@@ -1390,7 +1390,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn trees_come_back_with_type_and_bytes() {
-        let branch = format!(r"HKCU\Software\The Cleaner Test\{}", crate::journal::new_run());
+        let branch = format!(r"HKCU\Software\The Cleaner Test\tree {}", crate::journal::new_run());
         let sub = format!(r"{branch}\Sub ä\Deep");
         let saved = |key: &str, values: Vec<(&str, u32, Vec<u8>)>| SavedKey {
             key: key.into(),

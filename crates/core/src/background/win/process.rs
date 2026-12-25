@@ -2,7 +2,6 @@
 
 use super::texts::packaged;
 use crate::key::wide;
-use crate::sweep::tasks::Com;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::fs::File;
@@ -370,7 +369,6 @@ impl Files {
         for _ in 0..8 {
             let waiting = Arc::clone(&waiting);
             thread::spawn(move || {
-                let _com = Com::start();
                 loop {
                     let Ok((file, cell)) = lock(&waiting).recv() else { return };
                     let about = read(&file);

@@ -11,6 +11,7 @@ use crate::finding::{Change, RegData};
 use crate::key::{Key, wide};
 use crate::places::known_folder;
 use crate::sweep::registry;
+use crate::sweep::tasks::com;
 use crate::text::{Text, t};
 use std::path::{Path, PathBuf};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ};
@@ -247,7 +248,8 @@ fn target_of(link: &Path) -> Option<(PathBuf, String)> {
     let path = wide(&link.to_string_lossy());
     let mut target = [0u16; 1024];
     let mut arguments = [0u16; 4096];
-    // SAFETY: COM runs on this thread. `path` ends with zero, the others are passed with their length.
+    com();
+    // SAFETY: COM runs. `path` ends with zero, the others are passed with their length.
     unsafe {
         let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         shell.cast::<IPersistFile>().ok()?.Load(PCWSTR(path.as_ptr()), STGM_READ).ok()?;

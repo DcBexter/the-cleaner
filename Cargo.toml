@@ -35,7 +35,7 @@ cleaner-core = { path = "crates/core" }
 eframe = { version = "0.38.1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Aussehen, Einstellungen und Updates, für alle Programme gleich
-rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.13", features = ["look", "settings", "update", "window", "files", "space-window", "space-terminal"] }
+rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.14", features = ["look", "settings", "update", "window", "files", "space-window", "space-terminal"] }
 # Terminal, the same as in Platzwart. crossterm comes with it: ratatui::crossterm
 # The unstable part only says how many rows a wrapped text takes, so that a question shows its end.
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "unstable-rendered-line-info"] }

@@ -215,8 +215,8 @@ mod windows {
 </Task>"#
             );
             tasks::restore(&path, &serde_json::json!({ "xml": xml, "rights": set }).to_string()).unwrap();
-            let state = || tasks::definition(&path).ok().flatten();
-            assert!(state().is_some(), "{:?}", tasks::definition(&path));
+            let state = || tasks::definition(&path);
+            assert!(matches!(state(), Ok(Some(_))), "{:?}", state());
             there_and_back(Change::Task { path: path.clone(), on: false }, state);
             there_and_back(Change::TaskGone { path: path.clone() }, state);
             tasks::remove(&path).unwrap();

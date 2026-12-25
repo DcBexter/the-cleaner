@@ -1213,7 +1213,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn registry_values_and_whole_keys_go_and_come_back() {
-        let key = format!(r"HKCU\Software\The Cleaner Test\{}", crate::journal::new_run());
+        let key = format!(r"HKCU\Software\The Cleaner Test\whole {}", crate::journal::new_run());
         let sub = format!(r"{key}\Recent\1");
         let data = RegData { kind: 3, data: vec![1, 2, 3] };
         registry::set_value(&sub, "File", &data).unwrap();

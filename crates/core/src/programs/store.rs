@@ -2,6 +2,7 @@
 
 use super::{Kind, Program, known, windows as setups};
 use crate::key::Key;
+use crate::sweep::tasks::com;
 use std::path::PathBuf;
 use std::thread;
 use windows::ApplicationModel::{Package, PackageSignatureKind};
@@ -12,6 +13,7 @@ use windows::core::{HSTRING, Result};
 const THREADS: usize = 8;
 
 fn packages() -> Result<Vec<Package>> {
+    com();
     // The empty text means the current user. Frameworks, languages and other parts are left out by the system.
     let all =
         PackageManager::new()?.FindPackagesByUserSecurityIdWithPackageTypes(&HSTRING::new(), PackageTypes::Main)?;
@@ -89,4 +91,35 @@ fn read(package: &Package) -> Result<Option<Program>> {
         needed: known::needed(Kind::Store, &name),
         admin: false,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::run::{Limits, run};
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+
+    /// The apps are read on threads that never start COM themselves. When the last thread that did ends it, the libraries
+    /// under them must stay, or the whole program ends. It only shows the first time a process asks, so one of its own
+    /// does.
+    #[test]
+    fn the_apps_are_read_to_the_end_when_others_end_com() {
+        let limits = Limits { timeout: Duration::from_secs(60), max_output: 1 << 16 };
+        let args = ["--ignored", "--exact", "programs::store::tests::others_end_com"];
+        let out = run(&std::env::current_exe().unwrap(), &args, limits, &AtomicBool::new(false)).unwrap();
+        assert!(out.success() && out.stdout.contains("1 passed"), "{:?}", out.code);
+    }
+
+    #[test]
+    #[ignore = "started by the test above, alone"]
+    fn others_end_com() {
+        // SAFETY: nothing is passed.
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
+        let apps = thread::spawn(packages).join().unwrap().unwrap();
+        // SAFETY: belongs to the start above, on the same thread.
+        unsafe { CoUninitialize() };
+        apps.iter().for_each(|app| _ = read(app));
+    }
 }

@@ -1,5 +1,6 @@
 //! Removes apps from the Store, through the system and for the current user only: others keep the app.
 
+use super::tasks::com;
 use super::{Outcome, failed};
 use crate::text::Text;
 use windows::Management::Deployment::PackageManager;
@@ -14,6 +15,7 @@ pub(super) fn remove(name: &str, bytes: u64) -> Outcome {
 }
 
 fn by_the_system(name: &str) -> Result<(), Text> {
+    com();
     let result = PackageManager::new()
         .and_then(|manager| manager.RemovePackageAsync(&HSTRING::from(name)))
         .and_then(|removal| removal.join())

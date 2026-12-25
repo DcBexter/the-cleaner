@@ -8,7 +8,7 @@ use super::{Parts, program_of, unsure};
 use crate::background::{Advice, Item, Kind, of_the_system};
 use crate::context::is_elevated;
 use crate::key::wide;
-use crate::sweep::tasks::{Com, connect};
+use crate::sweep::tasks::connect;
 use crate::text::Text;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -45,7 +45,6 @@ pub(super) fn report(
     usage: &OnceLock<HashMap<String, Usage>>,
     found: &(dyn Fn(Item) + Sync),
 ) {
-    let _com = Com::start();
     let Ok(service) = connect() else { return };
     let _ = running.send(now_running(&service).unwrap_or_default());
     let mut folders = vec!["\\".to_owned()];
@@ -61,7 +60,6 @@ pub(super) fn report(
     thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
-                let _com = Com::start();
                 let Ok(service) = connect() else { return };
                 let token = Token::own();
                 while let Some(folder) = folders.get(next.fetch_add(1, Ordering::Relaxed)) {
