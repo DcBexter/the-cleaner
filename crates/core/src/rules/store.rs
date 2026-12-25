@@ -27,14 +27,14 @@ pub struct Info {
 }
 
 /// Was sich gegenüber der bisher geltenden Liste geändert hat.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Changes {
     pub new: usize,
     pub changed: usize,
 }
 
 /// Warum eine Liste abgelehnt wird. Die alte bleibt dann.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
     TooLarge,
     NotText,

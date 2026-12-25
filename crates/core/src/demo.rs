@@ -28,7 +28,9 @@ fn path(rest: &str) -> PathBuf {
 
 /// What a finding is and what is different afterwards, for a kind of file.
 fn sentences(kind: &str, name: &Text) -> (Text, Text) {
-    let (de, en) = (&name.de, &name.en);
+    // "Chrome: Zwischenspeicher" is the cache of Chrome
+    let program = |title: &str| title.split(':').next().unwrap_or(title).to_owned();
+    let (de, en) = (program(&name.de), program(&name.en));
     match kind {
         "cache" => (
             t(&format!("Zwischenspeicher von {de}"), &format!("Cache of {en}")),

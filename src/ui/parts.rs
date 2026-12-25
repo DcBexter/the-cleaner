@@ -1,0 +1,401 @@
+//! What the views have in common: tabs, filters, the list with its rows, and the lines of an explanation.
+
+use super::say::t;
+use eframe::egui::{
+    self, Align2, Color32, EventFilter, FontId, Id, Key, Modifiers, Rect, Response, RichText, Sense, Ui,
+};
+use eframe::egui::{pos2, vec2};
+use egui::accesskit::{Role, Toggled};
+use egui::text::{LayoutJob, TextFormat, TextWrapping};
+use rust_bausteine::look::{self, bold, icon, pal, step};
+use std::sync::Arc;
+
+/// The height of every row in every list.
+pub const ROW: f32 = 34.0;
+const TEXT: f32 = 14.0;
+const SMALL: f32 = 12.5;
+
+pub fn title(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text).font(bold(size))
+}
+
+pub fn weak(ui: &Ui, text: impl Into<String>) -> RichText {
+    RichText::new(text).color(pal(ui).weak)
+}
+
+/// A sign with a text beside it in one colour. The sign is only for the eye.
+pub fn marked(ui: &mut Ui, sign: &str, text: &str, color: Color32) -> Response {
+    let response = ui.add(egui::Label::new(RichText::new(format!("{sign}  {text}")).color(color)).wrap());
+    // the text of a label is its value
+    response.ctx.accesskit_node_builder(response.id, |node| node.set_value(text));
+    response
+}
+
+/// Says a button aloud without the sign in front of its text.
+fn named(response: Response, name: &str) -> Response {
+    response.ctx.accesskit_node_builder(response.id, |node| node.set_label(name));
+    response
+}
+
+/// A button whose work asks for administrator rights carries a shield. Whoever has them already is not asked.
+fn with_shield(text: &str, admin: bool) -> String {
+    if admin && !cleaner_core::context::is_elevated() { format!("{}  {text}", icon::SHIELD) } else { text.to_owned() }
+}
+
+fn admin_hint(response: Response, admin: bool) -> Response {
+    if !admin || cleaner_core::context::is_elevated() {
+        return response;
+    }
+    response.on_hover_text(t("Fragt einmal nach Adminrechten", "Asks once for administrator rights"))
+}
+
+pub fn main_button(ui: &mut Ui, text: &str, admin: bool) -> Response {
+    let response = named(look::main_button(ui, &with_shield(text, admin)), text);
+    admin_hint(response, admin)
+}
+
+pub fn danger_button(ui: &mut Ui, text: &str, admin: bool) -> Response {
+    let response = named(look::danger_button(ui, &with_shield(text, admin)), text);
+    admin_hint(response, admin)
+}
+
+pub fn button(ui: &mut Ui, text: &str, admin: bool) -> Response {
+    let response = named(look::button(ui, &with_shield(text, admin)), text);
+    admin_hint(response, admin)
+}
+
+/// A tab of the window, underlined when it is in front.
+pub fn tab(ui: &mut Ui, name: &str, on: bool) -> Response {
+    let p = pal(ui);
+    let color = if on { p.text } else { p.weak };
+    let font = if on { bold(TEXT) } else { FontId::proportional(TEXT) };
+    // as wide as in bold, so nothing moves when another tab comes to the front
+    let width = ui.painter().layout_no_wrap(name.into(), bold(TEXT), color).size().x;
+    let (rect, r) = ui.allocate_exact_size(vec2(width + step::XL, ui.available_height()), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(Role::Tab, true, on, name));
+    if r.hovered() || r.has_focus() {
+        ui.painter().rect_filled(rect.shrink2(vec2(0.0, step::XS)), 5.0, p.hover);
+    }
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, name, font, color);
+    if on {
+        let line = rect.with_min_y(rect.bottom() - 3.0).shrink2(vec2(step::M, 0.0));
+        ui.painter().rect_filled(line, 1.5, p.accent);
+    }
+    r
+}
+
+/// One of several filters. `extra` stands weakly behind the name, such as a size.
+pub fn chip(ui: &mut Ui, name: &str, extra: &str, on: bool) -> bool {
+    let p = pal(ui);
+    let mut job = LayoutJob::default();
+    let format = |color| TextFormat { font_id: FontId::proportional(SMALL + 0.5), color, ..Default::default() };
+    job.append(name, 0.0, format(p.text));
+    if !extra.is_empty() {
+        job.append(extra, step::S, format(if on { p.text } else { p.weak }));
+    }
+    let galley = ui.painter().layout_job(job);
+    let (rect, r) = ui.allocate_exact_size(galley.size() + vec2(step::XL, step::S + 1.0), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(Role::RadioButton, true, on, format!("{name} {extra}").trim_end()));
+    let fill = match (on, r.hovered()) {
+        (true, _) => p.selected,
+        (_, true) => p.hover,
+        _ => Color32::TRANSPARENT,
+    };
+    let line = if r.has_focus() { egui::Stroke::new(2.0, p.accent) } else { egui::Stroke::new(1.0, p.line) };
+    ui.painter().rect(rect, rect.height() / 2.0, fill, line, egui::StrokeKind::Inside);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, p.text);
+    r.clicked()
+}
+
+/// A line to search in. Ctrl+F leads here, Esc empties it.
+pub fn search(ui: &mut Ui, text: &mut String, width: f32) -> bool {
+    let hint = format!("{}  {}", icon::MAGNIFYING_GLASS, t("Suchen", "Search"));
+    let edit = egui::TextEdit::singleline(text).hint_text(hint).desired_width(width);
+    let r = ui.add(edit.align(Align2::LEFT_CENTER));
+    r.ctx.accesskit_node_builder(r.id, |node| node.set_label(t("Suchen", "Search")));
+    if ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::F)) {
+        r.request_focus();
+    }
+    // Esc has taken the focus away already
+    if r.lost_focus() && ui.input(|input| input.key_pressed(Key::Escape)) && !text.is_empty() {
+        text.clear();
+        return true;
+    }
+    r.changed()
+}
+
+/// A sign that turns while something is going on. Ten pictures a second are enough, and nothing is drawn without it.
+pub fn busy_sign(ui: &mut Ui) {
+    let time = ui.input(|input| input.time);
+    let (rect, _) = ui.allocate_exact_size(vec2(step::L, step::L), Sense::hover());
+    let turn = egui::emath::Rot2::from_angle((time * 5.0 % std::f64::consts::TAU) as f32);
+    let galley = ui.painter().layout_no_wrap(icon::CIRCLE_NOTCH.into(), FontId::proportional(16.0), pal(ui).accent);
+    let half = galley.size() / 2.0;
+    let mut shape = egui::epaint::TextShape::new(rect.center() - turn * half, galley, pal(ui).accent);
+    shape.angle = turn.angle();
+    ui.painter().add(shape);
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+}
+
+/// Where the middle of a line of text goes. Letters sit low in their line, signs do not, so side by side it is a little
+/// higher.
+fn middle(rect: Rect) -> f32 {
+    rect.center().y - 1.0
+}
+
+/// The names of the columns above a list: each with where it starts, or where it ends for numbers.
+pub fn heads(ui: &mut Ui, columns: &[(f32, Align2, &str)]) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), step::XL), Sense::hover());
+    let p = pal(ui);
+    for (x, side, name) in columns {
+        let at = pos2(rect.left() + x, rect.center().y);
+        ui.painter().text(at, *side, name, FontId::proportional(SMALL), p.weak);
+    }
+    ui.painter().hline(rect.x_range(), rect.bottom(), egui::Stroke::new(1.0, p.line));
+}
+
+/// Text in a part of a row, cut with "…" when there is no room. Returns where it ends.
+pub fn put(ui: &Ui, rect: Rect, text: &str, font: FontId, color: Color32) -> f32 {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = TextWrapping::truncate_at_width(rect.width().max(0.0));
+    let galley = ui.painter().layout_job(job);
+    let end = rect.left() + galley.size().x;
+    ui.painter().galley(pos2(rect.left(), middle(rect) - galley.size().y / 2.0), galley, color);
+    end
+}
+
+pub fn put_text(ui: &Ui, rect: Rect, text: &str, color: Color32) -> f32 {
+    put(ui, rect, text, FontId::proportional(TEXT), color)
+}
+
+pub fn put_small(ui: &Ui, rect: Rect, text: &str, color: Color32) -> f32 {
+    put(ui, rect, text, FontId::proportional(SMALL), color)
+}
+
+pub fn put_right(ui: &Ui, rect: Rect, text: &str, color: Color32) {
+    ui.painter().text(pos2(rect.right(), middle(rect)), Align2::RIGHT_CENTER, text, FontId::proportional(TEXT), color);
+}
+
+pub fn put_sign(ui: &Ui, center: egui::Pos2, sign: &str, size: f32, color: Color32) {
+    ui.painter().text(center, Align2::CENTER_CENTER, sign, FontId::proportional(size), color);
+}
+
+/// A checkbox inside of a row, drawn like those of egui. It has no stop of its own for the Tab key: Space on the row
+/// does the same. `None` is the state in between.
+pub fn tick(ui: &Ui, rect: Rect, id: Id, on: Option<bool>, name: &str) -> bool {
+    let r = ui.interact(rect, id, Sense::CLICK);
+    r.widget_info(|| egui::WidgetInfo::selected(Role::CheckBox, true, on == Some(true), name));
+    if on.is_none() {
+        r.ctx.accesskit_node_builder(r.id, |node| node.set_toggled(Toggled::Mixed));
+    }
+    let p = pal(ui);
+    let square = Rect::from_center_size(rect.center(), vec2(step::L, step::L));
+    let line = ui.style().interact(&r).bg_stroke;
+    if on == Some(false) {
+        ui.painter().rect(square, 4.0, p.field, line, egui::StrokeKind::Inside);
+    } else {
+        ui.painter().rect_filled(square, 4.0, p.accent);
+        let sign = if on.is_some() { icon::CHECK } else { icon::MINUS };
+        put_sign(ui, square.center(), sign, SMALL, p.on_accent);
+    }
+    r.clicked()
+}
+
+/// A switch inside of a row: on or off right now, not a choice for later.
+pub fn switch(ui: &Ui, rect: Rect, id: Id, on: bool, enabled: bool, name: &str) -> bool {
+    let r = ui.interact(rect, id, if enabled { Sense::CLICK } else { Sense::hover() });
+    r.widget_info(|| egui::WidgetInfo::selected(Role::Switch, enabled, on, name));
+    let p = pal(ui);
+    let pill = Rect::from_center_size(rect.center(), vec2(34.0, 18.0));
+    let fade = if enabled { 1.0 } else { 0.4 };
+    let edge = if on { p.accent } else { p.weak };
+    let (fill, knob) = if on { (p.accent, p.on_accent) } else { (p.field, p.weak) };
+    let line = egui::Stroke::new(1.0, edge.gamma_multiply(fade));
+    ui.painter().rect(pill, 9.0, fill.gamma_multiply(fade), line, egui::StrokeKind::Inside);
+    let x = if on { pill.right() - 9.0 } else { pill.left() + 9.0 };
+    ui.painter().circle_filled(pos2(x, pill.center().y), 5.5, knob.gamma_multiply(fade));
+    r.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default }).clicked()
+}
+
+/// What the keyboard or the mouse did in a [`list`].
+#[derive(Default)]
+pub struct Did {
+    /// This row is the current one now.
+    pub moved: Option<usize>,
+    /// Space on the current row
+    pub space: bool,
+    /// The pointer is over the list, so its rows had better stay where they are.
+    pub hovered: bool,
+}
+
+/// A list that draws only the rows in sight. It is one stop for the Tab key; inside of it the arrows, Page up and down,
+/// Home and End lead on. `row` paints a row and says aloud what it is. `reveal` scrolls to the current row.
+pub fn list(
+    ui: &mut Ui,
+    name: &str,
+    rows: usize,
+    current: Option<usize>,
+    reveal: bool,
+    mut row: impl FnMut(&mut Ui, usize, Rect, &Response),
+) -> Did {
+    let mut did = Did::default();
+    let (id, offset_id) = (Id::unique(("row", name)), Id::unique(("offset", name)));
+    let high = ui.available_height();
+    let page = ((high / ROW) as usize).max(2) - 1;
+    let mut current = current.filter(|&at| at < rows);
+    let mut reveal = reveal;
+    // a row that is current but out of sight has lost its focus, the first one takes over then
+    let stop = current.or((rows > 0).then_some(0));
+    if let Some(at) = stop.filter(|&at| ui.memory(|memory| memory.has_focus(id.with(at)))) {
+        let next = ui.input_mut(|input| {
+            let mut hit = |key| input.consume_key(Modifiers::NONE, key);
+            did.space = hit(Key::Space);
+            if hit(Key::ArrowDown) {
+                Some(at + 1)
+            } else if hit(Key::ArrowUp) {
+                Some(at.saturating_sub(1))
+            } else if hit(Key::PageDown) {
+                Some(at + page)
+            } else if hit(Key::PageUp) {
+                Some(at.saturating_sub(page))
+            } else if hit(Key::Home) {
+                Some(0)
+            } else if hit(Key::End) {
+                Some(rows - 1)
+            } else {
+                None
+            }
+        });
+        if did.space && current.is_none() {
+            did.moved = Some(at);
+        }
+        if let Some(next) = next.map(|next| next.min(rows - 1)) {
+            ui.memory_mut(|memory| memory.request_focus(id.with(next)));
+            (did.moved, current, reveal) = (Some(next), Some(next), true);
+        }
+    }
+
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let mut area = egui::ScrollArea::vertical().id_salt(name).auto_shrink([false, false]);
+    let offset = ui.data(|data| data.get_temp::<f32>(offset_id)).unwrap_or(0.0);
+    if let Some(y) = current.filter(|_| reveal).and_then(|at| offset_for(at, offset, high)) {
+        area = area.vertical_scroll_offset(y);
+    }
+    let stop = current.or((rows > 0).then_some(0));
+    let seen = area.show_rows(ui, ROW, rows, |ui, range| {
+        // room for the scroll bar
+        let width = ui.available_width() - step::M;
+        for at in range {
+            let (rect, _) = ui.allocate_exact_size(vec2(width, ROW), Sense::hover());
+            let sense = if Some(at) == stop { Sense::click() } else { Sense::CLICK };
+            let r = ui.interact(rect, id.with(at), sense);
+            let p = pal(ui);
+            if Some(at) == current {
+                ui.painter().rect_filled(rect, 6.0, p.selected);
+            } else if r.hovered() {
+                ui.painter().rect_filled(rect, 6.0, p.hover);
+            }
+            if r.has_focus() {
+                let filter = EventFilter { vertical_arrows: true, ..Default::default() };
+                ui.memory_mut(|memory| memory.set_focus_lock_filter(r.id, filter));
+                ui.painter().rect_stroke(rect, 6.0, (1.5, p.accent), egui::StrokeKind::Inside);
+            }
+            if r.clicked() {
+                r.request_focus();
+                did.moved = Some(at);
+            }
+            row(ui, at, rect, &r);
+        }
+    });
+    ui.data_mut(|data| data.insert_temp(offset_id, seen.state.clamped_offset().y));
+    did.hovered = ui.rect_contains_pointer(seen.inner_rect);
+    did
+}
+
+/// Where to scroll so this row is in sight, `None` when it is already.
+fn offset_for(at: usize, now: f32, high: f32) -> Option<f32> {
+    let top = at as f32 * ROW;
+    if top < now {
+        Some(top)
+    } else if top + ROW > now + high {
+        Some((top + ROW - high).max(0.0))
+    } else {
+        None
+    }
+}
+
+/// A fact in an explanation: a word in front, then what it says.
+pub fn fact(ui: &mut Ui, name: &str, value: &str) {
+    fact_with(ui, name, |ui| ui.add(egui::Label::new(value).wrap()));
+}
+
+/// The same with something else than text behind the word.
+pub fn fact_with<R>(ui: &mut Ui, name: &str, value: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.horizontal_top(|ui| {
+        let word = weak(ui, name);
+        ui.allocate_ui(vec2(64.0, 0.0), |ui| {
+            ui.set_min_width(64.0);
+            ui.label(word);
+        });
+        ui.vertical(|ui| value(ui)).inner
+    })
+    .inner
+}
+
+/// Where something comes from: an address becomes a link.
+pub fn source(ui: &mut Ui, source: &str) {
+    if let Some(host) = source.strip_prefix("https://").and_then(|rest| rest.split('/').next()) {
+        ui.hyperlink_to(host, source).on_hover_text(source);
+    } else {
+        ui.add(egui::Label::new(source).truncate());
+    }
+}
+
+/// A path with "…" in the middle when it is too long: the drive and the name say the most.
+pub fn path(ui: &mut Ui, text: &str, color: Color32) {
+    let (width, font) = (ui.available_width(), FontId::proportional(SMALL));
+    let whole = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color).size().x;
+    let shown: Arc<str> = if whole <= width {
+        text.into()
+    } else {
+        let letters: Vec<char> = text.chars().collect();
+        // a little less than fits on average, because letters differ in width
+        let room = (letters.len() as f32 * width / whole * 0.95) as usize;
+        let (front, back) = (room * 2 / 5, room.saturating_sub(room * 2 / 5 + 1));
+        let cut = letters[..front].iter().chain(&['…']).chain(&letters[letters.len() - back..]);
+        cut.collect::<String>().into()
+    };
+    let r = ui.add(egui::Label::new(RichText::new(&*shown).font(font).color(color)).truncate());
+    if whole > width {
+        r.on_hover_text(text);
+    }
+}
+
+/// The middle of an empty view: a sign, one sentence, and why.
+pub fn empty(ui: &mut Ui, sign: &str, color: Color32, head: &str, below: &str) {
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() * 0.3).max(step::XL)); // look: a third from the top
+        ui.label(RichText::new(sign).size(40.0).color(color));
+        ui.label(title(head, 17.0));
+        ui.label(weak(ui, below));
+    });
+}
+
+/// Enter in a dialog, unless the keyboard is on a button: then Enter presses that one.
+pub fn enter(ctx: &egui::Context) -> bool {
+    ctx.memory(|memory| memory.focused()).is_none()
+        && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrolls_only_as_far_as_needed() {
+        assert_eq!(offset_for(0, 0.0, 10.0 * ROW), None);
+        assert_eq!(offset_for(9, 0.0, 10.0 * ROW), None);
+        assert_eq!(offset_for(10, 0.0, 10.0 * ROW), Some(ROW));
+        assert_eq!(offset_for(3, 5.0 * ROW, 10.0 * ROW), Some(3.0 * ROW));
+    }
+}

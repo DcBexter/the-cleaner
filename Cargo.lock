@@ -183,7 +183,7 @@ dependencies = [
 [[package]]
 name = "app-settings"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?branch=dateikern#70f59a9bf25e9cc80323885747bf2a87adc1a854"
+source = "git+https://github.com/DcBexter/rust-bausteine?branch=dateikern#662f788618632721743b8bef8ff91899ffa1f2a1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1070,7 +1070,7 @@ dependencies = [
 [[package]]
 name = "egui-app-update"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?branch=dateikern#70f59a9bf25e9cc80323885747bf2a87adc1a854"
+source = "git+https://github.com/DcBexter/rust-bausteine?branch=dateikern#662f788618632721743b8bef8ff91899ffa1f2a1"
 dependencies = [
  "egui",
  "egui-look",
@@ -1084,7 +1084,7 @@ dependencies = [
 [[package]]
 name = "egui-look"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?branch=dateikern#70f59a9bf25e9cc80323885747bf2a87adc1a854"
+source = "git+https://github.com/DcBexter/rust-bausteine?branch=dateikern#662f788618632721743b8bef8ff91899ffa1f2a1"
 dependencies = [
  "egui",
  "egui-phosphor",
@@ -1122,7 +1122,7 @@ dependencies = [
 [[package]]
 name = "egui-window"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?branch=dateikern#70f59a9bf25e9cc80323885747bf2a87adc1a854"
+source = "git+https://github.com/DcBexter/rust-bausteine?branch=dateikern#662f788618632721743b8bef8ff91899ffa1f2a1"
 dependencies = [
  "eframe",
  "wgpu",
@@ -1167,6 +1167,19 @@ dependencies = [
  "log",
  "profiling",
  "winit",
+]
+
+[[package]]
+name = "egui_kittest"
+version = "0.38.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be56f03a22813b10801b61e4f4e7e1ee26fae0f461c617920387bde44749f101"
+dependencies = [
+ "egui",
+ "kittest",
+ "log",
+ "serde",
+ "toml",
 ]
 
 [[package]]
@@ -1362,7 +1375,7 @@ dependencies = [
 [[package]]
 name = "files"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?branch=dateikern#70f59a9bf25e9cc80323885747bf2a87adc1a854"
+source = "git+https://github.com/DcBexter/rust-bausteine?branch=dateikern#662f788618632721743b8bef8ff91899ffa1f2a1"
 dependencies = [
  "libc",
  "trash",
@@ -1984,6 +1997,7 @@ checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb-platform",
  "log",
  "portable-atomic",
  "portable-atomic-util",
@@ -2010,6 +2024,21 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
+dependencies = [
+ "jiff-tzdb",
 ]
 
 [[package]]
@@ -2106,6 +2135,16 @@ name = "khronos_api"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
+
+[[package]]
+name = "kittest"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bb81a721ba76aa095b7f45deb180504f786904e56ca4b8e141f66eb89a78b75"
+dependencies = [
+ "accesskit",
+ "accesskit_consumer",
+]
 
 [[package]]
 name = "kurbo"
@@ -3319,7 +3358,7 @@ dependencies = [
 [[package]]
 name = "rust-bausteine"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?branch=dateikern#70f59a9bf25e9cc80323885747bf2a87adc1a854"
+source = "git+https://github.com/DcBexter/rust-bausteine?branch=dateikern#662f788618632721743b8bef8ff91899ffa1f2a1"
 dependencies = [
  "app-settings",
  "egui-app-update",
@@ -3890,12 +3929,16 @@ version = "0.0.0"
 dependencies = [
  "cleaner-core",
  "eframe",
+ "egui_kittest",
  "image",
+ "jiff",
  "ratatui",
  "rfd",
  "rust-bausteine",
  "serde",
  "serde_json",
+ "sys-locale",
+ "tempfile",
  "winresource",
 ]
 
