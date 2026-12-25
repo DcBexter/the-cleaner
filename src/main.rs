@@ -1,6 +1,9 @@
 #![windows_subsystem = "windows"]
 //! The Cleaner. `--screenshot bild.png` speichert ein Bild des Fensters und beendet das Programm, das braucht release.yml.
 //! Aussehen, Einstellungen und Updates kommen aus https://github.com/DcBexter/rust-bausteine.
+#[cfg(unix)]
+mod launcher;
+
 use eframe::egui;
 use rust_bausteine::update::{Event, Program, TEXTS, Updater};
 use rust_bausteine::{look, settings, update};
@@ -204,6 +207,10 @@ fn shot_path(args: &[String]) -> Option<PathBuf> {
 }
 
 fn main() -> eframe::Result {
+    cleaner_core::libraries::only_from_the_system();
+    // Aus einem Terminal gestartet, ist dort das Terminalprogramm gemeint, siehe launcher.rs
+    #[cfg(unix)]
+    launcher::go_on_in_terminal();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Der Helfer mit Adminrechten und der geplante Lauf sind auch dieses Programm: Unter Windows hat es keine Konsole,
     // die aufblitzt, und ohne Installation gibt es kein anderes.

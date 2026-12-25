@@ -56,12 +56,13 @@ fn rules() -> &'static [Rule] {
 }
 
 pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
-    for rule in rules() {
+    let asked = |rule: &&Rule| cx.wants(|id| id.starts_with(&format!("generic:{}:", rule.id)));
+    for rule in rules().iter().filter(asked) {
         let mut candidates = candidates(cx, rule);
         if rule.keep_newest {
             drop_newest_per_parent(&mut candidates);
         }
-        par_map(&candidates, |folder| build(rule, folder).map(found));
+        par_map(&candidates, |folder| build(cx, rule, folder).map(found));
     }
 }
 
@@ -120,7 +121,7 @@ fn excluded(rule: &Rule, folder: &Path) -> bool {
     })
 }
 
-fn build(rule: &Rule, folder: &Path) -> Option<Finding> {
+fn build(cx: &Context, rule: &Rule, folder: &Path) -> Option<Finding> {
     if excluded(rule, folder) || !rule.proof.iter().all(|p| is_present(&folder.join(p))) {
         return None;
     }
@@ -142,7 +143,7 @@ fn build(rule: &Rule, folder: &Path) -> Option<Finding> {
         vec![FileSet { only: rule.only.clone(), deep: false, ..whole_folder(folder.to_path_buf()) }]
     };
     let id = format!("generic:{}:{}", rule.id, app);
-    Finding::of_files(&id, area, risk, Text::same(title), what, after, sets)
+    Finding::of_files(cx, &id, area, risk, Text::same(title), what, after, sets)
 }
 
 #[cfg(test)]

@@ -11,6 +11,7 @@ pub mod dev;
 pub mod elevate;
 pub mod finding;
 pub mod journal;
+pub mod libraries;
 pub mod orphans;
 pub mod places;
 pub mod programs;

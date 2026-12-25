@@ -1,7 +1,7 @@
-//! The helper with administrator rights: our terminal program, or the window when that is all there is, started once more
-//! as `the-cleaner-cli helper …`. It gets only IDs, searches again itself with the built-in rules, and carries out only what it finds itself and what needs these
-//! rights. Windows: started through the question of Windows, both sides talk over a named pipe and check each other
-//! ([`windows`]). Linux: started through pkexec or sudo, both sides talk over input and output ([`linux`]).
+//! The helper with administrator rights: one of our programs, started once more with `helper …`. It gets only IDs,
+//! searches again itself with the built-in rules, and carries out only what it finds itself. Windows: this program
+//! again, started through the question of Windows, both sides talk over a named pipe and check each other ([`windows`]).
+//! Linux: the terminal program, started through pkexec or sudo, both sides talk over input and output ([`linux`]).
 //!
 //! Both sides send lines of JSON. The helper begins with [`Word::Ready`], gets one [`Job`], tells how far it is and ends
 //! with the report. Any further line, or the end of the connection, cancels it: when the window is gone nobody could
@@ -18,7 +18,7 @@ mod system;
 use crate::context::{self, Context};
 use crate::finding::{Open, Report};
 use crate::journal::Journal;
-use crate::progress::Progress;
+use crate::progress::{Progress, Step};
 use crate::rules;
 use crate::scan::Wanted;
 use crate::settings::Settings;
@@ -35,7 +35,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-/// Our two programs. They lie side by side, and on Windows the window can also be all there is.
+/// Our two programs. They lie side by side, and each of them can also be all there is.
 pub(crate) const CLI: &str = if cfg!(windows) { "the-cleaner-cli.exe" } else { "the-cleaner-cli" };
 #[cfg_attr(unix, allow(dead_code, reason = "on Linux only the terminal program is started"))]
 pub(crate) const WINDOW: &str = if cfg!(windows) { "the-cleaner.exe" } else { "the-cleaner" };
@@ -64,7 +64,7 @@ enum Job {
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Word {
     Ready,
-    Progress { bytes: u64, findings: u64 },
+    Progress(Step),
     Done(Report),
     Failed(Text),
 }
@@ -140,15 +140,18 @@ fn helper(args: &[String]) -> ExitCode {
     }
 }
 
-/// The program of ours with this name, right beside this one
-pub(crate) fn beside(name: &str) -> Option<PathBuf> {
-    system::own_path().ok().map(|own| own.with_file_name(name)).filter(|path| path.is_file())
+/// The program of ours with this name beside this one, or this one itself.
+pub(crate) fn program(name: &str) -> Result<PathBuf, Text> {
+    choose(system::own_path().map_err(failed)?, name)
 }
 
-/// One of our programs: the one beside this one, or this one itself when it is all there is.
-pub(crate) fn program(name: &str) -> Result<PathBuf, Text> {
-    let own = system::own_path().map_err(failed)?;
-    beside(name).or_else(|| is_ours(&own).then_some(own)).ok_or_else(|| {
+/// The window on Windows can do it all, so nothing beside it is ever started: it may lie alone among downloads, where
+/// every website can put a file with the name of our terminal program.
+fn choose(own: PathBuf, name: &str) -> Result<PathBuf, Text> {
+    let is_cli = own.file_name().is_some_and(|own| own.eq_ignore_ascii_case(CLI));
+    let alone = cfg!(windows) && !is_cli && is_ours(&own);
+    let beside = Some(own.with_file_name(name)).filter(|path| !alone && path.is_file());
+    beside.or_else(|| is_ours(&own).then_some(own)).ok_or_else(|| {
         t(
             &format!("Dafür muss {name} im selben Ordner liegen. Am einfachsten installieren Sie The Cleaner"),
             &format!("This needs {name} in the same folder. The easiest way is to install The Cleaner"),
@@ -216,7 +219,7 @@ fn ask(link: Link, job: &Job, progress: &Progress) -> Result<Answer, Text> {
             _ => return Ok(None),
         }
         say(&mut *writer, job).map_err(|_| lost())?;
-        let mut last = (0, 0);
+        let mut last = Step::default();
         let over = AtomicBool::new(false);
         thread::scope(|scope| {
             scope.spawn(|| {
@@ -230,9 +233,9 @@ fn ask(link: Link, job: &Job, progress: &Progress) -> Result<Answer, Text> {
             });
             let answer = loop {
                 match hear(&mut *reader) {
-                    Some(Word::Progress { bytes, findings }) => {
-                        progress.follow(last, (bytes, findings));
-                        last = (bytes, findings);
+                    Some(Word::Progress(now)) => {
+                        progress.follow(&last, &now);
+                        last = now;
                     }
                     Some(Word::Done(report)) => break Ok(Some(report)),
                     Some(Word::Failed(why)) => break Err(why),
@@ -273,13 +276,13 @@ fn serve(
     });
     let report = thread::scope(|scope| {
         let worker = scope.spawn(|| work(job, &progress));
-        let mut told = (0, 0);
+        let mut told = Word::Progress(Step::default());
         loop {
             let over = worker.is_finished();
-            let now = progress.done();
+            let now = Word::Progress(progress.step());
             if now != told {
+                let _ = say(&mut *writer, &now);
                 told = now;
-                let _ = say(&mut *writer, &Word::Progress { bytes: now.0, findings: now.1 });
             }
             if over {
                 break;
@@ -359,17 +362,20 @@ mod tests {
     #[test]
     fn progress_adds_to_what_was_done_before_and_cancelling_reaches_the_work() {
         let progress = Progress::new();
-        progress.follow((0, 0), (100, 1));
+        progress.advance(100, 1);
         let report = thread::scope(|scope| {
             scope.spawn(|| {
-                until(|| progress.done() == (105, 3));
+                until(|| progress.done() == (105, 2) && progress.files() == 2);
+                until(|| progress.current().as_deref() == Some("next"));
                 progress.cancel();
             });
             let work = |job: Job, progress: &Progress| {
                 assert_eq!(job, Job::Undo { run: 7 });
-                progress.follow((0, 0), (9, 1));
+                progress.start("first");
+                progress.file(9);
                 thread::sleep(3 * TICK);
-                progress.follow((9, 1), (5, 2));
+                progress.advance(5, 1);
+                progress.start("next");
                 until(|| progress.cancelled());
                 Report { run: 7, done: vec![Done { id: "x".into(), bytes: 5, count: 2 }], ..Report::default() }
             };
@@ -406,6 +412,22 @@ mod tests {
             let _ = hear::<Job>(&mut *link.reader);
         };
         assert_eq!(talk(silent, &quiet), Err(lost()));
+    }
+
+    /// Whoever puts something with the name of our terminal program among the downloads gets no administrator rights.
+    #[cfg(windows)]
+    #[test]
+    fn the_window_never_starts_what_lies_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let [cli, window] = [CLI, WINDOW].map(|name| dir.path().join(name));
+        for file in [&cli, &window] {
+            crate::journal::write_fixture(file, "somebody else's");
+        }
+        for own in [window.clone(), dir.path().join("The-Cleaner (1).exe")] {
+            assert_eq!([CLI, WINDOW].map(|name| choose(own.clone(), name)), [Ok(own.clone()), Ok(own)]);
+        }
+        // The terminal program has a console, so its schedule needs the window it was installed with.
+        assert_eq!([CLI, WINDOW].map(|name| choose(cli.clone(), name)), [Ok(cli), Ok(window)]);
     }
 
     #[test]

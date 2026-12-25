@@ -2,13 +2,12 @@
 //! this side, empty the environment and say who asked.
 
 use super::{CLI, Link, no_rights};
-use crate::context::{self, User};
 use crate::run;
 use crate::text::{Text, t};
-use std::ffi::{CStr, CString, OsStr};
+use crate::{context, places};
+use std::ffi::{CStr, OsStr};
 use std::io::{self, BufReader, IsTerminal};
 use std::path::{Path, PathBuf};
-use std::thread;
 
 const PKEXEC: &str = "/usr/bin/pkexec";
 const SUDO: &str = "/usr/bin/sudo";
@@ -139,20 +138,18 @@ fn input_owner() -> Option<libc::uid_t> {
 /// folder of root, so it leaves no files of root in the profile.
 pub(super) fn act_for(caller: Caller) -> Result<(), Text> {
     let uid = caller.uid?;
-    let Some((name, home, _)) = account(uid) else {
+    if account(uid).is_none() {
         return Err(t(&format!("Den Benutzer {uid} gibt es nicht"), &format!("There is no user {uid}")));
-    };
-    let (root, root_home, _) = account(0).unwrap_or_else(|| ("root".into(), "/root".into(), 0));
-    let environment = |name: String, home: String| {
-        [("HOME", home), ("USER", name.clone()), ("LOGNAME", name), ("PATH", PATH.into()), ("LANG", "C.UTF-8".into())]
-    };
+    }
+    let (root, home) = account(0).unwrap_or_else(|| ("root".into(), "/root".into()));
+    let environment = [("HOME", &*home), ("USER", &*root), ("LOGNAME", &*root), ("PATH", PATH), ("LANG", "C.UTF-8")];
     let own: Vec<_> = std::env::vars_os().map(|(name, _)| name).collect();
     // SAFETY: the helper calls this at its start and has no other thread yet that could read the environment.
     unsafe {
         own.iter().for_each(|name| std::env::remove_var(name));
-        environment(root, root_home).iter().for_each(|(name, value)| std::env::set_var(name, value));
+        environment.iter().for_each(|(name, value)| std::env::set_var(name, value));
     }
-    context::act_for(uid, environment(name, home).map(|(name, value)| (name.to_owned(), value)).into());
+    places::work_for(uid);
     // Nothing that is made here may be open for others, and we stand in nobody's folder.
     // SAFETY: umask only sets a number of this process and cannot fail.
     unsafe { libc::umask(0o022) };
@@ -162,39 +159,13 @@ pub(super) fn act_for(caller: Caller) -> Result<(), Text> {
 /// Everything the helper asks the system for has a fixed place here, or comes from the list of users.
 pub(super) fn know_the_system() {}
 
-/// Has the caller administrator rights himself?
-pub(super) fn has_rights(user: &User) -> bool {
-    *user == 0
+/// Only Windows has a registry that would be the one of somebody else.
+pub(super) fn as_the_caller_sees_it<T>(search: impl FnOnce() -> T) -> T {
+    search()
 }
 
-/// Runs `f` with the rights of this user, on a thread of its own that ends with it. `None` when that does not work.
-pub(super) fn as_caller<T: Send>(user: &User, f: impl FnOnce() -> T + Send) -> Option<T> {
-    let (name, _, group) = account(*user)?;
-    let name = CString::new(name).ok()?;
-    let mut groups = vec![0; 1024];
-    let mut count = groups.len() as libc::c_int;
-    // SAFETY: the name ends with zero, `groups` is passed with its length.
-    if unsafe { libc::getgrouplist(name.as_ptr(), group, groups.as_mut_ptr(), &mut count) } < 0 {
-        return None;
-    }
-    groups.truncate(usize::try_from(count).ok()?);
-    let less = move || {
-        // As root stays behind the change, nobody else may stop or look into this thread meanwhile.
-        const SAME: libc::c_long = -1;
-        let (user, group) = (libc::c_long::from(*user), libc::c_long::from(group));
-        // SAFETY: the plain calls of Linux change only this thread, those of libc would change all of them. The list is
-        // passed with its length. The user comes last, after him the rest would be refused.
-        unsafe {
-            libc::syscall(libc::SYS_setgroups, groups.len(), groups.as_ptr()) == 0
-                && libc::syscall(libc::SYS_setresgid, SAME, group, SAME) == 0
-                && libc::syscall(libc::SYS_setresuid, SAME, user, SAME) == 0
-        }
-    };
-    thread::scope(|scope| scope.spawn(|| less().then(f)).join().ok().flatten())
-}
-
-/// Name, folder and group of an account, as the system has them.
-fn account(uid: libc::uid_t) -> Option<(String, String, libc::gid_t)> {
+/// Name and folder of an account, as the system has them.
+fn account(uid: libc::uid_t) -> Option<(String, String)> {
     // SAFETY: a passwd of zeros is valid, the call fills it.
     let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
     let mut found = std::ptr::null_mut();
@@ -209,40 +180,23 @@ fn account(uid: libc::uid_t) -> Option<(String, String, libc::gid_t)> {
         (!start.is_null()).then(|| unsafe { CStr::from_ptr(start) }.to_str().ok().map(str::to_owned)).flatten()
     };
     let (name, home) = (text(entry.pw_name)?, text(entry.pw_dir)?);
-    Path::new(&home).is_absolute().then_some((name, home, entry.pw_gid))
+    Path::new(&home).is_absolute().then_some((name, home))
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::super::{Job, Word, say, serve};
     use super::*;
     use crate::finding::Report;
     use crate::run::{Limits, run};
     use std::io::BufRead;
     use std::sync::atomic::AtomicBool;
+    use std::thread;
     use std::time::Duration;
 
     /// Starts one test of this program again, as `/usr/bin/env` or sudo with these words before it.
     fn again<'a>(before: &[&'a str], own: &'a str, test: &'a str) -> Vec<&'a str> {
         before.iter().copied().chain([own, "--exact", test, "--nocapture"]).collect()
-    }
-
-    /// Somebody without administrator rights who owns this folder. Only root can take on his rights, so as somebody else
-    /// this starts the test again through sudo, which needs no password on the runners of GitHub.
-    pub(in super::super) fn ordinary_user(folder: &Path) -> Option<User> {
-        const NOBODY: User = 65_534;
-        std::env::var_os("CLEANER_SYSTEM_TESTS")?;
-        if context::is_elevated() {
-            std::os::unix::fs::chown(folder, Some(NOBODY), None).unwrap();
-            return Some(NOBODY);
-        }
-        let own = own_path().unwrap();
-        let test = "elevate::find::tests::system_the_caller_keeps_what_he_can_delete_himself";
-        let args = again(&["-n", "/usr/bin/env", "CLEANER_SYSTEM_TESTS=1"], own.to_str().unwrap(), test);
-        let limits = Limits { timeout: Duration::from_secs(60), max_output: 64 * 1024 };
-        let out = run(Path::new(SUDO), &args, limits, &AtomicBool::new(false)).unwrap();
-        assert!(out.success() && out.stdout.contains("1 passed"), "{}", out.stdout);
-        None
     }
 
     /// Ctrl+C while a command runs: it comes to its end, and so does the report.

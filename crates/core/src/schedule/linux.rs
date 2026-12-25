@@ -179,23 +179,30 @@ const CRONTAB: &str = "/usr/bin/crontab";
 /// More is refused: written back cut off, the rest would be lost.
 const MAX_CRONTAB: usize = 1024 * 1024;
 
-/// The whole crontab, empty when the user has none. `None` when there is no cron.
+/// The whole crontab, empty when the user has none. `None` when there is no cron. An old comment may be in another
+/// encoding: that is no reason not to look for our line, but [`write_crontab`] will not write it back.
 fn crontab() -> Result<Option<String>, Text> {
     if !Path::new(CRONTAB).is_file() {
         return Ok(None);
     }
     let out = start(CRONTAB, &["-l"])?;
-    let strange = out.stdout.len() >= MAX_CRONTAB || out.stdout.contains(char::REPLACEMENT_CHARACTER);
     match out.code {
-        Some(0) if !strange => Ok(Some(out.stdout)),
+        Some(0) if out.stdout.len() < MAX_CRONTAB => Ok(Some(out.stdout)),
         // What every cron answers when the user has none yet
         // ponytail: other errors have the same number, only the text says which. Then writing fails as well.
         Some(1) if out.stdout.is_empty() => Ok(Some(String::new())),
-        _ => Err(t("Die crontab ist nicht lesbar, nichts geändert", "The crontab cannot be read, nothing changed")),
+        _ => Err(unreadable()),
     }
 }
 
+fn unreadable() -> Text {
+    t("Die crontab ist nicht lesbar, nichts geändert", "The crontab cannot be read, nothing changed")
+}
+
 fn write_crontab(cx: &Context, text: &str) -> Result<(), Text> {
+    if text.contains(char::REPLACEMENT_CHARACTER) {
+        return Err(unreadable());
+    }
     let place = journal::Journal::default_dir(cx).ok_or_else(|| t("Kein Ort zum Schreiben", "No place to write"))?;
     let file = place.join("crontab.new");
     journal::replace_file(&file, text.as_bytes()).map_err(failed)?;
@@ -349,6 +356,14 @@ mod tests {
                 assert!(!shown.contains("ExecMainPID=0"), "{shown}");
             }
         }
+        // A comment in an old encoding matters to nobody who does not have to write it back.
+        let odd = |text: &str| start("/bin/sh", &["-c", &format!("printf '{text}' | {CRONTAB} -")]).unwrap();
+        let ours = crontab().unwrap().unwrap();
+        assert!(odd(r"# T\344glich\n").success());
+        assert_eq!(set(program, Every::Month).is_ok(), with_systemd);
+        remove().unwrap();
+        write_crontab(&Context::new(), &ours).unwrap();
+        set(program, Every::Month).unwrap();
         if with_systemd {
             // On battery: `false` says so. Then it waits for the next try instead of the next date.
             let place = units(&Context::new()).unwrap().join(SERVICE);

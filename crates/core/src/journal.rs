@@ -21,6 +21,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// How long the log and the backups stay.
 pub const KEEP_DAYS: i64 = 90;
 const DAY: i64 = 24 * 60 * 60;
+/// A folder with this name holds small files that `sweep` moved away instead of deleting them, usually one beside the
+/// backups. They go with the backup that could bring them back.
+pub(crate) const MOVED: &str = ".the-cleaner";
 /// Nobody holds the lock for long. Who still waits after this goes on without the log or says so.
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -416,7 +419,7 @@ impl Journal {
     pub fn clear(&self) -> io::Result<()> {
         let _lock = self.lock()?;
         for (_, _, file) in Self::saved(&self.backups()) {
-            fs::remove_file(file)?;
+            forget(&file)?;
         }
         match fs::remove_file(self.log_file()) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -429,8 +432,9 @@ impl Journal {
         let _lock = self.lock()?;
         let cutoff = now - KEEP_DAYS * DAY;
         for (run, _, file) in Self::saved(&self.backups()) {
+            // One that is stuck does not hold up the others, and has another try next time.
             if seconds(run) < cutoff {
-                fs::remove_file(file)?;
+                let _ = forget(&file);
             }
         }
         let file = self.log_file();
@@ -453,6 +457,14 @@ impl Journal {
         }
         Ok(())
     }
+}
+
+/// Deletes a backup, and before it the files that only this backup could bring back.
+fn forget(backup: &Path) -> io::Result<()> {
+    for Backup { change, .. } in Saving::read(backup).map(|saving| saving.changes).unwrap_or_default() {
+        sweep::drop_moved(&change).map_err(|why| said(io::ErrorKind::Other, &why.de, &why.en))?;
+    }
+    fs::remove_file(backup)
 }
 
 /// What a file in the folder of backups is.
@@ -535,6 +547,12 @@ pub(crate) fn drop_file(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 pub(crate) fn write_fixture(path: &Path, text: &str) {
     fs::write(path, text).expect("test file");
+}
+
+/// Renames a test file or folder, as [`write_fixture`].
+#[cfg(all(test, windows))]
+pub(crate) fn rename_fixture(from: &Path, to: &Path) {
+    fs::rename(from, to).expect("renamed");
 }
 
 /// The time now in Unix seconds.
@@ -644,6 +662,32 @@ mod tests {
         assert_eq!((runs.len(), runs[0].entries.len(), runs[0].undoable), (1, 1, 1));
         journal.clear().unwrap();
         assert!(journal.runs().is_empty());
+    }
+
+    /// A shortcut from a desktop on another drive waits there and not beside the history.
+    #[test]
+    fn moved_files_go_with_the_backup_that_could_bring_them_back() {
+        let dir = rights::test_dir();
+        let journal = Journal::at(dir.path().join("h"), true);
+        let (now, there) = (1_000_000_000, dir.path().join("other drive"));
+        let moved = |days: i64, kept: &str| {
+            let run = (now - days * DAY) as u64 * 1000;
+            let to = there.join(kept).join(run.to_string()).join("0").join("a.lnk");
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::write(&to, "x").unwrap();
+            let change = Change::MoveFile { from: there.join(format!("{days}.lnk")), to: to.clone() };
+            journal.backup(run, 1, "own:x", &Text::same("x"), &[Backup { change, before: Before::Nothing }]).unwrap();
+            (run, to)
+        };
+        let ((_, old), (_, elsewhere)) = (moved(91, MOVED), moved(92, "a folder of the user"));
+        let ((back, undone), (_, young)) = (moved(89, MOVED), moved(88, MOVED));
+        journal.prune(now).unwrap();
+        assert!(!old.ancestors().nth(2).unwrap().exists(), "with the folders made for it");
+        assert!(elsewhere.exists(), "only what lies in our folder");
+        assert!(journal.undo(back).open.is_empty() && there.join("89.lnk").exists());
+        assert!(!undone.ancestors().nth(2).unwrap().exists() && young.exists());
+        journal.clear().unwrap();
+        assert!(!there.join(MOVED).exists() && there.join("89.lnk").exists() && journal.runs().is_empty());
     }
 
     #[test]

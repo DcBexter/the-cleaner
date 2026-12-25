@@ -47,10 +47,11 @@ fn system_the_schedule_cleans_what_is_safe() {
     }
     #[cfg(windows)]
     {
-        // The task starts the window. It hands the run on, or does it itself when somebody only has that one file.
-        cleans(Path::new(WINDOW), home.path());
+        // The task starts the window. It does the run itself, also beside something that only has the name of our
+        // terminal program: a website can put a file like that among the downloads.
         let alone = home.path().join("The-Cleaner.exe");
         fs::copy(WINDOW, &alone).unwrap();
+        fs::copy(r"C:\Windows\System32\whoami.exe", home.path().join("the-cleaner-cli.exe")).unwrap();
         cleans(&alone, home.path());
     }
 }

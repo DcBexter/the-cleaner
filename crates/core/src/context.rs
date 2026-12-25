@@ -1,11 +1,13 @@
 //! What is asked once per run: environment variables, folder listings, running programs. Every question goes to the
 //! system at most once, so thousands of rules that look at the same folders run through in milliseconds.
 
+use crate::progress::Progress;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// One entry of a folder listing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,32 +26,14 @@ pub struct Context {
     // read twice, even when two sources ask at the same time.
     listings: Mutex<HashMap<PathBuf, Cell>>,
     running: OnceLock<HashSet<String>>,
-}
-
-/// Somebody else than the one who runs this program: on Windows his token, on Linux the number of his account.
-#[cfg(windows)]
-pub(crate) type User = std::os::windows::io::OwnedHandle;
-#[cfg(unix)]
-pub(crate) type User = libc::uid_t;
-
-/// Only in the helper with administrator rights, see [`act_for`].
-static CALLER: OnceLock<(User, HashMap<String, String>)> = OnceLock::new();
-
-/// From now on every context knows these variables instead of the environment, and no others. The helper with
-/// administrator rights says here for whom it works and whose folders count; what it starts gets the environment of the
-/// helper itself. Once, before the first context. On Windows with names in upper case.
-pub(crate) fn act_for(user: User, vars: HashMap<String, String>) {
-    let _ = CALLER.set((user, vars));
-}
-
-/// For whom the helper works. A source that asks what "the user" may do has to ask about this one: the helper itself may
-/// do everything. `None` in every other process, there it is the process itself.
-pub(crate) fn caller() -> Option<&'static User> {
-    CALLER.get().map(|(user, _)| user)
+    stop: Mutex<Arc<AtomicBool>>,
+    asked: OnceLock<Vec<String>>,
 }
 
 impl Context {
+    /// The start of a run. `places` asks the system again too.
     pub fn new() -> Self {
+        crate::places::forget();
         Self::default()
     }
 
@@ -66,27 +50,48 @@ impl Context {
             vars: Mutex::new(vars.collect()),
             listings: Mutex::default(),
             running: OnceLock::from(running.iter().map(|name| plain_name(name)).collect::<HashSet<_>>()),
+            stop: Mutex::default(),
+            asked: OnceLock::new(),
         }
     }
 
-    /// An environment variable, from memory the second time. An empty one counts as missing.
+    /// The helper with administrator rights says here which findings it was asked for. Nothing else is measured then.
+    pub(crate) fn only(&self, ids: Vec<String>) {
+        let _ = self.asked.set(ids);
+    }
+
+    /// Is a finding with such an ID wanted? Asked before the work for it. Always, unless [`Context::only`] was called.
+    pub(crate) fn wants(&self, such: impl Fn(&str) -> bool) -> bool {
+        self.asked.get().is_none_or(|ids| ids.iter().any(|id| such(id)))
+    }
+
+    /// `scan` says here who may cancel this run.
+    pub(crate) fn watch(&self, progress: &Progress) {
+        *self.stop.lock().unwrap_or_else(PoisonError::into_inner) = progress.shared_flag();
+    }
+
+    /// Set as soon as the user cancels the search. For everything that takes long, such as `files::measure`: nobody
+    /// waits for the answer any more.
+    pub(crate) fn stop(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The folder an environment variable names, from memory the second time. An empty one counts as missing. Only for
+    /// folders: with administrator rights the system names those it knows, and any other variable is missing, `LANG`
+    /// too. See `places::var`.
     pub fn var(&self, name: &str) -> Option<String> {
         let mut vars = self.vars.lock().unwrap_or_else(|e| e.into_inner());
         vars.entry(name.to_owned())
-            .or_insert_with(|| {
-                let value = match CALLER.get() {
-                    // Windows does not care about the case, the names there are kept in upper case.
-                    Some((_, known)) if cfg!(windows) => known.get(&name.to_uppercase()).cloned(),
-                    Some((_, known)) => known.get(name).cloned(),
-                    None => std::env::var(name).ok(),
-                };
-                value.filter(|v| !v.is_empty())
-            })
+            .or_insert_with(|| crate::places::var(name)?.into_os_string().into_string().ok())
             .clone()
     }
 
-    /// The content of a folder, read once. A folder that is missing or may not be read is empty.
+    /// The content of a folder, read once. A folder that is missing or may not be read is empty, and so is every one after
+    /// the user has cancelled: that ends the search in all sources, they look for nothing without this.
     pub fn listing(&self, folder: &Path) -> Arc<Vec<Listed>> {
+        if self.stop().load(Ordering::Relaxed) {
+            return Arc::default();
+        }
         let cell = {
             let mut cells = self.listings.lock().unwrap_or_else(|e| e.into_inner());
             Arc::clone(cells.entry(folder.to_path_buf()).or_default())
@@ -128,31 +133,55 @@ pub fn is_running(running: &HashSet<String>, program: &str) -> bool {
     running.contains(&plain_name(program))
 }
 
-/// The names of all processes right now.
+/// The names of all processes right now. Empty when the system does not say.
 #[cfg(windows)]
 pub fn running_now() -> HashSet<String> {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
+    use windows::Win32::System::WindowsProgramming::SYSTEM_PROCESS_INFORMATION;
+    // One call for all of them. The snapshot of the tool help library asks about every process on its own.
+    // 4 MB, because Windows lists every thread too: with 1,000 processes that takes 2 MB, and a second call would take as
+    // long as the first. In u64, so the entries are aligned.
+    let mut buffer = vec![0_u64; 512 * 1024];
+    let filled = loop {
+        let mut needed = 0;
+        let size = size_of_val(buffer.as_slice()) as u32;
+        // SAFETY: the buffer is writable for the size that is passed along with it.
+        let status = unsafe {
+            NtQuerySystemInformation(SystemProcessInformation, buffer.as_mut_ptr().cast(), size, &mut needed)
+        };
+        if status.is_ok() {
+            break needed as usize;
+        }
+        // Too small. A few more may start until the next call. A list of 256 MB nobody has.
+        if needed <= size || needed > 256 << 20 {
+            return HashSet::new();
+        }
+        buffer = vec![0; (needed as usize + needed as usize / 8) / size_of::<u64>()];
     };
+    let start = buffer.as_ptr().cast::<u8>();
+    let filled = filled.min(size_of_val(buffer.as_slice()));
     let mut names = HashSet::new();
-    // SAFETY: no pointers are passed. The handle is ours and closed once below.
-    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else { return names };
-    let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-    // SAFETY: `entry` is valid memory and `dwSize` holds its size, as the call demands.
-    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) };
-    while more.is_ok() {
-        let end = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
-        names.insert(plain_name(&String::from_utf16_lossy(&entry.szExeFile[..end])));
-        // SAFETY: as above.
-        more = unsafe { Process32NextW(snapshot, &mut entry) };
+    let mut at = 0;
+    while at + size_of::<SYSTEM_PROCESS_INFORMATION>() <= filled {
+        // SAFETY: the entry lies in the buffer as a whole, that was just checked. It is plain data.
+        let entry = unsafe { start.add(at).cast::<SYSTEM_PROCESS_INFORMATION>().read_unaligned() };
+        let (name, length) = (entry.ImageName.Buffer.0 as usize, usize::from(entry.ImageName.Length));
+        // The name lies behind the entries, in the same buffer. The idle process has none.
+        if let Some(from) = name.checked_sub(start as usize).filter(|from| from + length <= filled && from % 2 == 0) {
+            // SAFETY: the text lies in the buffer as a whole and is aligned, that was just checked.
+            let text = unsafe { std::slice::from_raw_parts(start.add(from).cast::<u16>(), length / 2) };
+            names.insert(plain_name(&String::from_utf16_lossy(text)));
+        }
+        match entry.NextEntryOffset as usize {
+            0 => break,
+            next => at += next,
+        }
     }
-    // SAFETY: the handle comes from the call above and is closed only here.
-    let _ = unsafe { CloseHandle(snapshot) };
     names
 }
 
-/// The names of all processes right now.
+/// The names of all processes right now: the name a process gave itself and the name of its program file. Some change
+/// the first one, `node` writes the title of the script there.
 #[cfg(unix)]
 pub fn running_now() -> HashSet<String> {
     fs::read_dir("/proc")
@@ -160,8 +189,16 @@ pub fn running_now() -> HashSet<String> {
         .flatten()
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
-        .filter_map(|e| fs::read_to_string(e.path().join("comm")).ok())
-        .map(|comm| plain_name(&comm))
+        .flat_map(|e| {
+            let given = fs::read_to_string(e.path().join("comm")).ok();
+            // Only readable for processes of the same user, and those are the ones that count. After an update of the
+            // program the kernel adds " (deleted)" to the old file.
+            let file = fs::read_link(e.path().join("exe")).ok();
+            let file = file.and_then(|f| Some(f.file_name()?.to_string_lossy().replace(" (deleted)", "")));
+            [given, file]
+        })
+        .flatten()
+        .map(|name| plain_name(&name))
         .collect()
 }
 
@@ -209,6 +246,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cancelled_search_reads_no_more_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::journal::write_fixture(&dir.path().join("a"), "");
+        let (cx, progress) = (Context::default(), Progress::new());
+        cx.watch(&progress);
+        progress.cancel();
+        assert!(cx.listing(dir.path()).is_empty());
+        // The next search gets the real answer.
+        cx.watch(&Progress::new());
+        assert_eq!(cx.listing(dir.path()).len(), 1);
+    }
+
+    /// Reads only. Run it with `--release -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "measures this computer"]
+    fn measure_running() {
+        let mut times: Vec<_> = (0..21)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                std::hint::black_box(running_now());
+                start.elapsed()
+            })
+            .collect();
+        times.sort();
+        eprintln!("running_now: best {:?}, middle {:?}, worst {:?}", times[0], times[10], times[20]);
+    }
+
+    /// Some tests only say something with administrator rights. Without them they would pass and prove nothing.
+    #[test]
+    fn system_the_job_has_the_rights_it_promises() {
+        if std::env::var("CLEANER_ADMIN_TESTS").is_ok_and(|on| on == "1") {
+            assert!(is_elevated());
+        }
+    }
+
+    #[test]
     fn a_folder_is_read_once_and_a_missing_one_is_empty() {
         // Read only: the source test forbids writing outside of sweep, so no test files here.
         let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -221,12 +294,13 @@ mod tests {
     }
 
     #[test]
-    fn a_variable_is_read_as_the_system_has_it() {
+    fn a_variable_is_asked_for_once() {
         let cx = Context::new();
-        let expected = std::env::var("PATH").ok().filter(|v| !v.is_empty());
-        assert_eq!(cx.var("PATH"), expected);
-        assert_eq!(cx.var("PATH"), expected, "from memory the second time");
-        assert_eq!(Context::fake(&[("PATH", "")], &[]).var("PATH"), None);
+        let name = if cfg!(windows) { "LOCALAPPDATA" } else { "HOME" };
+        let folder = cx.var(name);
+        assert!(folder.as_ref().is_some_and(|folder| Path::new(folder).is_absolute()));
+        assert_eq!(cx.var(name), folder, "from memory the second time");
+        assert_eq!(Context::fake(&[(name, "")], &[]).var(name), None);
     }
 
     #[test]

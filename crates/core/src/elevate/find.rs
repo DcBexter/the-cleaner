@@ -2,16 +2,15 @@
 
 use super::{TICK, system};
 use crate::background;
-use crate::context::{self, Context, User};
-use crate::finding::{Change, FileSet, Finding, Open, Plan};
+use crate::context::Context;
+use crate::finding::{Finding, Open, Plan};
 use crate::programs;
 use crate::progress::Progress;
 use crate::rules;
 use crate::scan::{Wanted, scan};
-use crate::sweep::files::may_delete_in;
+use crate::sweep;
 use crate::text::{Text, t};
 use std::collections::{BTreeMap, HashMap};
-use std::mem;
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -20,7 +19,7 @@ use std::thread;
 pub(super) struct Found {
     /// In the order they were asked for, each with the ID it was asked for by
     pub findings: Vec<Finding>,
-    /// What was not found again or needs no administrator rights
+    /// What was not found again, and what this process never does
     pub open: Vec<Open>,
 }
 
@@ -59,34 +58,35 @@ fn removed(program: &programs::Program) -> Answer {
         .ok_or_else(|| program.needed.clone().unwrap_or_else(|| t("Lässt sich nicht entfernen", "Cannot be removed")))
 }
 
-/// What the user can do himself never gets more rights. This process may do everything, so whether a finding has to do
-/// with administrators at all is not enough: the system is asked what the caller may do.
-fn for_us(mut finding: Finding) -> Answer {
-    let easy = || t("Geht ohne Adminrechte", "Works without administrator rights");
-    // ponytail: a source asks with the rights of this process whether a task can be changed, so here it never needs
-    // them. Taken all the same: the scheduler does it and no path of the user is involved. Once `background` asks about
-    // `context::caller`, `admin` alone decides.
-    let is_task = |change: &Change| matches!(change, Change::Task { .. } | Change::TaskGone { .. });
-    let tasks = matches!(&finding.plan, Plan::Changes(list) if !list.is_empty() && list.iter().all(is_task));
-    if !finding.admin && !tasks {
-        return Err(easy());
-    }
-    // An administrator who has the rights already only asks in the tests.
-    if let (Plan::Files(sets), Some(caller)) = (&mut finding.plan, context::caller())
-        && !system::has_rights(caller)
-    {
-        *sets = not_his(caller, mem::take(sets))
-            .ok_or_else(|| t("Unklar, was Sie selbst löschen dürfen", "Unclear what you may delete yourself"))?;
-        if sets.is_empty() {
-            return Err(easy());
+/// Takes out of the plan what this process never does, and says so. The rest is carried out as a whole, also what the
+/// caller could delete himself: he sees one finding, and nobody else would do what is left out here.
+fn leave_out(plan: &mut Plan) -> Option<Text> {
+    match plan {
+        // The registry and the units of the user are his own business, and this process may run as somebody else.
+        Plan::Changes(list) => {
+            let all = list.len();
+            list.retain(|change| !sweep::is_of_a_user(change));
+            (list.len() < all).then(|| {
+                t(
+                    "Einträge des Benutzers ändert The Cleaner nur ohne Adminrechte",
+                    "The Cleaner changes entries of the user only without administrator rights",
+                )
+            })
         }
+        // Windows asks for these itself, with the name of the program that wants the rights.
+        Plan::Command(list) if list.iter().any(|command| command.interactive) => {
+            list.clear();
+            Some(t(
+                "Deinstallationsprogramme starten ohne Adminrechte",
+                "Uninstallers start without administrator rights",
+            ))
+        }
+        _ => None,
     }
-    Ok(finding)
 }
 
-/// Without the folders this user can clean himself. `None` when that cannot be found out.
-fn not_his(user: &User, sets: Vec<FileSet>) -> Option<Vec<FileSet>> {
-    system::as_caller(user, || sets.into_iter().filter(|set| !may_delete_in(&set.folder)).collect())
+fn is_empty(plan: &Plan) -> bool {
+    matches!(plan, Plan::Changes(list) if list.is_empty()) || matches!(plan, Plan::Command(list) if list.is_empty())
 }
 
 /// Asks all sources at once and comes back as soon as `count` IDs have an answer or somebody cancels. Nobody waits for
@@ -143,6 +143,7 @@ pub(super) fn find(
         found.open.push(Open { id: given, why });
     }
 
+    cx.only(asked.iter().map(|(_, id)| id.clone()).collect());
     let (cx, ways) = (Arc::new(cx), Arc::new(ways));
     let (background, program) = (|id: &str| id.starts_with("background:"), |id: &str| id.starts_with("program:"));
     let search = Arc::new(Progress::new());
@@ -177,7 +178,7 @@ pub(super) fn find(
             });
         }));
     }
-    let mut answers = gather(sources, asked.len(), progress);
+    let mut answers = system::as_the_caller_sees_it(|| gather(sources, asked.len(), progress));
     search.cancel();
 
     for (given, id) in asked {
@@ -188,9 +189,16 @@ pub(super) fn find(
                 t("Mit Adminrechten nicht wiedergefunden", "Not found again with administrator rights")
             })
         });
-        match answer.and_then(for_us) {
-            // The caller knows it by what it asked for.
-            Ok(finding) => found.findings.push(Finding { id: given, ..finding }),
+        match answer {
+            Ok(mut finding) => {
+                if let Some(why) = leave_out(&mut finding.plan) {
+                    found.open.push(Open { id: given.clone(), why });
+                }
+                if !is_empty(&finding.plan) {
+                    // The caller knows it by what it asked for.
+                    found.findings.push(Finding { id: given, ..finding });
+                }
+            }
             Err(why) => found.open.push(Open { id: given, why }),
         }
     }
@@ -201,7 +209,7 @@ pub(super) fn find(
 mod tests {
     use super::*;
     use crate::elevate::switch_to;
-    use crate::finding::{Area, Risk, Way};
+    use crate::finding::{Area, Change, FileSet, Fixed, Risk, Way};
     use std::time::{Duration, Instant};
 
     fn look_for(ids: &[&str], progress: &Progress) -> Found {
@@ -280,28 +288,52 @@ mod tests {
         }
     }
 
-    /// The folder of a user and one of the system. On Linux this needs root.
+    /// Whatever the caller could do himself: he handed over the whole finding, so nobody else does the rest.
     #[test]
-    fn system_the_caller_keeps_what_he_can_delete_himself() {
-        let own = tempfile::tempdir().unwrap();
-        let system = std::path::PathBuf::from(if cfg!(windows) { r"C:\Windows\System32" } else { "/usr/bin" });
-        let sets = [own.path(), &system].map(|folder| FileSet::all(folder.into(), Way::ForGood)).to_vec();
-        let before = may_delete_in(&system);
-        let Some(user) = system::tests::ordinary_user(own.path()) else { return };
-        let left = not_his(&user, sets).expect("his rights");
-        assert!(left.len() == 1 && left[0].folder == system);
-        // Only that one thread had less rights.
-        assert_eq!(may_delete_in(&system), before);
+    fn a_finding_is_done_as_a_whole_except_for_entries_of_the_user() {
+        let files = Plan::Files(vec![FileSet::all(std::env::temp_dir(), Way::ForGood)]);
+        let mut same = files.clone();
+        assert!(leave_out(&mut same).is_none() && same == files);
+
+        let value = |hive: &str| Change::RegValue { key: format!(r"{hive}\Software\X"), name: "x".into() };
+        let unit = |user| Change::Unit { name: "x".into(), user, on: false };
+        let task = Change::Task { path: "\\x".into(), on: false };
+        let mut mixed = Plan::Changes(vec![value("HKLM"), value("HKCU"), unit(true), unit(false), task.clone()]);
+        assert!(leave_out(&mut mixed).is_some_and(|why| why.en.contains("only without")));
+        assert_eq!(mixed, Plan::Changes(vec![value("HKLM"), unit(false), task]));
+        assert!(leave_out(&mut mixed).is_none() && !is_empty(&mixed));
+        let mut his = Plan::Changes(vec![value("HKCU")]);
+        assert!(leave_out(&mut his).is_some() && is_empty(&his));
+
+        let command = |interactive| Plan::Command(vec![Fixed { interactive, ..Fixed::default() }]);
+        assert!(leave_out(&mut command(false)).is_none());
+        let mut uninstaller = command(true);
+        assert!(leave_out(&mut uninstaller).is_some() && is_empty(&uninstaller));
     }
 
+    /// Only reads: one finding of every kind that needs these rights, one that is gone, and all of them together.
+    /// `cargo test --release -p cleaner-core --lib measure_finding_again -- --ignored --nocapture`
     #[test]
-    fn only_what_needs_these_rights_is_done() {
-        let files = Plan::Files(vec![FileSet::all(std::env::temp_dir(), Way::ForGood)]);
-        assert!(for_us(finding(files)).is_err());
-        let task = Change::Task { path: "\\x".into(), on: false };
-        assert!(for_us(finding(Plan::Changes(vec![task.clone()]))).is_ok());
-        let unit = Change::Unit { name: "x".into(), user: true, on: false };
-        assert!(for_us(finding(Plan::Changes(vec![task, unit]))).is_err());
-        assert!(for_us(finding(Plan::Changes(Vec::new()))).is_err());
+    #[ignore = "measures this computer"]
+    fn measure_finding_again() {
+        let all = std::sync::Mutex::new(Vec::new());
+        scan(&Context::new(), &Wanted::all(), &Progress::new(), &|finding| {
+            if finding.admin {
+                all.lock().unwrap().push(finding.id);
+            }
+        });
+        let all = all.into_inner().unwrap();
+        let kinds = ["own:", "generic:", "winapp2:", "orphan:"];
+        let of = |kind: &str| all.iter().find(|id| id.starts_with(kind)).map(String::as_str);
+        let look = |ids: &[&str]| {
+            let started = Instant::now();
+            let found = look_for(ids, &Progress::new());
+            (started.elapsed(), found.findings.len())
+        };
+        for kind in kinds {
+            let there = of(kind).map(|id| [(); 5].map(|()| look(&[id])));
+            println!("{kind} {there:?}\n  gone {:?}", [(); 5].map(|()| look(&[&format!("{kind}gone")])));
+        }
+        println!("all {}: {:?}", all.len(), look(&all.iter().map(String::as_str).collect::<Vec<_>>()));
     }
 }

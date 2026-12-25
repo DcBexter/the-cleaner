@@ -13,7 +13,22 @@ pub(crate) fn only_admins(path: &Path) -> io::Result<bool> {
     }
     // Next to a program a library could be planted, so its folder is checked as strictly as the program.
     let strict = if std::fs::metadata(path)?.is_dir() { 1 } else { 2 };
-    sys::only_admins(path, strict)
+    sys::only_admins(path, strict, false)
+}
+
+/// The same about a folder where files are moved in or out: others may take something away, as long as they cannot put
+/// anything in its place. Windows lets whoever is signed in delete, but not add, in the start menu of all users.
+pub(super) fn only_admins_add(folder: &Path) -> io::Result<bool> {
+    if !folder.is_absolute() {
+        return Ok(false);
+    }
+    sys::only_admins(folder, 1, true)
+}
+
+/// The same question about one folder, without what is above it, for whoever walks through many: may nobody else write
+/// here, and may nobody else at least swap it? `real` is the place as the system names it, without links.
+pub(super) fn closed(real: &Path) -> io::Result<(bool, bool)> {
+    sys::closed_folder(real)
 }
 
 /// The account of this process: its SID, on Linux the number of the user. Backups name it, because `HKCU` and the units
@@ -24,9 +39,9 @@ pub(crate) fn account() -> &'static str {
 }
 
 #[cfg(windows)]
-pub(crate) use sys::{Local, descriptor};
+pub(crate) use sys::{Local, account_of, descriptor, sid_of};
 #[cfg(windows)]
-pub(super) use sys::{key_is_closed, may_give_away, own_token, sid_of};
+pub(super) use sys::{key_is_closed, may_give_away, own_token};
 
 /// Creates one folder for our own data with administrator rights: others may look at the names, and with `readable`
 /// into the files, but never write. One that is already there is left as it is, ask [`only_admins`] afterwards.
@@ -47,7 +62,8 @@ mod sys {
     /// As many as Linux itself follows
     const MAX_LINKS: usize = 40;
 
-    pub(super) fn only_admins(path: &Path, strict: usize) -> io::Result<bool> {
+    /// Linux has one right for both, taking away and adding.
+    pub(super) fn only_admins(path: &Path, strict: usize, _others_delete: bool) -> io::Result<bool> {
         // The way as it is written, and from every link on it the way it leads to: whoever can swap one of them in the
         // middle decides where it ends.
         let mut waiting = vec![path.to_path_buf()];
@@ -76,6 +92,14 @@ mod sys {
         Ok(true)
     }
 
+    pub(super) fn closed_folder(real: &Path) -> io::Result<(bool, bool)> {
+        let meta = fs::symlink_metadata(real)?;
+        let roots = meta.is_dir() && meta.uid() == 0;
+        let others_write = meta.mode() & 0o022 != 0;
+        // A sticky folder such as /tmp, see above
+        Ok((roots && !others_write, roots && (!others_write || meta.mode() & 0o1000 != 0)))
+    }
+
     pub(super) fn account() -> String {
         // SAFETY: geteuid takes nothing and cannot fail.
         unsafe { libc::geteuid() }.to_string()
@@ -96,7 +120,7 @@ mod sys {
     use std::fs;
     use std::io;
     use std::os::windows::ffi::OsStringExt;
-    use std::path::{Path, PathBuf};
+    use std::path::{Component, Path, PathBuf, Prefix};
     use std::sync::OnceLock;
     use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LUID, LocalFree, WIN32_ERROR};
     use windows::Win32::Security::Authorization::{
@@ -128,6 +152,8 @@ mod sys {
     /// Delete, change the rights, take over, everything (generic)
     const TAKE: u32 = 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000;
     const GENERIC_WRITE: u32 = 0x4000_0000;
+    /// Delete a file or folder, and what is inside
+    const DELETE: u32 = 0x1_0000 | 0x40;
     /// And delete what is inside
     const SWAP: u32 = TAKE | 0x40;
     /// Write or add files, append or add folders, write attributes: those turn an empty folder into a link
@@ -137,18 +163,43 @@ mod sys {
     const WRITE_KEY: u32 = TAKE | 0x2 | 0x4 | GENERIC_WRITE;
     const INHERIT_ONLY: u8 = 0x8;
 
-    pub(super) fn only_admins(path: &Path, strict: usize) -> io::Result<bool> {
+    /// `others_delete`: that is fine where they cannot add anything, neither there nor in the folder around it.
+    pub(super) fn only_admins(path: &Path, strict: usize, others_delete: bool) -> io::Result<bool> {
         let real = fs::canonicalize(path)?;
         // A share belongs to someone else, whatever it says.
         if !places::same(&long(path)?, &real) || real.to_string_lossy().to_lowercase().starts_with(r"\\?\unc\") {
             return Ok(false);
         }
+        // May others take away the place we just looked at?
+        let mut deleted = false;
         for (level, place) in real.ancestors().enumerate() {
-            if !closed(place, if level < strict { WRITE } else { SWAP })? {
+            let all = closed(place, if level < strict || deleted { WRITE } else { SWAP })?;
+            if !all && !(others_delete && closed(place, WRITE & !DELETE)?) {
                 return Ok(false);
             }
+            deleted = !all;
         }
         Ok(true)
+    }
+
+    pub(super) fn closed_folder(real: &Path) -> io::Result<(bool, bool)> {
+        let place = match real.components().next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::VerbatimDisk(_) => real.to_path_buf(),
+                // Written like this a path may be longer than 260 characters.
+                Prefix::Disk(_) => {
+                    let mut place = OsString::from(r"\\?\");
+                    place.push(real);
+                    place.into()
+                }
+                // A share belongs to someone else, whatever it says.
+                _ => return Ok((false, false)),
+            },
+            _ => return Ok((false, false)),
+        };
+        // Almost always the first answer is yes, and it includes the second.
+        let whole = closed(&place, WRITE)?;
+        Ok((whole, whole || closed(&place, SWAP)?))
     }
 
     /// The same for an open key of the registry, without what is above it. `strict`: nobody else writes there either,
@@ -267,22 +318,29 @@ mod sys {
 
     /// Empty when Windows does not say.
     pub(super) fn account() -> String {
+        token(TOKEN_QUERY).ok().and_then(|token| account_of(token.0)).unwrap_or_default()
+    }
+
+    /// Whose token is this? It must be open.
+    pub(crate) fn account_of(token: HANDLE) -> Option<String> {
         // u64, so the structure at the start is aligned. Larger than any SID needs.
         let mut user = [0u64; 32];
-        // SAFETY: when Windows answered, this structure is at the start, and its SID points into `user`.
-        about_us(TokenUser, &mut user)
-            .and_then(|()| sid_text(unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid }))
-            .unwrap_or_default()
+        about(token, TokenUser, &mut user)?;
+        // SAFETY: Windows answered, so this structure is at the start, and its SID points into `user`.
+        sid_text(unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid })
     }
 
     /// Asks Windows something about this process.
     fn about_us<T>(what: TOKEN_INFORMATION_CLASS, answer: &mut T) -> Option<()> {
-        let token = token(TOKEN_QUERY).ok()?;
+        about(token(TOKEN_QUERY).ok()?.0, what, answer)
+    }
+
+    /// The same about whoever this open token belongs to.
+    fn about<T>(token: HANDLE, what: TOKEN_INFORMATION_CLASS, answer: &mut T) -> Option<()> {
         let mut len = 0;
         // SAFETY: `answer` is valid memory of the size that is passed.
-        unsafe {
-            GetTokenInformation(token.0, what, Some((&raw mut *answer).cast()), size_of::<T>() as u32, &mut len).ok()
-        }
+        unsafe { GetTokenInformation(token, what, Some((&raw mut *answer).cast()), size_of::<T>() as u32, &mut len) }
+            .ok()
     }
 
     fn token(access: TOKEN_ACCESS_MASK) -> io::Result<Token> {
@@ -341,7 +399,12 @@ mod sys {
     pub(super) fn admin_folder(path: &Path, readable: bool) -> io::Result<()> {
         // Owned by the administrators, nothing inherited. Users: names in every folder, files only when `readable`.
         let users = if readable { "OICI" } else { "CI" };
-        let rules = descriptor(&format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;{users};0x1200a9;;;BU)"))?;
+        folder_with(path, &format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;{users};0x1200a9;;;BU)"))
+    }
+
+    /// Creates a folder with these rights.
+    pub(super) fn folder_with(path: &Path, rules: &str) -> io::Result<()> {
+        let rules = descriptor(rules)?;
         let attributes = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: rules.0,
@@ -439,6 +502,17 @@ mod tests {
     use super::*;
     use crate::context;
 
+    /// Without the mark for long paths Windows calls the name wrong.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_with_a_long_path_gets_an_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let deep = std::fs::canonicalize(dir.path()).unwrap().join("x".repeat(200)).join("y".repeat(200));
+        std::fs::create_dir_all(&deep).unwrap();
+        let plain = deep.to_str().unwrap().trim_start_matches(r"\\?\");
+        assert!(sys::closed_folder(Path::new(plain)).is_ok());
+    }
+
     #[test]
     fn system_programs_belong_to_administrators_and_the_profile_does_not() {
         let program = if cfg!(windows) { r"C:\Windows\System32\cmd.exe" } else { "/bin/sh" };
@@ -457,6 +531,30 @@ mod tests {
         let data = std::env::var("ProgramData").unwrap();
         assert!(!only_admins(Path::new(&data)).unwrap());
         assert!(only_admins(Path::new(r"C:\Windows")).unwrap());
+    }
+
+    /// The start menu of all users: whoever is signed in may delete there. Making such a folder takes administrator
+    /// rights, so this only says something on the runners.
+    #[cfg(windows)]
+    #[test]
+    fn where_others_may_only_delete_files_can_be_moved() {
+        if !context::is_elevated() {
+            return;
+        }
+        let dir = test_dir();
+        let make = |name: &str, users: &str| {
+            let folder = dir.path().join(name);
+            sys::folder_with(&folder, &format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;{users};;;BU)"))
+                .unwrap();
+            let inside = folder.join("inside");
+            sys::folder_with(&inside, "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1300e9;;;BU)").unwrap();
+            [&folder, &inside].map(|folder| (only_admins(folder).unwrap(), only_admins_add(folder).unwrap()))
+        };
+        // Read and delete, as everywhere in the start menu. The second folder is always like that.
+        assert_eq!(make("delete", "0x1300e9"), [(false, true), (false, true)]);
+        // Whoever may delete the inner one and add another beside it has swapped it.
+        assert_eq!(make("add", "0x1200ad"), [(false, false), (false, false)]);
+        assert_eq!(make("read", "0x1200a9"), [(true, true), (false, true)]);
     }
 
     #[cfg(windows)]

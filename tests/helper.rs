@@ -9,6 +9,10 @@ use std::process::{Command, Output};
 
 const REPORT: &str = "/var/lib/systemd/coredump/core.the-cleaner-test";
 const RULE: &str = "own:system-coredumps";
+/// Everybody may write to this folder, as on Ubuntu, but only root can take away a file of root there.
+const OPEN: &str = "/var/crash";
+const CRASH: &str = "/var/crash/the-cleaner-test/x";
+const CRASHES: &str = "own:system-crash-reports";
 /// Set in the copy that plays the window
 const WINDOW: &str = "CLEANER_TEST_WINDOW";
 const CLI: &str = env!("CARGO_BIN_EXE_the-cleaner-cli");
@@ -78,7 +82,7 @@ fn system_the_window_gets_administrator_rights_for_one_job() {
 /// The window in this folder has a file of the system removed.
 fn through_the_window(folder: &Path, display: &str) {
     window(folder, display, "done");
-    assert!(!is_there(REPORT));
+    assert!(!is_there(REPORT) && !is_there(CRASH) && is_there(OPEN));
     // The history of the helper belonged to root alone, and at last it was emptied.
     let owner = sudo(&[
         "find",
@@ -104,6 +108,9 @@ fn is_there(file: &str) -> bool {
 fn window(folder: &Path, display: &str, expected: &str) {
     sudo(&["mkdir", "-p", Path::new(REPORT).parent().unwrap().to_str().unwrap()]);
     sudo(&["cp", "/etc/hostname", REPORT]);
+    sudo(&["install", "-d", "-m", "1777", OPEN]);
+    sudo(&["install", "-d", "-m", "1777", Path::new(CRASH).parent().unwrap().to_str().unwrap()]);
+    sudo(&["cp", "/etc/hostname", CRASH]);
     let mut command = Command::new(folder.join("the-cleaner"));
     command.args(["--exact", "system_the_window_gets_administrator_rights_for_one_job", "--nocapture"]);
     command.env(WINDOW, expected).env("DISPLAY", display).env_remove("WAYLAND_DISPLAY");
@@ -120,11 +127,11 @@ fn as_the_window() {
         return;
     }
     let progress = Progress::new();
-    let ids = [RULE.to_owned(), "own:surely-not-here".to_owned()];
+    let ids = [RULE, CRASHES, "own:surely-not-here"].map(str::to_owned);
     let report = elevate::sweep(&ids, &Wanted::all(), &progress).unwrap();
-    assert_eq!(report.done.iter().map(|done| done.id.as_str()).collect::<Vec<_>>(), [RULE], "{report:?}");
-    assert_eq!(report.open.iter().map(|open| open.id.as_str()).collect::<Vec<_>>(), [&ids[1]], "{report:?}");
-    assert_eq!(progress.done().1, 1, "the progress came through");
+    assert_eq!(report.done.iter().map(|done| done.id.as_str()).collect::<Vec<_>>(), [RULE, CRASHES], "{report:?}");
+    assert_eq!(report.open.iter().map(|open| open.id.as_str()).collect::<Vec<_>>(), [&ids[2]], "{report:?}");
+    assert_eq!(progress.done().1, 2, "the progress came through");
     let report = elevate::undo(1).unwrap();
     assert!(report.done.is_empty() && report.open[0].why.en.contains("nothing to undo"), "{report:?}");
     elevate::clear().unwrap();

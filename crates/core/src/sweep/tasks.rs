@@ -7,8 +7,13 @@ pub(super) use win::{definition, is_on, may_switch, remove, restore, switch};
 
 /// COM for a thread, for everybody who needs it.
 #[cfg(windows)]
-#[allow(unused_imports, reason = "background and orphans talk to COM as well")]
 pub(crate) use win::Com;
+
+/// Puts a task there, for the system tests of others. `definition` as [`definition`] gives it out.
+#[cfg(all(test, windows))]
+pub(crate) fn plant(path: &str, definition: &str) {
+    win::restore(path, definition).expect("a task");
+}
 
 /// Tasks of Windows itself that may be switched off: they only collect and send. Everything else below
 /// `\Microsoft\Windows\` stays. `*` as in [`crate::finding::wildcard`].
@@ -83,7 +88,7 @@ mod win {
     use serde::{Deserialize, Serialize};
     use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
     use windows::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+        CLSCTX_INPROC_SERVER, COINIT, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
     };
     use windows::Win32::System::TaskScheduler::{
         IExecAction, IRegisteredTask, ITaskService, TASK_ACTION_EXEC, TASK_ACTION_TYPE, TASK_CREATE,
@@ -101,9 +106,14 @@ mod win {
 
     impl Com {
         pub(crate) fn start() -> Self {
+            Self::of(COINIT_MULTITHREADED)
+        }
+
+        /// The shell wants a thread of its own kind.
+        pub(crate) fn of(kind: COINIT) -> Self {
             // SAFETY: nothing is passed. If the thread already runs COM another way that is fine too, then it is not
             // ours to end.
-            Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
+            Self(unsafe { CoInitializeEx(None, kind) }.is_ok())
         }
     }
 
