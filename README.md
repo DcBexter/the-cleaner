@@ -46,7 +46,14 @@ Für alle, die Platz und Ordnung wollen, ohne etwas kaputt zu machen: The Cleane
 
 - **Updates:** Das Programm meldet neue Versionen und installiert sie auf Klick. Unter **Hilfe → Über The Cleaner** lassen sich auch frühere wählen.
 - **Datenschutz:** Beim Start fragt das Programm höchstens alle sechs Stunden bei GitHub nach einer neuen Version. Das lässt sich unter **Hilfe → Über The Cleaner** abschalten. Sonst bleibt alles auf dem Computer: keine Nutzungsdaten, keine Werbung.
-- **Entfernen:** Unter Windows über **Einstellungen → Apps**, unter Linux über die Paketverwaltung. Windows nimmt den Zeitplan mit und fragt, ob auch Einstellungen, Verlauf und Sicherungen weg sollen. Unter Linux schalten Sie einen Zeitplan vorher mit `the-cleaner schedule off` ab. Ihre Daten bleiben dort in `~/.config/the-cleaner` und `~/.local/state/the-cleaner`, Sicherungen von Änderungen mit Adminrechten in `/var/lib/the-cleaner`.
+- **Entfernen:** Unter Windows über **Einstellungen → Apps**, unter Linux über die Paketverwaltung. Der Zeitplan geht mit. Windows fragt, ob auch Einstellungen, Verlauf und Sicherungen weg sollen.
+- **Ohne Installation:** Vor dem Löschen der Dateien schaltet `the-cleaner-cli schedule off` einen Zeitplan ab.
+- **Ihre Daten** bleiben, bis Sie diese Ordner löschen:
+
+  | | Einstellungen | Verlauf und Sicherungen | Sicherungen von Änderungen mit Adminrechten |
+  |---|---|---|---|
+  | Windows | `%APPDATA%\The Cleaner` | `%LOCALAPPDATA%\The Cleaner` | `%ProgramData%\The Cleaner` |
+  | Linux | `~/.config/the-cleaner` | `~/.local/state/the-cleaner` | `/var/lib/the-cleaner`, unter Debian und Ubuntu löscht ihn auch `apt purge` |
 
 ---
 

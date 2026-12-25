@@ -7,6 +7,9 @@ use rust_bausteine::{look, settings, update};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+mod launcher;
+
 const ABOUT: &str = "Cleans up your computer and explains first what can go and why";
 
 /// Die Dateinamen nie ändern: Veröffentlichte Versionen suchen genau danach.
@@ -205,6 +208,9 @@ fn shot_path(args: &[String]) -> Option<PathBuf> {
 
 fn main() -> eframe::Result {
     cleaner_core::libraries::only_from_the_system();
+    // Aus einem Terminal gestartet, ist dort das Terminalprogramm gemeint, siehe launcher.rs
+    #[cfg(unix)]
+    launcher::go_on_in_terminal();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../packaging/icon.png")).expect("icon.png");
     // Wayland ordnet das Fenster über diese Kennung der Datei the-cleaner.desktop zu

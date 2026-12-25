@@ -7,10 +7,11 @@ if [ "$1" = Windows ]; then
   dist/the-cleaner-cli.exe --version | grep -F "$VERSION"
 else
   # Die Frage von polkit gehört nur in Pakete, die root einspielt: Aus dem Archiv heraus liest sie niemand.
-  archiv=dist/The-Cleaner-Linux-x86_64.tar
-  gunzip "$archiv.gz"
-  tar --delete -f "$archiv" share/polkit-1
-  gzip -9n "$archiv"
-  tar -tzf "$archiv.gz"
+  for archiv in dist/*.tar.gz; do
+    gunzip "$archiv"
+    tar --delete -f "${archiv%.gz}" share/polkit-1
+    gzip -9n "${archiv%.gz}"
+    tar -tzf "$archiv"
+  done
 fi
 ls -l dist

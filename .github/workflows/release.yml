@@ -4,8 +4,9 @@
 # Ohne „veroeffentlichen“: dasselbe ohne Release, die Pakete hängen als Artefakte am Lauf.
 # Die Schritte stehen in DcBexter/rust-bausteine, hier nur, was The Cleaner eigen ist.
 #
-# „# rhel“ hinter dem Commit ist der Branch von https://github.com/DcBexter/rust-bausteine/pull/25: Nur er baut ab glibc 2.34
-# und das Paket fürs Terminal. Renovate folgt ihm. Ist er zusammengeführt, kommt hier die Version hin, vorher geht nichts hinaus.
+# „# paketskripte“ hinter dem Commit ist der Branch von https://github.com/DcBexter/rust-bausteine/pull/27, er enthält auch
+# Nummer 25: Bauen ab glibc 2.34, das Paket fürs Terminal und packaging/entfernen.sh. Renovate folgt ihm und stellt auf die
+# Version um, sobald es sie gibt, siehe renovate.json. Vorher geht nichts hinaus.
 name: Release
 
 on:
@@ -47,7 +48,7 @@ jobs:
 
   version:
     needs: platzhalter
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@c73fe7e553629b2d842535cc5846eab53c4c4f6d # rhel
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@68654bf5ef0fafe03398d6660a2eab5658931475 # paketskripte
     with:
       veroeffentlichen: ${{ inputs.veroeffentlichen }}
 
@@ -58,7 +59,7 @@ jobs:
 
   pakete:
     needs: version
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@c73fe7e553629b2d842535cc5846eab53c4c4f6d # rhel
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@68654bf5ef0fafe03398d6660a2eab5658931475 # paketskripte
     with:
       name: The Cleaner
       version: ${{ needs.version.outputs.version }}
@@ -67,6 +68,7 @@ jobs:
       terminal: the-cleaner-cli
       # die Frage nach dem Passwort, wenn der Helfer mit Adminrechten startet; im Archiv fehlt sie, siehe packaging/pakete.sh
       dateien: packaging/polkit/io.github.dcbexter.the-cleaner.policy usr/share/polkit-1/actions
+      terminal-dateien: packaging/polkit/io.github.dcbexter.the-cleaner.policy usr/share/polkit-1/actions
       deb-recommends: fontconfig, dbus, xdg-utils, xdg-desktop-portal | zenity, pkexec | policykit-1
       rpm-recommends: fontconfig, xdg-utils, xdg-desktop-portal, polkit
 
@@ -74,7 +76,7 @@ jobs:
     needs: [version, test, pakete]
     permissions:
       contents: write
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@c73fe7e553629b2d842535cc5846eab53c4c4f6d # rhel
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@68654bf5ef0fafe03398d6660a2eab5658931475 # paketskripte
     with:
       name: The Cleaner
       tag: ${{ needs.version.outputs.tag }}
@@ -85,6 +87,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@c73fe7e553629b2d842535cc5846eab53c4c4f6d # rhel
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@68654bf5ef0fafe03398d6660a2eab5658931475 # paketskripte
     with:
       tag: ${{ needs.version.outputs.tag }}

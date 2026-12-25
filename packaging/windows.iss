@@ -8,27 +8,20 @@
 #define Exe "The-Cleaner.exe"
 #define Programm "the-cleaner"
 #define Repo "the-cleaner"
+; darin liegt the-cleaner fürs Terminal, siehe src\launcher.rs
+#define Pfad "bin"
 
 #include "..\.gemeinsam\installer\basis.iss"
 
-[Setup]
-; der PATH, siehe [Code]
-ChangesEnvironment=yes
-
 [CustomMessages]
-en.PathTask=Start it in any terminal with “the-cleaner” (adds a folder to your PATH)
-de.PathTask=Mit „the-cleaner“ in jedem Terminal starten (ergänzt den PATH)
 en.DeleteData=Also delete your settings, the history and the backups? Without the backups, earlier changes can no longer be undone.
 de.DeleteData=Auch Ihre Einstellungen, den Verlauf und die Sicherungen löschen? Ohne die Sicherungen lassen sich frühere Änderungen nicht mehr zurückholen.
-en.AdminData=Backups of changes made with administrator rights stay in %1. Only an administrator can delete that folder.
-de.AdminData=Sicherungen von Änderungen mit Adminrechten bleiben in %1. Diesen Ordner kann nur ein Administrator löschen.
+en.DeleteAdminData=Backups of changes made with administrator rights are in %1, for all accounts of this computer. Delete them too? Windows then asks for administrator rights.
+de.DeleteAdminData=Sicherungen von Änderungen mit Adminrechten liegen in %1, für alle Konten dieses Computers. Auch löschen? Windows fragt dann nach Adminrechten.
 en.DataLeft=Some of it could not be deleted. It is still here:
 de.DataLeft=Nicht alles ließ sich löschen. Es liegt noch hier:
-en.ScheduleLeft=The schedule could not be removed. You can delete the task “The Cleaner” in the Windows Task Scheduler.
-de.ScheduleLeft=Der Zeitplan ließ sich nicht entfernen. Sie können die Aufgabe „The Cleaner“ in der Windows-Aufgabenplanung löschen.
-
-[Tasks]
-Name: "path"; Description: "{cm:PathTask}"
+en.ScheduleLeft=The schedule could not be removed. In the Windows Task Scheduler, delete the task whose name starts with “The Cleaner”.
+de.ScheduleLeft=Der Zeitplan ließ sich nicht entfernen. Löschen Sie in der Windows-Aufgabenplanung die Aufgabe, deren Name mit „The Cleaner“ beginnt.
 
 [Files]
 Source: "..\target\release\the-cleaner-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -42,36 +35,6 @@ Type: files; Name: "{app}\the-cleaner-cli.exe.alt"
 Type: files; Name: "{app}\the-cleaner-cli.exe.neu"
 
 [Code]
-// Damit the-cleaner in jedem Terminal gefunden wird: Der Ordner bin kommt in den PATH der Person und beim Entfernen wieder heraus.
-procedure ChangePath(Dir: String; Add: Boolean);
-var
-  Path: String;
-  At: Integer;
-begin
-  // was sich nicht lesen lässt, darf auch nicht überschrieben werden
-  if RegValueExists(HKCU, 'Environment', 'Path') and not RegQueryStringValue(HKCU, 'Environment', 'Path', Path) then
-    exit;
-  At := Pos(';' + Lowercase(Dir) + ';', ';' + Lowercase(Path) + ';');
-  if Add = (At > 0) then
-    exit;
-  if not Add then begin
-    // mit dem Semikolon dahinter, oder mit dem davor, wenn er am Ende steht
-    if (At > 1) and (At + Length(Dir) > Length(Path)) then
-      At := At - 1;
-    Delete(Path, At, Length(Dir) + 1);
-  end else if (Path = '') or (Path[Length(Path)] = ';') then
-    Path := Path + Dir
-  else
-    Path := Path + ';' + Dir;
-  RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Path);
-end;
-
-procedure CurStepChanged(CurStep: TSetupStep);
-begin
-  if CurStep = ssPostInstall then
-    ChangePath(ExpandConstant('{app}\bin'), WizardIsTaskSelected('path'));
-end;
-
 // Der Zeitplan steht nur im System. Eine Aufgabe ohne ihr Programm wäre genau das, was The Cleaner sonst als Verwaistes meldet.
 procedure RemoveSchedule;
 var
@@ -93,37 +56,58 @@ begin
     Result := Result or (CompareText(ParamStr(I), Name) = 0);
 end;
 
-// Einstellungen in %APPDATA%, Verlauf, Sicherungen und nachgeladene Regeln in %LOCALAPPDATA%. Ohne ein Ja bleibt alles.
+// Ohne ein Ja bleibt alles.
+function Wanted(Question: String): Boolean;
+begin
+  Result := HasParam('/DELETEDATA') or (not UninstallSilent and (MsgBox(Question, mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES));
+end;
+
+// Diesen Ordner legt der Helfer an, nur Administratoren schreiben hinein. Gehört er jemand anderem, bleibt er: Der könnte beim
+// Löschen etwas anderes unterschieben. Verknüpfungen folgt Delete nicht.
+procedure DeleteAdminData(Dir: String);
+var
+  Code: Integer;
+begin
+  // ohne Fragen auch keine von Windows
+  if UninstallSilent and not IsAdmin then
+    exit;
+  if not ShellExec('runas', ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), '-NoProfile -NonInteractive -Command "$d = ''' + Dir + '''; ' +
+    '$o = [IO.Directory]::GetAccessControl($d).GetOwner([Security.Principal.SecurityIdentifier]).Value; ' +
+    'if (!([IO.File]::GetAttributes($d) -band 1024) -and $o -in ''S-1-5-18'', ''S-1-5-32-544'') { [IO.Directory]::Delete($d, $true) }"',
+    '', SW_HIDE, ewWaitUntilTerminated, Code) then
+    Log(Format('%s: %d', [Dir, Code]));
+end;
+
+// Einstellungen in %APPDATA%, Verlauf, Sicherungen und nachgeladene Regeln in %LOCALAPPDATA%
 procedure RemoveData;
 var
-  Settings, Data, Admin, Question: String;
+  Settings, Data, Admin, Left: String;
 begin
   Settings := ExpandConstant('{userappdata}\{#Name}');
   Data := ExpandConstant('{localappdata}\{#Name}');
   Admin := ExpandConstant('{commonappdata}\{#Name}');
-  if not DirExists(Settings) and not DirExists(Data) then
-    exit;
-  if not HasParam('/DELETEDATA') then begin
-    if UninstallSilent then
-      exit;
-    Question := CustomMessage('DeleteData');
-    if DirExists(Admin) then
-      Question := Question + #13#10#13#10 + FmtMessage(CustomMessage('AdminData'), [Admin]);
-    if MsgBox(Question, mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then
-      exit;
+  if (DirExists(Settings) or DirExists(Data)) and Wanted(CustomMessage('DeleteData')) then begin
+    // folgt keinen Verknüpfungen, sie selbst kommen weg
+    DelTree(Settings, True, True, True);
+    DelTree(Data, True, True, True);
+    if DirExists(Settings) then
+      Left := Left + #13#10 + Settings;
+    if DirExists(Data) then
+      Left := Left + #13#10 + Data;
   end;
-  // folgt keinen Verknüpfungen, sie selbst kommen weg
-  DelTree(Settings, True, True, True);
-  DelTree(Data, True, True, True);
-  if (DirExists(Settings) or DirExists(Data)) and not UninstallSilent then
-    MsgBox(CustomMessage('DataLeft') + #13#10 + Settings + #13#10 + Data, mbInformation, MB_OK);
+  if DirExists(Admin) and Wanted(FmtMessage(CustomMessage('DeleteAdminData'), [Admin])) then begin
+    DeleteAdminData(Admin);
+    if DirExists(Admin) then
+      Left := Left + #13#10 + Admin;
+  end;
+  if (Left <> '') and not UninstallSilent then
+    MsgBox(CustomMessage('DataLeft') + Left, mbInformation, MB_OK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if CurUninstallStep = usUninstall then begin
-    RemoveSchedule;
-    ChangePath(ExpandConstant('{app}\bin'), False);
-  end else if CurUninstallStep = usPostUninstall then
+  if CurUninstallStep = usUninstall then
+    RemoveSchedule
+  else if CurUninstallStep = usPostUninstall then
     RemoveData;
 end;
