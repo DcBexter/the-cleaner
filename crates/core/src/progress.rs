@@ -1,5 +1,6 @@
 //! Shared between the interface and the work: cancel from one side, how far it is from the other.
 
+use crate::text::Text;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
@@ -13,6 +14,7 @@ pub struct Progress {
     live_files: AtomicU64,
     findings: AtomicU64,
     current: Mutex<Option<String>>,
+    hint: Mutex<Option<Text>>,
 }
 
 impl Progress {
@@ -31,6 +33,15 @@ impl Progress {
     /// The same flag for calls that want an `&AtomicBool`, such as `run::run`.
     pub fn flag(&self) -> &AtomicBool {
         &self.stop
+    }
+
+    /// Something to show while it works, such as a command that takes very long. `None` most of the time.
+    pub fn hint(&self) -> Option<Text> {
+        self.hint.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(crate) fn set_hint(&self, hint: Option<Text>) {
+        *self.hint.lock().unwrap_or_else(|e| e.into_inner()) = hint;
     }
 
     /// `sweep` begins with the finding of this ID.
