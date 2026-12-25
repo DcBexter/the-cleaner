@@ -7,10 +7,12 @@
 mod changes;
 mod command;
 pub(crate) mod files;
+mod leveldb;
+pub(crate) mod lock;
 mod missing;
 pub(crate) mod registry;
 pub(crate) mod rights;
-mod rows;
+pub(crate) mod rows;
 mod services;
 #[cfg(test)]
 mod system_tests;
@@ -22,9 +24,10 @@ pub(crate) use changes::Before;
 pub(crate) use changes::if_still;
 pub(crate) use changes::{Backup, undo};
 pub use changes::{possible, possible_trace};
+pub(crate) use leveldb::varint;
 
 use crate::context;
-use crate::finding::{Area, Done, Finding, Open, Plan, Report, Rows};
+use crate::finding::{Area, Done, Finding, Open, Plan, Report};
 use crate::journal::{self, Entry, Journal};
 use crate::progress::Progress;
 use crate::text::{Text, t};
@@ -32,6 +35,7 @@ use changes::Keeper;
 use std::fmt::Display;
 use std::io;
 use std::mem;
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// The log is written at most this often. Each time costs tens of milliseconds where a virus scanner looks on.
@@ -64,6 +68,8 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
             Outcome::stuck(t("Braucht Adminrechte", "Needs administrator rights"))
         } else if let Some(program) = running(finding) {
             Outcome::stuck(t(&format!("{program} läuft noch"), &format!("{program} is still running")))
+        } else if finding.locks.iter().any(|file| lock::held(file)) {
+            Outcome::stuck(t("Der Browser läuft noch", "The browser is still running"))
         } else {
             apply(finding, journal, report.run, &mut backups, progress)
         };
@@ -118,7 +124,7 @@ fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, pr
     match &finding.plan {
         Plan::Files(sets) => files::clean(sets, progress),
         Plan::Command(list) => command::run_all(list, finding.bytes, progress),
-        Plan::Rows(rows) => rows::clean(rows),
+        Plan::Rows(list) => rows::clean(list, progress),
         Plan::Changes(list) => {
             // Traces are never saved, a copy would be the same trace again.
             let journal = (finding.area != Area::Traces).then_some(journal);
@@ -153,12 +159,17 @@ impl Keeper for Saves<'_> {
     }
 }
 
-/// The path for the log: the first folder or the first change.
+/// The path for the log: the first folder or the first change. Browsers call folders like the site whose data is in them
+/// (`https_example.com_0`, `https+++example.com`). The log must not name it, so it ends above them.
 fn first_path(finding: &Finding) -> String {
+    let above = |folder: &Path| {
+        let named = |part: &Component| part.as_os_str().to_string_lossy().starts_with("http");
+        folder.components().take_while(|part| !named(part)).collect::<PathBuf>().display().to_string()
+    };
     match &finding.plan {
-        Plan::Files(sets) => sets.first().map(|set| set.folder.display().to_string()),
+        Plan::Files(sets) => sets.first().map(|set| above(&set.folder)),
         Plan::Command(list) => list.first().map(|fixed| fixed.program.display().to_string()),
-        Plan::Rows(Rows::Clear { db, .. } | Rows::Unkept { db, .. }) => Some(db.display().to_string()),
+        Plan::Rows(list) => list.first().map(|rows| rows.db.display().to_string()),
         Plan::Changes(list) => list.first().map(changes::name_of),
     }
     .unwrap_or_default()
@@ -188,6 +199,17 @@ pub(crate) fn explain(error: &io::Error) -> Text {
 /// A message of the system, the same in both languages.
 fn failed(error: &impl Display) -> Text {
     Text::same(error.to_string())
+}
+
+/// A test file that is a month old, otherwise the distance for temp folders would protect it. Here, because
+/// `tests/guard.rs` lets nobody else write.
+#[cfg(test)]
+pub(crate) fn old_fixture(path: &Path, bytes: &[u8]) {
+    use std::time::{Duration, SystemTime};
+    std::fs::create_dir_all(path.parent().expect("a folder")).expect("test folder");
+    std::fs::write(path, bytes).expect("test file");
+    let file = std::fs::File::options().write(true).open(path).expect("test file");
+    file.set_modified(SystemTime::now() - Duration::from_secs(30 * 24 * 60 * 60)).expect("test file");
 }
 
 #[cfg(test)]
