@@ -8,6 +8,7 @@ use crate::programs;
 use crate::progress::Progress;
 use crate::rules;
 use crate::scan::{Wanted, scan};
+use crate::speed::{self, Card, Help};
 use crate::sweep::files::may_delete_in;
 use crate::text::{Text, t};
 use std::collections::{BTreeMap, HashMap};
@@ -57,6 +58,14 @@ fn switched(item: &background::Item, to: Option<bool>) -> Answer {
 fn removed(program: &programs::Program) -> Answer {
     programs::remove(program)
         .ok_or_else(|| program.needed.clone().unwrap_or_else(|| t("Lässt sich nicht entfernen", "Cannot be removed")))
+}
+
+/// What the speed check can do itself. `scan` does not know it.
+fn offered(card: Card) -> Option<Finding> {
+    match card.help {
+        Some(Help::Finding(finding)) => Some(*finding),
+        _ => None,
+    }
 }
 
 /// What the user can do himself never gets more rights. This process may do everything, so whether a finding has to do
@@ -145,6 +154,7 @@ pub(super) fn find(
 
     let (cx, ways) = (Arc::new(cx), Arc::new(ways));
     let (background, program) = (|id: &str| id.starts_with("background:"), |id: &str| id.starts_with("program:"));
+    let fix = |id: &str| id.starts_with("speed:");
     let search = Arc::new(Progress::new());
     let mut sources: Vec<Source> = Vec::new();
     if asked.iter().any(|(_, id)| background(id)) {
@@ -167,7 +177,17 @@ pub(super) fn find(
             });
         }));
     }
-    if asked.iter().any(|(_, id)| !background(id) && !program(id)) {
+    if asked.iter().any(|(_, id)| fix(id)) {
+        let (cx, ways) = (Arc::clone(&cx), Arc::clone(&ways));
+        sources.push(Box::new(move |tell| {
+            speed::check(&cx, &|card| {
+                if let Some(finding) = offered(card).filter(|finding| ways.contains_key(&finding.id)) {
+                    tell(&finding.id.clone(), Ok(finding));
+                }
+            });
+        }));
+    }
+    if asked.iter().any(|(_, id)| !background(id) && !program(id) && !fix(id)) {
         let (search, wanted) = (Arc::clone(&search), wanted.clone());
         sources.push(Box::new(move |tell| {
             scan(&cx, &wanted, &search, &|finding| {
@@ -213,6 +233,23 @@ mod tests {
 
     fn finding(plan: Plan) -> Finding {
         Finding::new("own:x", Area::System, Risk::Safe, Text::same("x"), t("", ""), t("", ""), plan)
+    }
+
+    /// Switching TRIM on is offered by the speed check, no search finds it.
+    #[test]
+    fn what_the_speed_check_offers_is_found_again() {
+        let trim = Finding { id: "speed:trim".into(), admin: true, ..finding(Plan::Command(Vec::new())) };
+        let card = |help| Card {
+            id: "speed:trim".into(),
+            level: speed::Level::Hint,
+            title: Text::same("TRIM"),
+            what: Text::same(""),
+            measured: None,
+            help,
+        };
+        let found = offered(card(Some(Help::Finding(Box::new(trim))))).expect("the finding of the card");
+        assert_eq!(for_us(found).map(|finding| finding.id), Ok("speed:trim".into()));
+        assert!(offered(card(Some(Help::Tab("clean")))).is_none() && offered(card(None)).is_none());
     }
 
     #[test]
