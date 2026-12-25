@@ -14,6 +14,8 @@ mod rows;
 mod services;
 mod tasks;
 mod units;
+#[cfg(unix)]
+mod unlock;
 
 pub(crate) use changes::{Before, undo};
 
@@ -92,7 +94,16 @@ fn running(finding: &Finding) -> Option<&str> {
 
 fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, progress: &Progress) -> Outcome {
     match &finding.plan {
-        Plan::Files(sets) => files::clean(sets, progress),
+        Plan::Files(sets) => match crate::dev::unchanged(sets) {
+            Ok(()) => {
+                #[cfg(unix)]
+                sets.iter().for_each(unlock::folders);
+                files::clean(sets, progress)
+            }
+            Err(why) => Outcome::stuck(why),
+        },
+        // Such a finding only tells something. What to do stands in `after`.
+        Plan::Command(list) if list.is_empty() => Outcome::stuck(finding.after.clone()),
         Plan::Command(list) => command::run_all(list, finding.bytes, progress),
         Plan::Rows(rows) => rows::clean(rows),
         #[cfg(windows)]

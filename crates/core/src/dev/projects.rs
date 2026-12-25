@@ -1,35 +1,32 @@
-//! Build folders of projects on all fixed drives (`rules/projects.toml`). One walk over the drives finds the projects,
-//! a few threads measure them meanwhile, and each goes out as soon as it is ready.
+//! Projects on all fixed drives and their build folders (`rules/projects.toml`). One walk over the drives sees everything:
+//! where projects are, what belongs together, when somebody last worked on it, and which files name a version of a tool.
+//! What a build folder holds is measured in `builds`.
 
-use super::git::{Repos, Tracked};
-use super::paths::{below, expand, is_in, is_plain_folder, key, read};
-use super::{running, versions};
-use crate::context::{self, Context};
-use crate::finding::{Area, FileSet, Finding, Part, Plan, Risk, Way, wildcard};
+use super::git::{self, Repos, Tracked};
+use super::paths::{below, expand, is_in, is_local, is_plain_folder, key, mounts, read, without_dots};
+use super::pins::{self, Pins};
+use super::running::Used;
+use super::{builds, versions};
+use crate::context::Context;
+use crate::finding::{Built, FileSet, Finding, Risk, Way, wildcard};
 use crate::places;
-use crate::sweep;
-use crate::text::{Text, t};
 use rust_bausteine::files::{self, Entry, Go};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::hash::{BuildHasher, RandomState};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const DAY: i64 = 24 * 60 * 60;
-/// Ticked after so many days without a change to the sources.
-const QUIET_DAYS: i64 = 14;
-/// A build folder that changed so recently belongs to a build that is running, or to one that just ended.
-const BUILDING: i64 = 60 * 60;
 /// Warm this takes two seconds. A cold hard disk gets this long, then the search ends and versions are left out,
 /// because a project nobody saw may need them.
 const LIMIT: Duration = Duration::from_secs(60);
-/// Projects measured at the same time. Each uses several threads itself.
-const MEASURING: usize = 4;
+/// Projects measured at the same time, while the search goes on and afterwards. Each uses several threads itself.
+const MEASURING: (usize, usize) = (2, 8);
 
 /// Where people keep their projects, below the profile and at the top of every drive. These are looked at first.
 const USUAL: &[&str] = &[
@@ -59,11 +56,13 @@ const USUAL: &[&str] = &[
 const NEVER: &[&str] = &[
     "node_modules",
     "appdata",
-    ".git",
-    ".hg",
-    ".svn",
     "__pycache__",
     "site-packages",
+    // Caches of npm and pnpm: every folder in them looks like a project.
+    "_npx",
+    "_cacache",
+    ".pnpm-store",
+    ".cache",
     "system volume information",
     "windowsapps",
     "steamapps",
@@ -74,9 +73,34 @@ const NEVER: &[&str] = &[
     "lost+found",
     ".trash",
 ];
-/// Never entered at the top of a drive. Everything that starts with `$` belongs to Windows as well.
+/// Never entered at the top of a drive: Windows, and where people put finished programs. Everything that starts with `$`
+/// belongs to Windows as well.
 #[cfg(windows)]
-const NEVER_ON_TOP: &[&str] = &["windows", "windows.old", "programdata", "perflogs", "recovery", "msocache", "boot"];
+const NEVER_ON_TOP: &[&str] = &[
+    "windows",
+    "windows.old",
+    "programdata",
+    "perflogs",
+    "recovery",
+    "msocache",
+    "boot",
+    "config.msi",
+    "programme",
+    "programs",
+    "portableapps",
+    "xampp",
+    "laragon",
+    "wamp",
+    "wamp64",
+    "msys64",
+    "cygwin64",
+    "games",
+    "spiele",
+    "epicgames",
+    "epic games",
+    "gog games",
+    "caches",
+];
 #[cfg(not(windows))]
 const NEVER_ON_TOP: &[&str] = &[
     "bin", "boot", "dev", "etc", "gnu", "lib", "lib32", "lib64", "libx32", "nix", "opt", "proc", "run", "sbin", "snap",
@@ -86,30 +110,57 @@ const NEVER_ON_TOP: &[&str] = &[
 const NEVER_IN_PROFILE: &[&str] =
     &["appdata", "application data", "local settings", "scoop", "snap", "miniconda3", "anaconda3"];
 
+/// Holds everything below it together as one project, also without a version control.
+const LEADS: &[&str] = &[
+    "settings.gradle",
+    "settings.gradle.kts",
+    "pom.xml",
+    "*.sln",
+    "*.slnx",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "bun.lock",
+    "bun.lockb",
+    "cargo.lock",
+    "go.work",
+    "composer.lock",
+    "uv.lock",
+    "poetry.lock",
+];
+
 #[derive(Deserialize)]
 struct File {
     project: Vec<Rule>,
 }
 
+/// What the fields mean stands at the top of the data.
 #[derive(Deserialize)]
-struct Rule {
-    title: String,
+#[serde(deny_unknown_fields)]
+pub(super) struct Rule {
+    pub title: String,
     /// Only where it is another word
-    title_en: Option<String>,
+    pub title_en: Option<String>,
     marker: Vec<String>,
-    folders: Vec<String>,
+    pub folders: Vec<String>,
     #[serde(default)]
     proof: Vec<String>,
     #[serde(default)]
-    busy: Vec<String>,
+    pub busy: Vec<String>,
     #[serde(default)]
-    repos: bool,
+    pub repos: Vec<String>,
+    #[serde(default)]
+    pub products: Vec<String>,
+    #[serde(default)]
+    shipped: bool,
     risk: String,
-    after: [String; 2],
+    pub after: [String; 2],
 }
 
 impl Rule {
-    fn risk(&self) -> Risk {
+    pub fn risk(&self) -> Risk {
         match self.risk.as_str() {
             "safe" => Risk::Safe,
             "costs" => Risk::Costs,
@@ -129,55 +180,78 @@ fn rules() -> &'static [Rule] {
 #[derive(Default)]
 pub(super) struct Names {
     whole: HashSet<String>,
-    patterns: Vec<String>,
+    /// What stands before and behind the one `*`
+    patterns: HashSet<(String, String)>,
 }
 
 impl Names {
     pub fn add(&mut self, name: &str) {
         let name = name.to_lowercase();
-        if !name.contains('*') {
-            self.whole.insert(name);
-        } else if !self.patterns.contains(&name) {
-            self.patterns.push(name);
+        match name.split_once('*') {
+            Some((start, end)) => drop(self.patterns.insert((start.to_owned(), end.to_owned()))),
+            None => drop(self.whole.insert(name)),
         }
     }
 
     fn has(&self, lower: &str) -> bool {
-        self.whole.contains(lower) || self.patterns.iter().any(|pattern| wildcard(pattern, lower))
+        let fits = |(start, end): &(String, String)| {
+            lower.len() >= start.len() + end.len() && lower.starts_with(start.as_str()) && lower.ends_with(end.as_str())
+        };
+        self.whole.contains(lower) || self.patterns.iter().any(fits)
     }
 }
 
-/// Files of projects that may name a version of a tool.
-pub(super) struct Pins {
-    pub files: Vec<PathBuf>,
+/// One project as the user knows it: a repository, a worktree, or what one lock file or solution holds together.
+pub(super) struct Project {
+    pub root: PathBuf,
+    pub title: String,
+    pub parts: Vec<Part>,
+    /// The last change of a source file, in Unix seconds: everything in the project except for what was built and except
+    /// for repositories of their own (worktrees, submodules). 0 when there is none.
+    pub changed: i64,
 }
 
-/// A project with the folders that may go.
-struct Project {
-    root: PathBuf,
-    parts: Vec<(PathBuf, &'static Rule)>,
+/// A build folder that may go.
+#[derive(Clone)]
+pub(super) struct Part {
+    pub folder: PathBuf,
+    pub rule: &'static Rule,
+    /// Git says that it does not keep track of it. Otherwise nobody could tell.
+    pub untracked: bool,
+    /// Finished programs come with such a folder too, and nothing here shows that somebody develops in it.
+    pub maybe_program: bool,
+}
+
+impl Part {
+    pub fn set(&self) -> FileSet {
+        let built = Built { newest: i64::MAX, count: u64::MAX, repos: &self.rule.repos };
+        FileSet { whole: true, built: Some(built), ..FileSet::all(self.folder.clone(), Way::ForGood) }
+    }
 }
 
 /// `seen` is called once every project is known, while the last ones are still being measured. Not when the time was up.
-pub(super) fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync), seen: &(dyn Fn(&Pins) + Sync)) {
+pub(super) fn find<'a>(
+    cx: &Context,
+    used: &(dyn Fn() -> &'a Used + Sync),
+    found: &(dyn Fn(Finding) + Sync),
+    seen: &(dyn Fn(&Pins) + Sync),
+) {
     let (send, receive) = mpsc::channel::<Project>();
     let receive = Mutex::new(receive);
-    let running = OnceLock::new();
     let work = || {
         loop {
             let Ok(project) = lock(&receive).recv() else { break };
             // A panic costs only this project.
             let _ = catch_unwind(AssertUnwindSafe(|| {
-                let running = running.get_or_init(running::places);
-                measure(cx, &project, running, crate::journal::now()).into_iter().for_each(found);
+                builds::findings(cx, &project, used(), crate::journal::now()).into_iter().for_each(found);
             }));
         }
     };
     thread::scope(|scope| {
-        // One keeps the findings coming. More would only take the disk away from the search.
-        scope.spawn(work);
+        let (now, then) = MEASURING;
+        (0..now).for_each(|_| drop(scope.spawn(work)));
         let pins = search(cx, &starts(cx), send);
-        (1..MEASURING).for_each(|_| drop(scope.spawn(work)));
+        (now..then).for_each(|_| drop(scope.spawn(work)));
         if let Some(pins) = pins {
             seen(&pins);
         }
@@ -185,7 +259,8 @@ pub(super) fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync), seen: &(dyn F
 }
 
 /// Where to look, the usual places first, and everything that is never entered: temp folders (they have a rule of their
-/// own) and other drives.
+/// own), installed programs and other drives.
+#[derive(Default)]
 struct Starts {
     first: Vec<PathBuf>,
     then: Vec<PathBuf>,
@@ -193,6 +268,8 @@ struct Starts {
     /// Folders whose children are treated like the top of a drive
     tops: HashSet<String>,
     profiles: HashSet<String>,
+    /// The folder of this user. What others keep to themselves is none of our business.
+    home: String,
 }
 
 fn starts(cx: &Context) -> Starts {
@@ -209,7 +286,7 @@ fn starts(cx: &Context) -> Starts {
     }
     let temp = ["TEMP", "TMP", "TMPDIR"].iter().filter_map(|name| cx.var(name)).map(PathBuf::from);
     let elsewhere = first.iter().chain(&drives).chain(&others).chain(&home).cloned();
-    let never = temp.chain(elsewhere).map(|path| key(&path)).collect();
+    let never = temp.chain(elsewhere).chain(programs()).map(|path| key(&path)).collect();
     // Profiles of other users look the same.
     let users =
         home.iter().filter_map(|home| home.parent()).filter(|users| users.parent().is_some()).flat_map(|users| {
@@ -217,9 +294,30 @@ fn starts(cx: &Context) -> Starts {
         });
     let profiles = users.chain(home.iter().map(|home| key(home))).collect();
     let tops = drives.iter().map(|drive| key(drive)).collect();
+    let own = home.as_deref().map(key).unwrap_or_default();
     // The profile may lie on no fixed drive at all, or below a folder that is left out.
     let then = home.into_iter().filter(|h| h.is_dir()).chain(drives).collect();
-    Starts { first, then, never, tops, profiles }
+    Starts { first, then, never, tops, profiles, home: own }
+}
+
+/// The folders of installed programs, as they told Windows. Some bring a lock file and `node_modules` along, and would
+/// look like projects.
+#[cfg(windows)]
+fn programs() -> Vec<PathBuf> {
+    use super::paths::registry_text;
+    let list = r"Microsoft\Windows\CurrentVersion\Uninstall";
+    let hives =
+        [r"HKLM\SOFTWARE", r"HKLM\SOFTWARE\WOW6432Node", r"HKCU\SOFTWARE"].map(|hive| format!(r"{hive}\{list}"));
+    let keys = hives.iter().flat_map(|hive| {
+        crate::sweep::registry::subkeys(hive).into_iter().map(move |program| format!(r"{hive}\{program}"))
+    });
+    keys.filter_map(|key| registry_text(&key, "InstallLocation")).map(|at| at.trim_matches('"').into()).collect()
+}
+
+/// On Linux packages lie in the folders of the system, and those are never entered.
+#[cfg(not(windows))]
+fn programs() -> Vec<PathBuf> {
+    Vec::new()
 }
 
 /// The fixed drives, and where others are mounted. A stick or a server is slow, and may be gone when the user wants to
@@ -250,16 +348,14 @@ fn drives() -> (Vec<PathBuf>, Vec<PathBuf>) {
 #[cfg_attr(windows, allow(dead_code, reason = "Linux only, but tested everywhere"))]
 fn mounted(table: &str) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let (mut fixed, mut others) = (vec![PathBuf::from("/")], Vec::new());
-    for line in table.lines() {
-        let mut fields = line.split(' ');
-        let (Some(source), Some(place), Some(system)) = (fields.next(), fields.next(), fields.next()) else { continue };
-        let place = place.replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\");
+    for (source, place, system) in mounts(table).filter(|(_, place, _)| *place != Path::new("/")) {
         let image = matches!(system, "squashfs" | "iso9660" | "udf" | "erofs" | "vfat");
         let real = (source.starts_with("/dev/") || system == "zfs") && !image;
         let of_system = ["/boot", "/etc", "/media", "/nix", "/proc", "/run", "/snap", "/usr", "/var"];
-        let list = if real && !of_system.iter().any(|folder| is_in(&place, folder)) { &mut fixed } else { &mut others };
-        if !list.iter().any(|known| known.as_os_str() == &*place) {
-            list.push(place.into());
+        let list =
+            if real && !of_system.iter().any(|folder| place.starts_with(folder)) { &mut fixed } else { &mut others };
+        if !list.contains(&place) {
+            list.push(place);
         }
     }
     (fixed, others)
@@ -269,20 +365,39 @@ fn mounted(table: &str) -> (Vec<PathBuf>, Vec<PathBuf>) {
 fn search(cx: &Context, starts: &Starts, send: mpsc::Sender<Project>) -> Option<Pins> {
     let pin_names = versions::pin_names();
     let hunt = Hunt::new(cx, starts, send);
-    let pins = Mutex::new(Vec::new());
+    let (pins, denied) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
     let (began, late) = (Instant::now(), AtomicBool::new(false));
     hunt.shared_target();
     let walk = |start: &PathBuf| {
         files::walk(start, &|entry: &Entry| {
             let Some(name) = entry.name.to_str() else { return Go::Into };
+            if entry.denied {
+                let at = key(entry.folder);
+                // Nobody may look into the profile of somebody else, and its projects do not use what is in this one.
+                let theirs = self::above(&at).any(|a| starts.profiles.contains(a) && a != starts.home)
+                    || starts.profiles.contains(&key(&entry.folder.join(name)));
+                // What a tool put there is no project.
+                if !theirs && !hunt.folders.has(&name.to_lowercase()) {
+                    lock(&denied).push(entry.folder.join(name));
+                }
+                return Go::Over;
+            }
             let lower = name.to_lowercase();
+            if git::is_mark(name) {
+                lock(&hunt.repositories).insert(entry.folder.to_path_buf());
+                return Go::Over;
+            }
             if !entry.is_folder {
                 if pin_names.has(&lower) {
                     lock(&pins).push(entry.folder.join(name));
                 }
+                if hunt.leads.has(&lower) {
+                    lock(&hunt.led).insert(entry.folder.to_path_buf());
+                }
                 if hunt.files.has(&lower) {
                     hunt.look(entry.folder);
                 }
+                hunt.note_change(entry, &lower);
                 return Go::Over;
             }
             if late.load(Relaxed) || began.elapsed() > LIMIT {
@@ -303,55 +418,79 @@ fn search(cx: &Context, starts: &Starts, send: mpsc::Sender<Project>) -> Option<
                 if config.is_file() {
                     lock(&pins).push(config);
                 }
-                if hunt.look(entry.folder).contains(&lower) {
-                    return Go::Over;
-                }
+                hunt.look(entry.folder);
             }
-            if starts.enters(entry.folder, &lower) { Go::Into } else { Go::Over }
+            // Most folders lie deep, only near the top there is more to ask.
+            let at = key(entry.folder);
+            let path = format!("{at}/{lower}");
+            let enter = starts.enters(&at, &lower, &path) && !lock(&hunt.built).contains(&path);
+            if enter { Go::Into } else { Go::Over }
         });
     };
     for group in [&starts.first, &starts.then] {
         thread::scope(|scope| group.iter().for_each(|start| drop(scope.spawn(|| walk(start)))));
+        hunt.settle();
     }
-    hunt.finish();
-    let mut files = pins.into_inner().unwrap_or_else(|e| e.into_inner());
-    files.sort();
-    files.dedup();
-    (!late.into_inner()).then_some(Pins { files })
+    let sorted = |list: Mutex<Vec<PathBuf>>| {
+        let mut list = list.into_inner().unwrap_or_else(|e| e.into_inner());
+        list.sort();
+        list.dedup();
+        list
+    };
+    (!late.into_inner()).then(|| Pins { files: sorted(pins), denied: sorted(denied) })
+}
+
+/// A folder and everything above it, all from [`key`]
+fn above(key: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(key), |key| key.rsplit_once('/').map(|(above, _)| above))
 }
 
 impl Starts {
-    fn enters(&self, folder: &Path, lower: &str) -> bool {
-        if NEVER.contains(&lower) || lower.starts_with(['$']) || lower.starts_with(".trash-") {
-            return false;
-        }
-        // Most folders lie deep, only near the top there is more to ask.
+    /// `at` is the folder, `lower` the name of the one in it, `path` both together.
+    fn enters(&self, at: &str, lower: &str, path: &str) -> bool {
+        let never = NEVER.contains(&lower) || lower.starts_with('$') || lower.starts_with(".trash-");
+        let on_top = self.tops.contains(at) && NEVER_ON_TOP.contains(&lower);
+        let of_user = self.profiles.contains(at) && (lower.starts_with('.') || NEVER_IN_PROFILE.contains(&lower));
+        !never && !on_top && !of_user && !self.never.contains(path)
+    }
+
+    /// A whole profile or drive is no project, whatever lies in it.
+    fn is_whole(&self, folder: &Path) -> bool {
         let at = key(folder);
-        if self.tops.contains(&at) && NEVER_ON_TOP.contains(&lower) {
-            return false;
-        }
-        if self.profiles.contains(&at) && (lower.starts_with('.') || NEVER_IN_PROFILE.contains(&lower)) {
-            return false;
-        }
-        !self.never.contains(&format!("{at}/{lower}"))
+        self.tops.contains(&at) || self.profiles.contains(&at)
     }
 }
 
-/// Looks for projects, folder by folder. Every folder is judged once.
+/// So many threads can note something at once without waiting for each other.
+const SHELVES: usize = 64;
+
+/// Looks for projects, folder by folder.
 struct Hunt<'a> {
     cx: &'a Context,
     starts: &'a Starts,
     send: Mutex<mpsc::Sender<Project>>,
     repos: Repos,
-    judged: Mutex<HashMap<PathBuf, Arc<HashSet<String>>>>,
+    judged: Mutex<HashSet<PathBuf>>,
     /// The first part of every folder in the rules
     folders: Names,
     /// Folders that lie anywhere in a project (`**/__pycache__`), and the markers of those projects
     anywhere: HashMap<String, &'static Rule>,
     files: Names,
+    leads: Names,
     scattered: Mutex<Vec<PathBuf>>,
-    /// Projects with one of these markers wait for the end of the walk, only then all their folders are known.
-    waiting: Mutex<HashMap<PathBuf, Project>>,
+    /// Folders with a marker for the scattered ones
+    marked: Mutex<HashSet<PathBuf>>,
+    /// Folders with a version control, and with one of [`LEADS`]
+    repositories: Mutex<HashSet<PathBuf>>,
+    led: Mutex<HashSet<PathBuf>>,
+    /// Build folders with the project they lie in
+    parts: Mutex<Vec<(PathBuf, Part)>>,
+    /// The same as keys. Nobody enters them.
+    built: Mutex<HashSet<String>>,
+    /// The last change of a file directly in a folder. Split, because every file is noted.
+    changes: [Mutex<HashMap<PathBuf, i64>>; SHELVES],
+    hasher: RandomState,
+    titles: Mutex<HashSet<String>>,
 }
 
 impl<'a> Hunt<'a> {
@@ -367,6 +506,10 @@ impl<'a> Hunt<'a> {
                 }
             }
         }
+        // Without a build folder of its own name: `target-dir` leads to it.
+        files.add("cargo.toml");
+        let mut leads = Names::default();
+        LEADS.iter().for_each(|name| leads.add(name));
         Self {
             cx,
             starts,
@@ -376,114 +519,271 @@ impl<'a> Hunt<'a> {
             folders,
             anywhere,
             files,
+            leads,
             scattered: Mutex::default(),
-            waiting: Mutex::default(),
+            marked: Mutex::default(),
+            repositories: Mutex::default(),
+            led: Mutex::default(),
+            parts: Mutex::default(),
+            built: Mutex::default(),
+            changes: std::array::from_fn(|_| Mutex::default()),
+            hasher: RandomState::new(),
+            titles: Mutex::default(),
         }
     }
 
-    /// Is this folder a project? Then it goes out for measuring. The names of the subfolders nobody has to enter, in
-    /// lower case.
-    fn look(&self, folder: &Path) -> Arc<HashSet<String>> {
-        if let Some(known) = lock(&self.judged).get(folder) {
-            return Arc::clone(known);
+    fn note_change(&self, entry: &Entry, lower: &str) {
+        // The system and tools write these without anybody working on the project.
+        if entry.is_link || matches!(lower, ".ds_store" | "thumbs.db" | "desktop.ini") || lower.ends_with(".log") {
+            return;
         }
-        // A whole profile or drive is no project, whatever lies in it.
-        let at = key(folder);
-        let whole = self.starts.tops.contains(&at) || self.starts.profiles.contains(&at);
-        let here = if whole { Here::default() } else { Here::read(self.cx, folder) };
-        let mut parts = self.parts(folder, &here);
-        let names = parts.iter().filter(|(part, _)| part.parent() == Some(folder));
-        let names = names.filter_map(|(part, _)| Some(part.file_name()?.to_string_lossy().to_lowercase()));
-        let names = Arc::new(names.collect());
-        // A folder is read by one thread, so nobody else judges it meanwhile.
-        lock(&self.judged).insert(folder.to_path_buf(), Arc::clone(&names));
-        parts.retain(|(part, rule)| self.may_go(part, rule));
-        let project = Project { root: folder.to_path_buf(), parts };
-        if self.anywhere.values().any(|rule| here.is_marked(self.cx, folder, rule)) {
-            lock(&self.waiting).insert(folder.to_path_buf(), project);
-        } else {
-            self.out(project);
+        let mut shelf = lock(&self.changes[self.hasher.hash_one(entry.folder) as usize % SHELVES]);
+        match shelf.get_mut(entry.folder) {
+            Some(newest) => *newest = entry.modified.max(*newest),
+            None => drop(shelf.insert(entry.folder.to_path_buf(), entry.modified)),
         }
-        names
+    }
+
+    /// Is this folder a project? Then its build folders are noted. Every folder is judged once, and before anything in it
+    /// is entered.
+    fn look(&self, folder: &Path) {
+        if self.starts.is_whole(folder) || !lock(&self.judged).insert(folder.to_path_buf()) {
+            return;
+        }
+        let here = Here::read(self.cx, folder);
+        if self.anywhere.values().any(|rule| here.is_marked(self, folder, rule)) {
+            lock(&self.marked).insert(folder.to_path_buf());
+        }
+        let found = self.parts(folder, &here);
+        lock(&self.built).extend(found.iter().map(|(part, _)| key(part)));
+        let parts = found.into_iter().filter_map(|(part, rule)| Some((folder.to_path_buf(), self.part(part, rule)?)));
+        let parts: Vec<_> = parts.collect();
+        lock(&self.parts).extend(parts);
+    }
+
+    /// May it go at all?
+    fn part(&self, folder: PathBuf, rule: &'static Rule) -> Option<Part> {
+        let tracked = self.repos.tracked(self.cx, &folder);
+        // When nobody can tell, only what a tool has marked as its own
+        if tracked == Tracked::Yes || (tracked == Tracked::Unknown && rule.proof.is_empty()) {
+            return None;
+        }
+        let part = Part { folder, rule, untracked: tracked == Tracked::No, maybe_program: false };
+        places::guard(part.set()).is_some().then_some(part)
     }
 
     /// Cargo can put all builds into one folder (`CARGO_TARGET_DIR`, or `target-dir` in its settings). No project lies
-    /// beside it, so its own marks are the proof.
+    /// beside it.
     fn shared_target(&self) {
         let home = if cfg!(windows) { "%USERPROFILE%/.cargo" } else { "~/.cargo" };
         let homes = self.cx.var("CARGO_HOME").map(PathBuf::from).into_iter().chain(expand(self.cx, home));
-        let settings = homes.filter_map(|home| read(&home.join("config.toml")));
-        let named = settings.flat_map(|text| versions::values(&text, true, Some("build.target-dir")));
-        for folder in self.cx.var("CARGO_TARGET_DIR").into_iter().chain(named).map(PathBuf::from) {
-            let rule = rules().iter().find(|rule| rule.title == "Rust");
-            let marks = ["CACHEDIR.TAG", ".rustc_info.json"].iter().all(|mark| folder.join(mark).is_file());
-            if let Some(rule) = rule.filter(|_| folder.is_absolute() && marks && !places::protected(&folder)) {
-                self.out(Project { root: folder.clone(), parts: vec![(folder, rule)] });
-            }
-        }
+        let named = homes.flat_map(|home| targets_in(&home));
+        self.cx.var("CARGO_TARGET_DIR").into_iter().chain(named).for_each(|folder| self.shared(PathBuf::from(folder)));
     }
 
-    fn may_go(&self, part: &Path, rule: &Rule) -> bool {
-        !places::protected(part)
-            && match self.repos.tracked(part) {
-                Tracked::No => true,
-                Tracked::Yes => false,
-                // Then only what a tool has marked as its own
-                Tracked::Unknown => !rule.proof.is_empty(),
-            }
-    }
-
-    fn out(&self, project: Project) {
-        if !project.parts.is_empty() {
+    /// A build folder that belongs to no single project. Nobody knows when it is quiet, so it is never ticked.
+    fn shared(&self, folder: PathBuf) {
+        let Some(rule) = rust().filter(|_| is_of_cargo(&folder) && lock(&self.built).insert(key(&folder))) else {
+            return;
+        };
+        if let Some(part) = self.part(folder.clone(), rule) {
+            let title = name_of(&folder);
             // The other end is only gone when everything ends.
-            let _ = lock(&self.send).send(project);
+            let _ = lock(&self.send).send(Project { root: folder, title, parts: vec![part], changed: 0 });
         }
     }
 
     /// The build folders of this project, each for the first rule that takes it.
     fn parts(&self, project: &Path, here: &Here) -> Vec<(PathBuf, &'static Rule)> {
         let mut parts: Vec<(PathBuf, &'static Rule)> = Vec::new();
+        let mut add = |folder: PathBuf, rule| {
+            // The rule may write a name in another way than the drive does.
+            let at = key(&folder);
+            if is_plain_folder(&folder) && !parts.iter().any(|(old, _)| is_in(&at, &key(old))) {
+                parts.push((folder, rule));
+            }
+        };
         for rule in rules() {
             let mut marked = None;
             for pattern in rule.folders.iter().filter(|pattern| !pattern.starts_with("**/")) {
                 let first = pattern.split('/').next().unwrap_or(pattern);
                 let there = here.folders.iter().any(|name| wildcard(first, name));
-                if !there || !*marked.get_or_insert_with(|| here.is_marked(self.cx, project, rule)) {
+                if !there || !*marked.get_or_insert_with(|| here.is_marked(self, project, rule)) {
                     continue;
                 }
                 for folder in below(self.cx, project, pattern) {
-                    let proven =
-                        rule.proof.is_empty() || rule.proof.iter().any(|p| !below(self.cx, &folder, p).is_empty());
-                    let taken = parts.iter().any(|(old, _)| folder.starts_with(old));
-                    if proven && !taken && is_plain_folder(&folder) {
-                        parts.push((folder, rule));
+                    if rule.proof.is_empty() || rule.proof.iter().any(|p| !below(self.cx, &folder, p).is_empty()) {
+                        add(folder, rule);
                     }
+                }
+            }
+        }
+        // `target-dir` in the settings of this project alone. They count from the folder above `.cargo`.
+        if here.folders.iter().any(|name| name == ".cargo") && here.files.iter().any(|name| name == "Cargo.toml") {
+            for named in targets_in(&project.join(".cargo")) {
+                let folder = without_dots(&project.join(named.replace("{workspace-root}/", "")));
+                match rust().filter(|_| is_of_cargo(&folder)) {
+                    Some(rule) if folder.starts_with(project) => add(folder, rule),
+                    Some(_) => self.shared(folder),
+                    None => {}
                 }
             }
         }
         parts
     }
 
-    /// After the walk: each scattered folder goes to the innermost project around it.
-    fn finish(&self) {
-        let mut waiting = std::mem::take(&mut *lock(&self.waiting));
+    /// After a walk: everything that belongs together becomes one project and goes out for measuring.
+    fn settle(&self) {
+        let marked = std::mem::take(&mut *lock(&self.marked));
+        let mut parts = std::mem::take(&mut *lock(&self.parts));
         for folder in std::mem::take(&mut *lock(&self.scattered)) {
             let name = folder.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-            let around = folder.ancestors().skip(1).find(|above| waiting.contains_key(*above));
-            let (Some(rule), Some(project)) = (self.anywhere.get(&name), around.and_then(|a| waiting.get_mut(a)))
-            else {
-                continue;
-            };
-            if self.may_go(&folder, rule) && !project.parts.iter().any(|(part, _)| folder.starts_with(part)) {
-                project.parts.push((folder, rule));
+            let around = folder.ancestors().skip(1).find(|above| marked.contains(*above));
+            let (Some(rule), Some(around)) = (self.anywhere.get(&name), around) else { continue };
+            let around = around.to_path_buf();
+            parts.extend(self.part(folder, rule).map(|part| (around, part)));
+        }
+        // The same folder may have been found from two projects, or one inside of another.
+        parts.sort_by_cached_key(|(_, part)| key(&part.folder));
+        parts.dedup_by(|(_, inner), (_, outer)| is_in(&key(&inner.folder), &key(&outer.folder)));
+
+        let (repositories, led) = (lock(&self.repositories), lock(&self.led));
+        let with_parts: HashSet<PathBuf> = parts.iter().map(|(project, _)| project.clone()).collect();
+        let mut homes =
+            Homes { hunt: self, repositories: &repositories, led: &led, own: &with_parts, known: HashMap::new() };
+        let mut projects: HashMap<PathBuf, Project> = HashMap::new();
+        for (folder, mut part) in parts {
+            let home = homes.of(&folder);
+            let root = home.root().unwrap_or(folder.clone());
+            part.maybe_program =
+                part.rule.shipped && !matches!(home, Home::Repository(_)) && !self.is_worked_on(&folder);
+            let new = || Project { root: root.clone(), title: String::new(), parts: Vec::new(), changed: 0 };
+            projects.entry(root.clone()).or_insert_with(new).parts.push(part);
+        }
+        for (folder, changed) in self.changes.iter().flat_map(|shelf| std::mem::take(&mut *lock(shelf))) {
+            // Without a repository a project may lie in another one, and then belongs to its sources as well.
+            let mut home = homes.of(&folder);
+            while let Some(root) = home.root() {
+                if let Some(project) = projects.get_mut(&root) {
+                    project.changed = project.changed.max(changed);
+                }
+                let around = root.parent().filter(|_| !matches!(home, Home::Repository(_)));
+                home = around.map_or(Home::None, |above| homes.of(above));
             }
         }
-        waiting.into_values().for_each(|project| self.out(project));
+        self.name(&mut projects);
+        projects.into_values().for_each(|project| drop(lock(&self.send).send(project)));
+    }
+
+    /// Does an editor for source code know this folder?
+    fn is_worked_on(&self, folder: &Path) -> bool {
+        let known = |name: &str| {
+            [".idea", ".vscode", ".vs", ".fleet", ".zed"].contains(&name)
+                || name.ends_with(".code-workspace")
+                || name.ends_with(".iml")
+        };
+        let starts =
+            |above: &&Path| self.starts.is_whole(above) || self.starts.first.iter().any(|start| start == above);
+        let mut around = folder.ancestors().take_while(|above| !starts(above));
+        around.any(|above| self.cx.listing(above).iter().any(|entry| known(&entry.name.to_string_lossy())))
+    }
+
+    /// Titles people can tell apart. Every second project has a folder `backend`.
+    fn name(&self, projects: &mut HashMap<PathBuf, Project>) {
+        let mut count: HashMap<String, usize> = HashMap::new();
+        for project in projects.values_mut() {
+            project.title = git::title(&project.root);
+            *count.entry(project.title.clone()).or_default() += 1;
+        }
+        let mut used = lock(&self.titles);
+        for project in projects.values_mut() {
+            if count[&project.title] > 1 || used.contains(&project.title) {
+                let above = project.root.parent().filter(|above| !self.starts.is_whole(above));
+                project.title = above.map_or(project.title.clone(), |a| format!("{}: {}", name_of(a), project.title));
+            }
+        }
+        used.extend(count.into_keys());
+    }
+}
+
+fn name_of(folder: &Path) -> String {
+    folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned()
+}
+
+fn rust() -> Option<&'static Rule> {
+    rules().iter().find(|rule| rule.title == "Rust")
+}
+
+/// Where Cargo puts its builds according to the settings in this folder
+fn targets_in(settings: &Path) -> Vec<String> {
+    let text = ["config.toml", "config"].iter().find_map(|name| read(&settings.join(name)).ok()).unwrap_or_default();
+    ["build.target-dir", "build.build-dir"].iter().flat_map(|name| pins::values(&text, true, Some(name))).collect()
+}
+
+/// Cargo writes its name into the folder. That is the proof when it has any other name than `target`.
+fn is_of_cargo(folder: &Path) -> bool {
+    is_local(folder) && read(&folder.join("CACHEDIR.TAG")).is_ok_and(|text| text.contains("created by cargo"))
+}
+
+/// What a folder belongs to.
+#[derive(Clone)]
+enum Home {
+    None,
+    /// The top of what one of [`LEADS`] holds together, or else the nearest project
+    Loose {
+        lead: Option<PathBuf>,
+        own: Option<PathBuf>,
+    },
+    Repository(PathBuf),
+}
+
+impl Home {
+    fn root(&self) -> Option<PathBuf> {
+        match self {
+            Self::None => None,
+            Self::Loose { lead, own } => lead.clone().or(own.clone()),
+            Self::Repository(root) => Some(root.clone()),
+        }
+    }
+}
+
+struct Homes<'a> {
+    hunt: &'a Hunt<'a>,
+    repositories: &'a HashSet<PathBuf>,
+    led: &'a HashSet<PathBuf>,
+    /// Folders with a build folder in them
+    own: &'a HashSet<PathBuf>,
+    known: HashMap<PathBuf, Home>,
+}
+
+impl Homes<'_> {
+    fn of(&mut self, folder: &Path) -> Home {
+        if let Some(known) = self.known.get(folder) {
+            return known.clone();
+        }
+        let starts = self.hunt.starts;
+        let home = if starts.is_whole(folder) {
+            Home::None
+        } else if self.repositories.contains(folder) {
+            Home::Repository(folder.to_path_buf())
+        } else if starts.first.iter().any(|start| start == folder) {
+            Home::None
+        } else {
+            match folder.parent().map_or(Home::None, |above| self.of(above)) {
+                Home::Repository(root) => Home::Repository(root),
+                above => {
+                    let (lead, own) = if let Home::Loose { lead, own } = above { (lead, own) } else { (None, None) };
+                    let here = |list: &HashSet<PathBuf>| list.contains(folder).then(|| folder.to_path_buf());
+                    Home::Loose { lead: lead.or_else(|| here(self.led)), own: here(self.own).or(own) }
+                }
+            }
+        };
+        self.known.insert(folder.to_path_buf(), home.clone());
+        home
     }
 }
 
 /// What lies directly in a folder. Nearly every question about a project is answered by this.
-#[derive(Default)]
 struct Here {
     folders: Vec<String>,
     files: Vec<String>,
@@ -491,7 +791,7 @@ struct Here {
 
 impl Here {
     fn read(cx: &Context, folder: &Path) -> Self {
-        let mut here = Self::default();
+        let mut here = Self { folders: Vec::new(), files: Vec::new() };
         for entry in cx.listing(folder).iter() {
             let name = entry.name.to_string_lossy().into_owned();
             if entry.is_dir { here.folders.push(name) } else { here.files.push(name) }
@@ -499,10 +799,12 @@ impl Here {
         here
     }
 
-    fn is_marked(&self, cx: &Context, project: &Path, rule: &Rule) -> bool {
+    fn is_marked(&self, hunt: &Hunt, project: &Path, rule: &Rule) -> bool {
         rule.marker.iter().any(|marker| {
-            if marker.contains('/') {
-                !below(cx, project, marker).is_empty()
+            if let Some(name) = marker.strip_prefix("^/") {
+                self.files.iter().any(|file| file == name) || is_above(hunt, project, name)
+            } else if marker.contains('/') {
+                !below(hunt.cx, project, marker).is_empty()
             } else {
                 self.files.iter().any(|name| wildcard(marker, name))
             }
@@ -510,159 +812,20 @@ impl Here {
     }
 }
 
-/// One finding for each risk: what comes back by itself must not wait for a decision about the rest.
-fn measure(cx: &Context, project: &Project, running: &[String], now: i64) -> Vec<Finding> {
-    let parts: Vec<Measured> = project.parts.iter().filter_map(|(part, rule)| Measured::of(part, rule, now)).collect();
-    if parts.is_empty() {
-        return Vec::new();
+/// Does a folder above have this file, up to the top of the repository?
+fn is_above(hunt: &Hunt, project: &Path, name: &str) -> bool {
+    let mut inner = project;
+    for folder in project.ancestors().skip(1) {
+        let edge = git::is_root(hunt.cx, inner) || hunt.starts.is_whole(folder);
+        if edge || hunt.starts.first.iter().any(|start| start == inner) {
+            return false;
+        }
+        if hunt.cx.listing(folder).iter().any(|entry| !entry.is_dir && entry.name == name) {
+            return true;
+        }
+        inner = folder;
     }
-    let changed = sources(&project.root, &project.parts, now - DAY);
-    let days = (now - changed).max(0) / DAY;
-    let root = key(&project.root);
-    // On Linux this also finds a server that was started in the project.
-    let in_use = running.iter().any(|place| is_in(place, &root));
-    let mut out = Vec::new();
-    for risk in [Risk::Safe, Risk::Costs, Risk::Touchy] {
-        let mine: Vec<&Measured> = parts.iter().filter(|part| part.rule.risk() == risk).collect();
-        if mine.is_empty() {
-            continue;
-        }
-        let id = format!("project:{root}#{}", risk_name(risk));
-        let sets: Vec<FileSet> = mine.iter().map(|part| part.set.clone()).collect();
-        let admin = sets.iter().any(|set| places::needs_admin(&set.folder));
-        let (title, after) = (title(project, &mine), after(&mine));
-        let what = what(risk, (changed > 0).then_some(days));
-        let mut finding = Finding::new(&id, Area::Developer, risk, title, what, after, Plan::Files(sets));
-        finding.admin = admin;
-        for program in mine.iter().flat_map(|part| &part.rule.busy) {
-            if !finding.busy.contains(program) {
-                finding.busy.push(program.clone());
-            }
-        }
-        let building = in_use
-            || mine.iter().any(|part| now - part.newest < BUILDING)
-            || finding.busy.iter().any(|program| context::is_running(cx.running(), program));
-        finding.ticked = risk == Risk::Safe && changed > 0 && days >= QUIET_DAYS && !building;
-        let names = mine.iter().map(|p| Part { name: p.set.folder.display().to_string(), bytes: p.bytes }).collect();
-        let (bytes, count) = (mine.iter().map(|p| p.bytes).sum(), mine.iter().map(|p| p.count).sum());
-        out.push(finding.measured(bytes, count, names));
-    }
-    out
-}
-
-/// A build folder with what `sweep` would take from it.
-struct Measured {
-    set: FileSet,
-    rule: &'static Rule,
-    bytes: u64,
-    count: u64,
-    /// The last change in it
-    newest: i64,
-}
-
-impl Measured {
-    /// `None` when it is empty, or when somebody keeps a repository in there: a worktree or a clone.
-    fn of(folder: &Path, rule: &'static Rule, now: i64) -> Option<Self> {
-        let set = FileSet { whole: true, ..FileSet::all(folder.to_path_buf(), Way::ForGood) };
-        let (newest, repository) = (AtomicI64::new(0), AtomicBool::new(false));
-        let (set, bytes, count) = sweep::files::measure_watched(set, now, &|entry| {
-            if entry.modified > newest.load(Relaxed) {
-                newest.fetch_max(entry.modified, Relaxed);
-            }
-            if entry.name == ".git" {
-                repository.store(true, Relaxed);
-            }
-        })?;
-        let theirs = repository.into_inner() && !rule.repos;
-        (count > 0 && !theirs).then(|| Self { set, rule, bytes, count, newest: newest.into_inner() })
-    }
-}
-
-fn risk_name(risk: Risk) -> &'static str {
-    match risk {
-        Risk::Safe => "safe",
-        Risk::Costs => "costs",
-        Risk::Touchy => "touchy",
-    }
-}
-
-/// `wetterstation (Rust, Node)`
-fn title(project: &Project, parts: &[&Measured]) -> Text {
-    let kinds = |german: bool| {
-        let mut kinds: Vec<&str> = Vec::new();
-        for Measured { rule, .. } in parts {
-            let kind = rule.title_en.as_deref().filter(|_| !german).unwrap_or(&rule.title);
-            if !kinds.contains(&kind) {
-                kinds.push(kind);
-            }
-        }
-        kinds.join(", ")
-    };
-    let name = project.root.file_name().unwrap_or(project.root.as_os_str()).to_string_lossy();
-    t(&format!("{name} ({})", kinds(true)), &format!("{name} ({})", kinds(false)))
-}
-
-fn after(parts: &[&Measured]) -> Text {
-    let mut texts: Vec<&[String; 2]> = Vec::new();
-    for Measured { rule, .. } in parts {
-        if !texts.contains(&&rule.after) {
-            texts.push(&rule.after);
-        }
-    }
-    let join = |language: usize| texts.iter().map(|text| text[language].as_str()).collect::<Vec<_>>().join(" ");
-    t(&join(0), &join(1))
-}
-
-fn what(risk: Risk, days: Option<i64>) -> Text {
-    let (de, en) = match risk {
-        Risk::Safe => {
-            ("Dateien, die beim Bauen des Projekts entstanden sind.", "Files that were made when building the project.")
-        }
-        Risk::Costs => ("Geladene und gebaute Teile des Projekts.", "Downloaded and built parts of the project."),
-        Risk::Touchy => (
-            "Eine Umgebung mit installierten Paketen für dieses Projekt.",
-            "An environment with installed packages for this project.",
-        ),
-    };
-    let (since_de, since_en) = match days {
-        None => return t(de, en),
-        Some(0) => ("Am Quelltext wurde heute gearbeitet.".to_owned(), "The sources were changed today.".to_owned()),
-        Some(1) => {
-            ("Am Quelltext wurde gestern gearbeitet.".to_owned(), "The sources were changed yesterday.".to_owned())
-        }
-        Some(n) => (
-            format!("Der Quelltext ist seit {n} Tagen unverändert."),
-            format!("The sources have not changed for {n} days."),
-        ),
-    };
-    t(&format!("{de} {since_de}"), &format!("{en} {since_en}"))
-}
-
-/// The last change of a source file: everything in the project except for what was built, and except for repositories of
-/// their own (worktrees, submodules). 0 when there is no source. A change after `today` is enough to stop.
-fn sources(project: &Path, parts: &[(PathBuf, &'static Rule)], today: i64) -> i64 {
-    let newest = AtomicI64::new(0);
-    files::walk(project, &|entry: &Entry| {
-        let Some(name) = entry.name.to_str() else { return Go::Into };
-        if !entry.is_folder {
-            // The system and tools write these without anybody working on the project.
-            let noise = matches!(name, ".DS_Store" | "Thumbs.db" | "desktop.ini" | ".git") || name.ends_with(".log");
-            if !noise && !entry.is_link && entry.modified > newest.load(Relaxed) {
-                newest.fetch_max(entry.modified, Relaxed);
-            }
-            return Go::Over;
-        }
-        if newest.load(Relaxed) > today {
-            return Go::Over;
-        }
-        let path = entry.folder.join(name);
-        let out = entry.is_link
-            || NEVER.contains(&name.to_lowercase().as_str())
-            || parts.iter().any(|(part, _)| *part == path)
-            || fs::symlink_metadata(path.join(".git")).is_ok();
-        if out { Go::Over } else { Go::Into }
-    });
-    newest.into_inner()
+    false
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -675,6 +838,8 @@ mod tests {
     use crate::dev::git::sample_index;
     use crate::dev::test::{folder, plant};
     use std::collections::BTreeMap;
+
+    const DAY: i64 = 24 * 60 * 60;
 
     #[test]
     fn the_data_is_complete_and_sound() {
@@ -693,44 +858,53 @@ mod tests {
         // Names people also use for their own things need more than a marker beside them.
         let common = ["target", "build", "out", "bin", "obj", "vendor", "packages", "deps", "env", "Debug", "_build"];
         for rule in rules().iter().filter(|rule| rule.proof.is_empty()) {
+            let first = |folder: &String| folder.split('/').next().unwrap_or_default().to_owned();
             assert!(
-                !rule.folders.iter().any(|f| common.contains(&f.as_str())) || rule.title == "vcpkg",
+                !rule.folders.iter().any(|f| common.contains(&first(f).as_str())) || rule.title == "vcpkg",
                 "{}",
                 rule.title
             );
         }
     }
 
-    /// Searches a made up drive. Per folder in the findings: risk, ticked.
-    fn hunt(root: &Path, now: i64, running: &[String]) -> (BTreeMap<String, (Risk, bool)>, Vec<PathBuf>) {
+    type Found = BTreeMap<String, (Risk, bool)>;
+
+    fn search_in(root: &Path, cx: &Context, now: i64, used: &Used) -> (Vec<Finding>, Pins) {
+        let starts = Starts { then: vec![root.to_path_buf()], tops: HashSet::from([key(root)]), ..Starts::default() };
+        let (send, receive) = mpsc::channel();
+        let pins = search(cx, &starts, send).expect("in time");
+        (receive.iter().flat_map(|project| builds::findings(cx, &project, used, now)).collect(), pins)
+    }
+
+    fn fake(root: &Path) -> Context {
         let empty = root.join("nothing");
         let empty = empty.to_str().unwrap();
-        let cx = Context::fake(
-            &[("HOME", empty), ("USERPROFILE", empty), ("CARGO_HOME", ""), ("CARGO_TARGET_DIR", "")],
-            &[],
-        );
-        let starts = Starts {
-            first: Vec::new(),
-            then: vec![root.to_path_buf()],
-            never: HashSet::new(),
-            tops: HashSet::from([key(root)]),
-            profiles: HashSet::new(),
-        };
-        let (send, receive) = mpsc::channel();
-        let pins = search(&cx, &starts, send).expect("in time");
+        Context::fake(&[("HOME", empty), ("USERPROFILE", empty), ("CARGO_HOME", ""), ("CARGO_TARGET_DIR", "")], &[])
+    }
+
+    /// Searches a made up drive. Per folder in the findings: risk, ticked.
+    fn hunt(root: &Path, now: i64, used: &Used) -> Found {
         let mut found = BTreeMap::new();
-        for finding in receive.iter().flat_map(|project| measure(&cx, &project, running, now)) {
+        for finding in search_in(root, &fake(root), now, used).0 {
             for set in finding.plan_files().unwrap() {
-                assert!(set.whole && set.way == Way::ForGood);
+                assert!(set.whole && set.way == Way::ForGood && set.built.is_some());
                 let name = key(&set.folder).strip_prefix(&format!("{}/", key(root))).unwrap().to_owned();
                 assert!(found.insert(name, (finding.risk, finding.ticked)).is_none(), "twice");
             }
         }
-        (found, pins.files)
+        found
     }
 
     fn make(root: &Path, files: &[&str]) {
         files.iter().for_each(|file| plant(root, file, "x"));
+    }
+
+    fn month() -> i64 {
+        crate::journal::now() + 30 * DAY
+    }
+
+    fn all<const N: usize>(list: [(&str, (Risk, bool)); N]) -> Found {
+        list.map(|(name, state)| (name.to_owned(), state)).into()
     }
 
     #[test]
@@ -742,7 +916,7 @@ mod tests {
         );
         make(&root, &["app/web/package-lock.json", "app/web/.nvmrc", "app/web/node_modules/a/index.js"]);
         // Inside of a build folder nobody looks for projects.
-        make(&root, &["app/web/node_modules/b/Cargo.toml", "app/web/node_modules/b/target/CACHEDIR.TAG"]);
+        make(&root, &["app/web/node_modules/b/cargo.toml", "app/web/node_modules/b/target/CACHEDIR.TAG"]);
         // A worktree is a project of its own.
         make(&root, &["app/.git/worktrees/x/HEAD", "app/.trees/x/Cargo.toml", "app/.trees/x/target/CACHEDIR.TAG"]);
         let admin = root.join("app/.git/worktrees/x");
@@ -758,8 +932,6 @@ mod tests {
         // Somebody works in there.
         make(&root, &["busy/Cargo.toml", "busy/target/CACHEDIR.TAG", "busy/target/fix/.git/HEAD"]);
 
-        let month = crate::journal::now() + 30 * DAY;
-        let (found, pins) = hunt(&root, month, &[]);
         let expected = [
             ("app/.trees/x/target", (Risk::Safe, true)),
             ("app/target", (Risk::Safe, true)),
@@ -767,24 +939,188 @@ mod tests {
             ("py/.venv", (Risk::Touchy, false)),
             ("py/a/__pycache__", (Risk::Safe, true)),
         ];
-        assert_eq!(found, expected.map(|(name, state)| (name.to_owned(), state)).into());
-        let named: Vec<String> = pins.iter().map(|pin| key(pin)).collect();
+        assert_eq!(hunt(&root, month(), &Used::default()), all(expected));
+        let (findings, pins) = search_in(&root, &fake(&root), month(), &Used::default());
+        let named: Vec<String> = pins.files.iter().map(|pin| key(pin)).collect();
         let at = |file: &str| format!("{}/{file}", key(&root));
         assert!(named.contains(&at("app/web/.nvmrc")) && named.contains(&at("py/.venv/pyvenv.cfg")), "{named:?}");
+        let mut titles: Vec<String> = findings.iter().map(|finding| finding.title.en.clone()).collect();
+        titles.sort();
+        let expected = ["app (Node)", "app (Rust)", "app, Worktree x (Rust)", "py (Python environment)", "py (Python)"];
+        assert_eq!(titles, expected);
+        assert!(findings.iter().all(|f| f.what.de.contains(root.to_str().unwrap())), "every finding says where");
 
-        let in_use = [at("app/target/debug/app")];
-        assert_eq!(hunt(&root, month, &in_use).0["app/target"], (Risk::Safe, false), "a program from it runs");
+        // A program from it runs, stands in PATH, or is started as a service.
+        let app = at("app/target/debug/app");
+        let used = [
+            Used::fake(&[&app], &[], ""),
+            Used::fake(&[], &[&at("app/target/debug")], ""),
+            Used::fake(&[], &[], &format!("ExecStart={app} --serve")),
+        ];
+        for used in used {
+            assert_eq!(hunt(&root, month(), &used)["app/target"], (Risk::Safe, false));
+            assert_eq!(hunt(&root, month(), &used)["py/a/__pycache__"], (Risk::Safe, true));
+        }
     }
 
     #[test]
     fn a_project_somebody_works_on_is_not_ticked() {
         let (_dir, root) = folder();
-        make(&root, &["app/Cargo.toml", "app/target/CACHEDIR.TAG"]);
+        make(
+            &root,
+            &["app/Cargo.toml", "app/target/CACHEDIR.TAG", "backup/app/Cargo.toml", "backup/app/target/CACHEDIR.TAG"],
+        );
         let now = crate::journal::now();
         // Files in a temp folder count only after a day, so this is as young as it gets here.
         for (days, ticked) in [(2, false), (13, false), (15, true)] {
-            assert_eq!(hunt(&root, now + days * DAY, &[]).0["app/target"].1, ticked, "{days} days");
+            let found = hunt(&root, now + days * DAY, &Used::default());
+            assert_eq!(found["app/target"].1, ticked, "{days} days");
+            assert!(!found["backup/app/target"].1, "a backup is never ticked");
         }
+    }
+
+    #[test]
+    fn what_may_be_somebodys_own_is_not_taken_for_a_build() {
+        let (_dir, root) = folder();
+        // Exactly the folder CMake was set up in, not the one above it with the scripts and keys.
+        make(
+            &root,
+            &["cm/CMakeLists.txt", "cm/build/release.sh", "cm/build/signing/notes.txt", "cm/build/x64/CMakeCache.txt"],
+        );
+        make(&root, &["cm/build/x64/_deps/fmt-src/.git/HEAD", "cm/build/fix/.git/HEAD", "cm/build/fix/uncommitted.c"]);
+        // A clone somebody made, not one of CMake
+        make(&root, &["cn/CMakeLists.txt", "cn/build/CMakeCache.txt", "cn/build/fix/.git/HEAD"]);
+        // No proof in one, a database in the other
+        make(&root, &["net/a.csproj", "net/bin/Debug/my/notes.txt", "net/bin/Release/net8.0/a.deps.json"]);
+        make(
+            &root,
+            &["db/a.csproj", "db/bin/Debug/net8.0/a.dll", "db/bin/Debug/net8.0/a.pdb", "db/bin/Debug/net8.0/app.db"],
+        );
+        // The only place that knows which servers run
+        plant(&root, "tg/.terragrunt-cache/a/b/terraform.tfstate", r#"{"version":4,"resources":[{"type":"x"}]}"#);
+        plant(&root, "th/.terragrunt-cache/a/b/terraform.tfstate", r#"{"version":4,"resources":[]}"#);
+        make(&root, &["tg/terragrunt.hcl", "th/terragrunt.hcl", "tf/main.tf", "tf/.terraform/x"]);
+        plant(&root, "tf/.terraform/environment", "prod");
+        // Nobody can say what Jujutsu keeps.
+        make(&root, &["jj/.jj/x", "jj/a.vcxproj", "jj/Release/a.tlog/x", "jj/Release/a.exe"]);
+        let expected = [
+            ("cm/build/x64", (Risk::Safe, true)),
+            ("net/bin/release", (Risk::Safe, true)),
+            ("db/bin/debug", (Risk::Touchy, false)),
+            ("th/.terragrunt-cache", (Risk::Costs, false)),
+            ("tf/.terraform", (Risk::Touchy, false)),
+            ("jj/release", (Risk::Safe, false)),
+        ];
+        let found = hunt(&root, month(), &Used::default());
+        assert_eq!(
+            found.into_iter().map(|(name, state)| (name.to_lowercase(), state)).collect::<Found>(),
+            all(expected)
+        );
+    }
+
+    #[test]
+    fn what_a_program_wrote_after_the_build_is_noticed() {
+        let (_dir, root) = folder();
+        make(&root, &["net/a.csproj", "net/bin/Debug/a.dll", "net/bin/Debug/a.pdb", "net/bin/Debug/a.log"]);
+        assert_eq!(hunt(&root, month(), &Used::default())["net/bin/debug"].0, Risk::Safe);
+        let later = std::time::SystemTime::now() + Duration::from_secs(60 * 60);
+        crate::journal::write_fixture_at(&root.join("net/bin/Debug/saves.json"), "x", later);
+        assert_eq!(hunt(&root, month(), &Used::default())["net/bin/debug"].0, Risk::Touchy);
+    }
+
+    #[test]
+    fn a_finished_program_is_not_taken_for_a_project() {
+        let (_dir, root) = folder();
+        make(&root, &["tool/app/package-lock.json", "tool/app/node_modules/a/index.js"]);
+        make(&root, &["mine/.vscode/settings.json", "mine/web/package-lock.json", "mine/web/node_modules/a/index.js"]);
+        let expected =
+            [("tool/app/node_modules", (Risk::Touchy, false)), ("mine/web/node_modules", (Risk::Costs, false))];
+        assert_eq!(hunt(&root, month(), &Used::default()), all(expected));
+        // Caches of npm, whatever drive they were moved to
+        make(&root, &["npm/_npx/05ee/package-lock.json", "npm/_npx/05ee/node_modules/a/index.js"]);
+        assert_eq!(hunt(&root, month(), &Used::default()).len(), 2);
+    }
+
+    #[test]
+    fn what_belongs_together_is_one_finding() {
+        let (_dir, root) = folder();
+        make(
+            &root,
+            &["shop/.git/HEAD", "shop/pnpm-lock.yaml", "shop/node_modules/a/x.js", "shop/client/node_modules/a/x.js"],
+        );
+        make(
+            &root,
+            &["shop/packages/a/b/node_modules/c/x.js", "shop/backend/Cargo.toml", "shop/backend/target/CACHEDIR.TAG"],
+        );
+        make(&root, &["maven/pom.xml", "maven/a/pom.xml", "maven/a/target/classes/A.class", "maven/b/pom.xml"]);
+        make(&root, &["maven/b/target/classes/B.class", "other/pom.xml", "other/target/classes/C.class"]);
+        // Two with the same name
+        make(
+            &root,
+            &[
+                "x/backend/Cargo.toml",
+                "x/backend/target/CACHEDIR.TAG",
+                "y/backend/Cargo.toml",
+                "y/backend/target/CACHEDIR.TAG",
+            ],
+        );
+        let (findings, _) = search_in(&root, &fake(&root), month(), &Used::default());
+        let mut rows: Vec<_> = findings.iter().map(|f| (f.title.de.as_str(), f.parts.len())).collect();
+        rows.sort();
+        assert_eq!(
+            rows,
+            [
+                ("maven (Maven)", 2),
+                ("other (Maven)", 1),
+                ("shop (Node)", 3),
+                ("shop (Rust)", 1),
+                ("x: backend (Rust)", 1),
+                ("y: backend (Rust)", 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_settings_of_cargo_lead_to_other_build_folders() {
+        let (_dir, root) = folder();
+        let tag =
+            "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n";
+        make(&root, &["app/Cargo.toml", "app/out/a", "far/Cargo.toml", "own/Cargo.toml", "own/data/notes.txt"]);
+        plant(&root, "app/.cargo/config.toml", "[build]\ntarget-dir = \"out/rust\"");
+        plant(&root, "app/out/rust/CACHEDIR.TAG", tag);
+        plant(&root, "far/.cargo/config.toml", "[build]\ntarget-dir = \"../shared\"");
+        plant(&root, "shared/CACHEDIR.TAG", tag);
+        plant(&root, "own/.cargo/config.toml", "[build]\ntarget-dir = \"data\"");
+        let found = hunt(&root, month(), &Used::default());
+        // Nobody knows when a shared one is quiet.
+        assert_eq!(found, all([("app/out/rust", (Risk::Safe, true)), ("shared", (Risk::Safe, false))]));
+    }
+
+    #[test]
+    fn a_folder_with_two_names_is_found_once() {
+        let (_dir, root) = folder();
+        make(&root, &["un/ProjectSettings/ProjectVersion.txt", "un/A.csproj", "un/obj/project.assets.json"]);
+        let found = hunt(&root, month(), &Used::default());
+        // Unity writes `Obj`, .NET `obj`. For Windows that is the same folder, and the first rule takes it.
+        let expected = (Risk::Safe, true);
+        assert_eq!(
+            found.into_iter().map(|(name, state)| (name.to_lowercase(), state)).collect::<Found>(),
+            all([("un/obj", expected)])
+        );
+    }
+
+    #[test]
+    fn right_before_deleting_everything_is_looked_at_again() {
+        let (_dir, root) = folder();
+        make(&root, &["app/Cargo.toml", "app/target/CACHEDIR.TAG", "app/target/a"]);
+        let (findings, _) = search_in(&root, &fake(&root), month(), &Used::default());
+        let sets = findings[0].plan_files().unwrap();
+        assert_eq!(builds::unchanged(sets), Ok(()));
+        let mut older = sets.to_vec();
+        older[0].built.as_mut().unwrap().newest -= 60;
+        assert!(builds::unchanged(&older).is_err(), "somebody has built meanwhile");
+        make(&root, &["app/target/fix/.git/HEAD"]);
+        assert!(builds::unchanged(sets).is_err(), "somebody put a worktree there");
     }
 
     #[test]
@@ -795,5 +1131,6 @@ mod tests {
         let (fixed, others) = mounted(table);
         assert_eq!(fixed, ["/", "/mnt/my data", "/home"].map(PathBuf::from));
         assert_eq!(others, ["/proc", "/boot/efi", "/mnt/nas", "/snap/x", "/media/me/stick"].map(PathBuf::from));
+        assert_eq!(mounted("overlay / overlay rw 0 0").0, [PathBuf::from("/")], "in a container");
     }
 }

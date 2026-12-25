@@ -71,30 +71,37 @@ fn compact(path: &Path, progress: &Progress) -> io::Result<u64> {
         )
     })?;
     let disk = Open(handle);
-    // Windows writes to it until the work is done. This function does not return before that.
-    let work = Box::new(OVERLAPPED::default());
-    // SAFETY: the handle is open, and `work` stays in its place until the loop below has seen the end.
-    let started = unsafe { CompactVirtualDisk(disk.0, COMPACT_VIRTUAL_DISK_FLAG_NONE, None, Some(&*work)) };
-    if started != ERROR_IO_PENDING {
-        done(started)?;
-    } else {
-        loop {
-            let mut state = VIRTUAL_DISK_PROGRESS::default();
-            // SAFETY: handle and `work` belong to the running work, `state` is valid memory for the answer.
-            done(unsafe { GetVirtualDiskOperationProgress(disk.0, &*work, &mut state) })?;
-            if state.OperationStatus != ERROR_IO_PENDING.0 {
-                done(WIN32_ERROR(state.OperationStatus))?;
-                break;
-            }
-            if progress.flag().load(Ordering::Relaxed) {
-                // SAFETY: as above. The loop goes on until Windows says that it has stopped.
-                let _ = unsafe { CancelIoEx(disk.0, Some(&*work)) };
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    }
+    // Windows writes to it until the work is done, so nobody but Windows holds it meanwhile.
+    let work = Box::into_raw(Box::new(OVERLAPPED::default()));
+    // SAFETY: the handle is open, and `work` stays valid until it is given back below.
+    let started = unsafe { CompactVirtualDisk(disk.0, COMPACT_VIRTUAL_DISK_FLAG_NONE, None, Some(work)) };
+    let ended = if started == ERROR_IO_PENDING { wait(&disk, work, progress)? } else { started };
+    // SAFETY: made by `into_raw` above. Windows has said that the work is over, so this is the only pointer left.
+    drop(unsafe { Box::from_raw(work) });
+    done(ended)?;
     drop(disk);
     Ok(before.saturating_sub(fs::metadata(path)?.len()))
+}
+
+/// Waits for the end and says how it went. An error means that Windows no longer tells about the work. It may go on then, so
+/// `work` must never be given back: these few bytes stay behind.
+fn wait(disk: &Open, work: *mut OVERLAPPED, progress: &Progress) -> io::Result<WIN32_ERROR> {
+    loop {
+        let mut state = VIRTUAL_DISK_PROGRESS::default();
+        // SAFETY: handle and `work` belong to the running work, `state` is valid memory for the answer.
+        let asked = unsafe { GetVirtualDiskOperationProgress(disk.0, work, &mut state) };
+        if asked == ERROR_SUCCESS && state.OperationStatus != ERROR_IO_PENDING.0 {
+            return Ok(WIN32_ERROR(state.OperationStatus));
+        }
+        if asked != ERROR_SUCCESS || progress.flag().load(Ordering::Relaxed) {
+            // SAFETY: as above. The loop goes on until Windows says that it has stopped.
+            let _ = unsafe { CancelIoEx(disk.0, Some(work)) };
+        }
+        if asked != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(asked.0 as i32));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[cfg(test)]
@@ -170,6 +177,16 @@ mod tests {
         assert_eq!(outcome.open, None);
         assert!(outcome.bytes >= 39 * MB, "{} of {before}", outcome.bytes);
         assert_eq!(fs::metadata(&path).unwrap().len(), before - outcome.bytes);
+    }
+
+    #[test]
+    fn when_windows_no_longer_tells_the_memory_is_not_given_back() {
+        // A handle that is no disk: the very first question fails.
+        let file = Open(HANDLE::default());
+        let work = Box::into_raw(Box::new(OVERLAPPED::default()));
+        assert!(wait(&file, work, &Progress::new()).is_err());
+        // SAFETY: still valid, nobody freed it. There never was any work, so it can go now.
+        drop(unsafe { Box::from_raw(work) });
     }
 
     #[test]

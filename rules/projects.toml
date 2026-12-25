@@ -1,14 +1,20 @@
-# Build and cache folders of projects. Read by crates/core/src/dev/projects.rs.
+# Build and cache folders of projects. Read by crates/core/src/dev/projects.rs and builds.rs.
 #
-# marker   One of these lies in the project folder (`*` and subfolders allowed, `../` looks further up). Required.
-# folders  These folders beside it go, as a whole. `**/name` means anywhere in the project.
+# marker   One of these lies in the project folder (`*` and subfolders allowed). `^/name` also counts in every folder above,
+#          up to the top of the repository. Required.
+# folders  These folders beside it go, as a whole. `**/name` means anywhere in the project. The first one that fits wins,
+#          so a folder that may hold other things stands before the ones below it only with its own proof.
 # proof    One of these must lie in the folder that goes. Without proof the marker alone has to be enough.
+# products Endings of what the build makes. Anything else that was written after the last build belongs to a program that
+#          was started there: then the folder is touchy.
 # busy     While one of these programs runs, nothing is deleted (names without .exe).
-# repos    The tool itself puts Git repositories in there. Otherwise a folder with a repository inside is never offered.
+# repos    Folders in it where the tool itself puts Git repositories. With one anywhere else nothing is offered.
+# shipped  Finished programs come with this folder too. Without Git or an editor around it, it is touchy.
 # risk     safe: the next build or start makes it again by itself. Only this is ever ticked, after 14 quiet days.
 #          costs: has to be installed, downloaded or built by hand before the project runs again.
 #          touchy: may hold something of your own.
-# The first rule that takes a folder wins.
+# The first rule that takes a folder wins. A folder with a database in it is always touchy, and one with the state of
+# Terraform is never offered.
 
 [[project]]
 title = "Rust"
@@ -21,9 +27,10 @@ after = ["Der nächste Build kompiliert das Projekt komplett neu und dauert län
 
 [[project]]
 title = "Node"
-# Only beside a lock file: a finished program may come with node_modules too, and would not run without it.
-marker = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb", "../../package-lock.json", "../../yarn.lock", "../../pnpm-lock.yaml", "../../bun.lock"]
+# Only with a lock file: without one nobody can install the same again.
+marker = ["^/package-lock.json", "^/npm-shrinkwrap.json", "^/yarn.lock", "^/pnpm-lock.yaml", "^/bun.lock", "^/bun.lockb"]
 folders = ["node_modules"]
+shipped = true
 risk = "costs"
 after = ["Vor dem nächsten Start müssen die Pakete neu installiert werden, zum Beispiel mit „npm install“.", "Before the next start the packages must be installed again, for example with “npm install”."]
 
@@ -133,7 +140,7 @@ title = ".NET"
 marker = ["*.csproj", "*.fsproj", "*.vbproj"]
 folders = ["obj"]
 proof = ["project.assets.json", "*.nuget.g.props", "*.nuget.dgspec.json", "Debug", "Release"]
-busy = ["msbuild"]
+busy = ["dotnet", "msbuild"]
 risk = "safe"
 after = ["Der nächste Build erzeugt den Ordner neu.", "The next build creates the folder again."]
 
@@ -141,7 +148,9 @@ after = ["Der nächste Build erzeugt den Ordner neu.", "The next build creates t
 title = ".NET"
 marker = ["*.csproj", "*.fsproj", "*.vbproj"]
 folders = ["bin/Debug", "bin/Release", "bin/x64/Debug", "bin/x64/Release"]
-busy = ["msbuild"]
+proof = ["*.pdb", "*.deps.json", "*/*.pdb", "*/*.deps.json", "*/*/*.pdb", "*/*/*.deps.json"]
+products = [".dll", ".exe", ".pdb", ".deps.json", ".runtimeconfig.json", ".runtimeconfig.dev.json", ".endpoints.json", ".runtime.json", ".xml"]
+busy = ["dotnet", "msbuild"]
 risk = "safe"
 after = ["Der nächste Build erzeugt die Programme neu.", "The next build creates the programs again."]
 
@@ -150,15 +159,15 @@ title = "NuGet"
 marker = ["*.sln", "*.slnx"]
 folders = ["packages"]
 proof = ["repositories.config", "*/*.nupkg"]
-busy = ["msbuild"]
+busy = ["dotnet", "msbuild"]
 risk = "costs"
 after = ["„nuget restore“ lädt die Pakete neu.", "“nuget restore” loads the packages again."]
 
 [[project]]
 title = "Visual C++"
 marker = ["*.vcxproj"]
-folders = ["Debug", "Release", "x64", "ARM64", "Win32"]
-proof = ["*.tlog", "*/*.tlog", "*/*/*.tlog"]
+folders = ["Debug", "Release", "x64/Debug", "x64/Release", "ARM64/Debug", "ARM64/Release", "Win32/Debug", "Win32/Release", "*/x64/Debug", "*/x64/Release"]
+proof = ["*.tlog", "*/*.tlog"]
 busy = ["msbuild", "cl"]
 risk = "safe"
 after = ["Der nächste Build erzeugt alles neu.", "The next build creates everything again."]
@@ -168,6 +177,7 @@ title = "Maven"
 marker = ["pom.xml"]
 folders = ["target"]
 proof = ["classes", "test-classes", "maven-status", "maven-archiver", "surefire-reports", "generated-sources"]
+busy = ["java"]
 risk = "safe"
 after = ["Der nächste Maven-Lauf baut das Projekt neu.", "The next Maven run builds the project again."]
 
@@ -175,7 +185,8 @@ after = ["Der nächste Maven-Lauf baut das Projekt neu.", "The next Maven run bu
 title = "Gradle"
 marker = ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]
 folders = ["build"]
-proof = ["classes", "libs", "tmp", "intermediates", "generated", "resources", "kotlin", "outputs", "reports"]
+proof = ["classes", "intermediates", "kotlin", "tmp", "reports/problems"]
+busy = ["java"]
 risk = "safe"
 after = ["Der nächste Gradle-Lauf baut das Projekt neu.", "The next Gradle run builds the project again."]
 
@@ -183,14 +194,16 @@ after = ["Der nächste Gradle-Lauf baut das Projekt neu.", "The next Gradle run 
 title = "Gradle"
 marker = ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]
 folders = [".gradle", ".kotlin", ".cxx", ".externalNativeBuild"]
+busy = ["java"]
 risk = "safe"
 after = ["Der nächste Gradle-Lauf prüft alles neu.", "The next Gradle run checks everything again."]
 
 [[project]]
 title = "Scala (sbt)"
 marker = ["build.sbt"]
-folders = ["target", "project/target", "project/project"]
-proof = ["streams", "scala-*", "global-logging", "target", "config-classes", "task-temp-directory"]
+folders = ["target", "project/target", "project/project/target"]
+proof = ["streams", "scala-*", "global-logging", "config-classes", "task-temp-directory"]
+busy = ["java"]
 risk = "safe"
 after = ["Der nächste sbt-Lauf baut das Projekt neu.", "The next sbt run builds the project again."]
 
@@ -199,6 +212,7 @@ title = "Scala (Mill)"
 marker = ["build.mill", "build.mill.scala", "build.sc"]
 folders = ["out"]
 proof = ["mill-*"]
+busy = ["java", "mill"]
 risk = "safe"
 after = ["Der nächste Mill-Lauf baut das Projekt neu.", "The next Mill run builds the project again."]
 
@@ -206,6 +220,7 @@ after = ["Der nächste Mill-Lauf baut das Projekt neu.", "The next Mill run buil
 title = "Clojure"
 marker = ["deps.edn", "shadow-cljs.edn"]
 folders = [".cpcache", ".shadow-cljs"]
+busy = ["java"]
 risk = "safe"
 after = ["Der nächste Start rechnet die Abhängigkeiten neu aus.", "The next start works out the dependencies again."]
 
@@ -214,16 +229,19 @@ title = "Clojure (Leiningen)"
 marker = ["project.clj"]
 folders = ["target"]
 proof = ["classes", "stale", "default", "base+system+user+dev"]
+busy = ["java"]
 risk = "safe"
 after = ["Der nächste Lauf baut das Projekt neu.", "The next run builds the project again."]
 
 [[project]]
 title = "CMake"
 marker = ["CMakeLists.txt"]
-folders = ["build", "build-*", "build_*", "cmake-build-*", "out", "_build", "builds"]
-proof = ["CMakeCache.txt", "*/CMakeCache.txt", "*/*/CMakeCache.txt"]
+# Exactly the folder CMake was set up in, never the one above it: `build` may hold scripts and keys of your own.
+folders = ["build", "build-*", "build_*", "cmake-build-*", "out", "_build", "builds", "build/*", "_build/*", "builds/*", "out/*", "build/*/*", "out/build/*"]
+proof = ["CMakeCache.txt"]
 busy = ["cmake", "ninja"]
-repos = true
+# FetchContent and ExternalProject
+repos = ["_deps/*-src", "*-prefix/src/*", "CMakeFiles/git-data"]
 risk = "safe"
 after = ["Der nächste Build richtet alles neu ein und kompiliert von vorn.", "The next build sets everything up again and compiles from scratch."]
 
@@ -257,7 +275,7 @@ title = "vcpkg"
 marker = [".vcpkg-root"]
 folders = ["buildtrees", "packages", "downloads"]
 busy = ["vcpkg"]
-repos = true
+repos = ["git-tmp", "versioning_*", "*/src/*"]
 risk = "costs"
 after = ["vcpkg lädt und baut Pakete bei Bedarf neu. Installierte Bibliotheken bleiben.", "vcpkg loads and builds packages again when needed. Installed libraries stay."]
 
@@ -266,7 +284,7 @@ title = "Unity"
 marker = ["ProjectSettings/ProjectVersion.txt"]
 folders = ["Library", "Temp", "Obj", "Logs"]
 busy = ["unity"]
-repos = true
+repos = ["PackageCache/*"]
 risk = "costs"
 after = ["Unity importiert beim nächsten Öffnen alles neu. Das kann bei großen Projekten sehr lange dauern.", "Unity imports everything again on the next open. With large projects this can take very long."]
 
@@ -315,7 +333,8 @@ title = "PHP Composer"
 marker = ["composer.lock"]
 folders = ["vendor"]
 proof = ["composer/installed.json"]
-repos = true
+shipped = true
+repos = ["*/*"]
 risk = "costs"
 after = ["Vor dem nächsten Start müssen die Pakete mit „composer install“ neu geladen werden.", "Before the next start the packages must be loaded again with “composer install”."]
 
@@ -324,7 +343,7 @@ title = "Ruby Bundler"
 marker = ["Gemfile.lock"]
 folders = ["vendor/bundle"]
 proof = ["ruby"]
-repos = true
+repos = ["ruby/*/bundler/gems/*", "ruby/*/cache/bundler/git/*"]
 risk = "costs"
 after = ["Vor dem nächsten Start müssen die Gems mit „bundle install“ neu geladen werden.", "Before the next start the gems must be loaded again with “bundle install”."]
 
@@ -348,7 +367,7 @@ title = "Elixir Mix"
 marker = ["mix.lock"]
 folders = ["deps"]
 proof = ["*/mix.exs", "*/rebar.config"]
-repos = true
+repos = ["*"]
 risk = "costs"
 after = ["„mix deps.get“ lädt die Pakete neu.", "“mix deps.get” loads the packages again."]
 
@@ -357,7 +376,7 @@ title = "Erlang rebar3"
 marker = ["rebar.config"]
 folders = ["_build"]
 proof = ["default"]
-repos = true
+repos = ["*/lib/*", "*/plugins/*"]
 risk = "costs"
 after = ["Der nächste Lauf lädt die Pakete und kompiliert neu.", "The next run loads the packages and compiles again."]
 
@@ -372,7 +391,7 @@ after = ["„stack build“ baut das Projekt neu.", "“stack build” builds th
 title = "Haskell Cabal"
 marker = ["*.cabal", "cabal.project"]
 folders = ["dist-newstyle"]
-repos = true
+repos = ["src/*"]
 risk = "safe"
 after = ["„cabal build“ baut das Projekt neu.", "“cabal build” builds the project again."]
 
@@ -395,7 +414,7 @@ after = ["Der nächste Build kompiliert neu.", "The next build compiles again."]
 title = "Swift"
 marker = ["Package.swift"]
 folders = [".build"]
-repos = true
+repos = ["checkouts/*", "repositories/*"]
 risk = "safe"
 after = ["„swift build“ lädt die Pakete und baut neu.", "“swift build” loads the packages and builds again."]
 
@@ -417,7 +436,7 @@ after = ["Der nächste Build kompiliert neu.", "The next build compiles again."]
 title = "PlatformIO"
 marker = ["platformio.ini"]
 folders = [".pio"]
-repos = true
+repos = ["libdeps/*/*"]
 risk = "costs"
 after = ["Der nächste Build lädt die Bibliotheken und kompiliert neu.", "The next build loads the libraries and compiles again."]
 
@@ -466,7 +485,7 @@ after = ["Python legt die Dateien beim nächsten Start neu an.", "Python creates
 title = "Python"
 marker = ["setup.py", "pyproject.toml"]
 folders = ["build"]
-proof = ["bdist.*", "lib", "lib.*"]
+proof = ["bdist.*", "lib.*", "temp.*"]
 risk = "safe"
 after = ["Der nächste Build des Pakets erzeugt den Ordner neu.", "The next build of the package creates the folder again."]
 
@@ -482,7 +501,7 @@ after = ["Der nächste Lauf baut die Dokumentation neu.", "The next run builds t
 title = "Terraform"
 marker = [".terraform.lock.hcl", "*.tf"]
 folders = [".terraform"]
-repos = true
+repos = ["modules/*"]
 risk = "costs"
 after = ["„terraform init“ lädt die Plugins neu. Angaben zum Backend, die nicht im Projekt stehen, müssen Sie neu machen.", "“terraform init” loads the plugins again. Backend settings that are not in the project have to be given again."]
 
@@ -490,7 +509,7 @@ after = ["„terraform init“ lädt die Plugins neu. Angaben zum Backend, die n
 title = "Terragrunt"
 marker = ["terragrunt.hcl", "root.hcl"]
 folders = [".terragrunt-cache"]
-repos = true
+repos = ["*/*"]
 risk = "costs"
 after = ["Der nächste Lauf lädt Module und Plugins neu.", "The next run loads modules and plugins again."]
 
@@ -519,5 +538,6 @@ after = ["Der nächste Deploy erzeugt den Ordner neu.", "The next deploy creates
 title = "SonarScanner"
 marker = ["sonar-project.properties", "pom.xml", "build.gradle", "*.sln"]
 folders = [".scannerwork"]
+busy = ["java"]
 risk = "safe"
 after = ["Der nächste Scan erzeugt den Ordner neu.", "The next scan creates the folder again."]

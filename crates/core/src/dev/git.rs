@@ -3,7 +3,8 @@
 //!
 //! Format: https://git-scm.com/docs/index-format
 
-use super::paths::read;
+use super::paths::{is_local, read};
+use crate::context::Context;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,28 +24,48 @@ pub(super) struct Repos {
 pub(super) enum Tracked {
     Yes,
     No,
-    /// Mercurial, Subversion, or an index nobody here understands
+    /// Another version control, or an index nobody here understands
     Unknown,
+}
+
+/// What other version controls leave at the top of a folder they look after. Nobody here can ask them. Jujutsu comes
+/// before Git: it may use a repository of Git and leave the index there behind.
+const OTHERS: &[&str] =
+    &[".jj", ".hg", ".svn", ".bzr", "_darcs", ".pijul", ".fslckout", "_FOSSIL_", ".plastic", ".p4config", "CVS"];
+
+/// Does a file or folder with this name say so?
+pub(super) fn is_mark(name: &str) -> bool {
+    name == ".git" || OTHERS.contains(&name)
+}
+
+/// The version control that looks after this folder, if it does so right here.
+fn at_top(cx: &Context, folder: &Path) -> Option<Tracked> {
+    let listing = cx.listing(folder);
+    if listing.iter().any(|entry| OTHERS.iter().any(|other| entry.name == *other)) {
+        return Some(Tracked::Unknown);
+    }
+    listing.iter().any(|entry| entry.name == ".git").then_some(Tracked::No)
+}
+
+pub(super) fn is_root(cx: &Context, folder: &Path) -> bool {
+    at_top(cx, folder).is_some()
 }
 
 impl Repos {
     /// Does the repository around `folder` keep track of the folder or of anything in it? A folder outside of any
     /// repository is not tracked.
-    pub fn tracked(&self, folder: &Path) -> Tracked {
+    pub fn tracked(&self, cx: &Context, folder: &Path) -> Tracked {
         let Some(parent) = folder.parent() else { return Tracked::Unknown };
-        for root in parent.ancestors() {
-            if fs::symlink_metadata(root.join(".git")).is_ok() {
-                let index = self.index(root);
-                let Some(names) = index.as_ref() else { return Tracked::Unknown };
-                let Ok(inside) = folder.strip_prefix(root) else { return Tracked::Unknown };
-                let wanted = comparable(inside.to_string_lossy().replace('\\', "/").into_bytes());
-                return if holds(names, &wanted) { Tracked::Yes } else { Tracked::No };
-            }
-            if [".hg", ".svn"].iter().any(|other| root.join(other).is_dir()) {
-                return Tracked::Unknown;
-            }
+        let Some((root, kind)) = parent.ancestors().find_map(|root| Some((root, at_top(cx, root)?))) else {
+            return Tracked::No;
+        };
+        if kind == Tracked::Unknown {
+            return kind;
         }
-        Tracked::No
+        let index = self.index(root);
+        let Some(names) = index.as_ref() else { return Tracked::Unknown };
+        let Ok(inside) = folder.strip_prefix(root) else { return Tracked::Unknown };
+        if holds(names, &comparable(name_of(inside))) { Tracked::Yes } else { Tracked::No }
     }
 
     fn index(&self, root: &Path) -> Arc<Index> {
@@ -55,6 +76,14 @@ impl Repos {
         self.read.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf(), Arc::clone(&names));
         names
     }
+}
+
+/// A path as Git writes it. On Linux a name is only bytes, whatever they mean.
+fn name_of(inside: &Path) -> Vec<u8> {
+    #[cfg(unix)]
+    return std::os::unix::ffi::OsStrExt::as_bytes(inside.as_os_str()).to_vec();
+    #[cfg(windows)]
+    inside.to_string_lossy().replace('\\', "/").into_bytes()
 }
 
 /// Windows does not care about case, so a folder `Build` can be tracked as `build`.
@@ -82,13 +111,7 @@ fn holds(names: &[Vec<u8>], folder: &[u8]) -> bool {
 /// be read.
 fn load(root: &Path) -> Index {
     let dot = root.join(".git");
-    // In a worktree and in a submodule `.git` is a file that names the real folder.
-    let folder = if fs::metadata(&dot).ok()?.is_dir() {
-        dot
-    } else {
-        let text = read(&dot)?;
-        root.join(text.strip_prefix("gitdir:")?.trim())
-    };
+    let folder = if fs::symlink_metadata(&dot).ok()?.is_dir() { dot } else { elsewhere(root)? };
     if !folder.join("HEAD").is_file() {
         return None;
     }
@@ -99,12 +122,48 @@ fn load(root: &Path) -> Index {
     };
     // The settings of a worktree lie in the folder of its repository.
     let common = read(&folder.join("commondir")).map_or(folder.clone(), |common| folder.join(common.trim()));
+    if !is_local(&common) {
+        return None;
+    }
     let settings = read(&common.join("config")).unwrap_or_default().to_ascii_lowercase();
     let sha256 = settings.lines().any(|line| line.replace(' ', "").trim() == "objectformat=sha256");
     let mut names = names(&bytes, if sha256 { 32 } else { 20 })?;
     names.iter_mut().for_each(|name| *name = comparable(std::mem::take(name)));
     names.sort_unstable();
     Some(names)
+}
+
+/// In a worktree and in a submodule `.git` is a file that names the real folder. Anybody can write such a file, so it
+/// may lead to a server. A link instead of a file is not followed for the same reason.
+fn elsewhere(root: &Path) -> Option<PathBuf> {
+    let dot = root.join(".git");
+    if !fs::symlink_metadata(&dot).ok()?.is_file() {
+        return None;
+    }
+    let folder = root.join(read(&dot).ok()?.strip_prefix("gitdir:")?.trim());
+    is_local(&folder).then_some(folder)
+}
+
+/// A name people know this checkout by: `shop`, for a worktree `shop, Worktree fix-7`, for a submodule `shop: sub`.
+pub(super) fn title(root: &Path) -> String {
+    let name = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+    let own = name(root);
+    // `/x/shop/.git/worktrees/fix-7`, or `/x/shop.git/worktrees/fix-7` without a checkout
+    let Some(folder) = elsewhere(root) else { return own };
+    let above: Vec<&Path> = folder.ancestors().collect();
+    let owner = |repository: &Path| match name(repository) {
+        dot if dot == ".git" => repository.parent().map(name),
+        bare => Some(bare.trim_end_matches(".git").to_owned()),
+    };
+    for (at, part) in above.iter().enumerate() {
+        let Some(owner) = above.get(at + 1).and_then(|repository| owner(repository)) else { break };
+        match name(part).as_str() {
+            "worktrees" => return format!("{owner}, Worktree {own}"),
+            "modules" => return format!("{owner}: {own}"),
+            _ => {}
+        }
+    }
+    own
 }
 
 fn number(bytes: &[u8], at: usize) -> Option<u32> {
@@ -191,6 +250,11 @@ mod tests {
     use super::*;
     use crate::journal::write_fixture;
 
+    /// With nothing in memory
+    fn tracked(folder: &Path) -> Tracked {
+        Repos::default().tracked(&Context::new(), folder)
+    }
+
     #[test]
     fn both_kinds_of_index_are_read() {
         let files = ["Cargo.toml", "build/keep.txt", "src/lib.rs", "src/main.rs", "sub"];
@@ -222,11 +286,50 @@ mod tests {
         write_fixture(&admin.join("commondir"), "../..");
         write_fixture(&admin.join("index"), &text);
         write_fixture(&tree.join(".git"), &format!("gitdir: {}\n", admin.display()));
-        let repos = Repos::default();
-        assert_eq!(repos.tracked(&main.join("dist")), Tracked::No, "nothing added yet");
-        assert_eq!(repos.tracked(&tree.join("dist")), Tracked::Yes);
-        assert_eq!(repos.tracked(&tree.join("target")), Tracked::No);
+        let (repos, cx) = (Repos::default(), Context::new());
+        assert_eq!(repos.tracked(&cx, &main.join("dist")), Tracked::No, "nothing added yet");
+        assert_eq!(repos.tracked(&cx, &tree.join("dist")), Tracked::Yes);
+        assert_eq!(repos.tracked(&cx, &tree.join("target")), Tracked::No);
+        assert_eq!((title(&main).as_str(), title(&tree).as_str()), ("main", "main, Worktree tree"));
         write_fixture(&tree.join(".git"), "gitdir: /nowhere/at/all");
-        assert_eq!(Repos::default().tracked(&tree.join("target")), Tracked::Unknown, "a copy without its repository");
+        assert_eq!(tracked(&tree.join("target")), Tracked::Unknown, "a copy without its repository");
+    }
+
+    #[test]
+    fn a_repository_on_a_server_is_never_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let began = std::time::Instant::now();
+        // An address nobody answers at. Windows would wait for many seconds, and then name its user.
+        for far in ["//192.0.2.1/share/x", r"\\?\UNC\192.0.2.1\share\x", r"\\192.0.2.1\share\x"] {
+            write_fixture(&dir.path().join(".git"), &format!("gitdir: {far}\n"));
+            assert_eq!(tracked(&dir.path().join("target")), Tracked::Unknown, "{far}");
+        }
+        let near = dir.path().join("near");
+        write_fixture(&dir.path().join(".git"), &format!("gitdir: {}\n", near.display()));
+        fs::create_dir_all(&near).unwrap();
+        write_fixture(&near.join("HEAD"), "ref: refs/heads/main");
+        write_fixture(&near.join("index"), &String::from_utf8(sample_index(2, &["a"])).unwrap());
+        write_fixture(&near.join("commondir"), "//192.0.2.1/share");
+        let expected = if cfg!(windows) { Tracked::Unknown } else { Tracked::No };
+        assert_eq!(tracked(&dir.path().join("target")), expected);
+        assert!(began.elapsed().as_secs() < 5, "somebody was asked");
+    }
+
+    #[test]
+    fn other_version_controls_are_never_guessed_about() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".git")).unwrap();
+        write_fixture(&dir.path().join(".git/HEAD"), "ref: refs/heads/main");
+        assert_eq!(tracked(&dir.path().join("target")), Tracked::No);
+        fs::create_dir_all(dir.path().join(".jj")).unwrap();
+        assert_eq!(tracked(&dir.path().join("target")), Tracked::Unknown, "Jujutsu on top of Git");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_no_utf_8_is_compared_byte_by_byte() {
+        use std::os::unix::ffi::OsStrExt;
+        let name = Path::new(std::ffi::OsStr::from_bytes(b"caf\xe9/build"));
+        assert!(holds(&[b"caf\xe9/build/keep.txt".to_vec()], &comparable(name_of(name))));
     }
 }

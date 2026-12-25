@@ -56,12 +56,26 @@ pub struct FileSet {
     pub whole: bool,
     pub older_than_days: Option<u32>,
     pub way: Way,
+    /// Only for build folders of projects
+    pub built: Option<Built>,
+}
+
+/// The folder carries the marks of the tool that built it. So it may go as a whole, also in a library, but only while it
+/// is what the search saw: `sweep` asks `dev::unchanged` right before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Built {
+    /// The last change of a file in it, in Unix seconds, and how many files there were
+    pub newest: i64,
+    pub count: u64,
+    /// Where in it the tool itself puts Git repositories. One in any other place belongs to somebody.
+    pub repos: &'static [String],
 }
 
 impl FileSet {
     /// Everything in a folder with all subfolders. The folder itself stays. Start from here and change fields.
     pub(crate) fn all(folder: PathBuf, way: Way) -> Self {
-        Self { folder, only: Vec::new(), keep: Vec::new(), deep: true, whole: false, older_than_days: None, way }
+        let (only, keep) = (Vec::new(), Vec::new());
+        Self { folder, only, keep, deep: true, whole: false, older_than_days: None, way, built: None }
     }
 
     /// One single file.

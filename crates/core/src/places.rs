@@ -127,6 +127,21 @@ impl Places {
     }
 }
 
+impl Places {
+    /// Not the library itself, nor anything that is protected for another reason
+    fn below_library(&self, real: &Path) -> bool {
+        let key = norm(real);
+        let other = Self {
+            whole: self.whole.clone(),
+            libraries: Vec::new(),
+            temp: Vec::new(),
+            windir: self.windir.clone(),
+            profile: None,
+        };
+        self.libraries.iter().any(|library| is_in(&key, library) && key != *library) && !other.protected(real)
+    }
+}
+
 /// Lower case on Windows, with `/`, without `\\?\` in front and `/` at the end. Folders are compared like this.
 fn norm(path: &Path) -> String {
     let text = path.to_string_lossy();
@@ -167,11 +182,13 @@ pub fn needs_admin(real: &Path) -> bool {
 }
 
 /// A set of files that may be deleted, or `None`. Below temp folders it gets the distance in days. A protected folder
-/// is only allowed for a real pattern (`*.log`, not `*`) that stays on its own level.
+/// is only allowed for a real pattern (`*.log`, not `*`) that stays on its own level, and below a library for what a
+/// tool has built there: many people keep their projects in Documents.
 pub(crate) fn guard(mut set: FileSet) -> Option<FileSet> {
     let real_pattern =
         !set.only.is_empty() && set.only.iter().all(|p| p.chars().any(|c| !matches!(c, '*' | '?' | '.')));
-    if protected(&set.folder) && (!real_pattern || set.deep || set.whole) {
+    let built = set.built.is_some() && places().below_library(&set.folder);
+    if protected(&set.folder) && !built && (!real_pattern || set.deep || set.whole) {
         return None;
     }
     if temp_root(&set.folder) {
@@ -213,6 +230,18 @@ mod tests {
         assert!(guard(only(home(), "*.*")).is_none());
         assert!(guard(only(home(), "ntuser.*")).is_some());
         assert!(guard(FileSet { deep: true, ..only(home(), "*.log") }).is_none(), "never through the whole profile");
+    }
+
+    #[test]
+    fn what_a_tool_built_may_go_from_a_library_but_never_the_library() {
+        let built = |folder: PathBuf| {
+            let built = crate::finding::Built { newest: 0, count: 1, repos: &[] };
+            FileSet { whole: true, built: Some(built), ..FileSet::all(folder, Way::ForGood) }
+        };
+        let library = home().join("Documents");
+        assert!(guard(built(library.join("GitHub/app/target"))).is_some());
+        assert!(guard(FileSet { built: None, ..built(library.join("GitHub/app/target")) }).is_none());
+        assert!(guard(built(library)).is_none() && guard(built(home())).is_none());
     }
 
     #[test]

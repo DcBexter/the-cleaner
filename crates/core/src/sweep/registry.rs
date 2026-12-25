@@ -53,7 +53,7 @@ fn is_hive(lower: &str) -> bool {
 }
 
 #[cfg(windows)]
-pub(crate) use win::{delete_key, delete_value, restore, set_value, tree, value};
+pub(crate) use win::{delete_key, delete_value, restore, set_value, subkeys, tree, value, values_of};
 
 #[cfg(not(windows))]
 pub(crate) use none::{delete_key, delete_value, restore, set_value, tree, value};
@@ -178,6 +178,27 @@ mod win {
             return Err(t(&format!("{key} hat Unterschlüssel"), &format!("{key} has subkeys")));
         }
         Ok(vec![SavedKey { key: key.to_owned(), values: values(&hkey, key)? }])
+    }
+
+    /// The names of all keys directly below this one. Empty when it is missing or may not be read.
+    pub(crate) fn subkeys(key: &str) -> Vec<String> {
+        let Ok(hkey) = open(key, KEY_READ) else { return Vec::new() };
+        let mut names = Vec::new();
+        loop {
+            // No name of a key is longer than 255 characters.
+            let (mut name, mut length) = ([0u16; 256], 256u32);
+            let (at, out) = (names.len() as u32, Some(PWSTR(name.as_mut_ptr())));
+            // SAFETY: `name` has room for `length` characters, the other results are not wanted.
+            if unsafe { RegEnumKeyExW(hkey.0, at, out, &mut length, None, None, None, None) } != ERROR_SUCCESS {
+                return names;
+            }
+            names.push(String::from_utf16_lossy(&name[..length as usize]));
+        }
+    }
+
+    /// All values of a key, only for reading: whether there are keys below does not matter.
+    pub(crate) fn values_of(key: &str) -> Vec<(String, RegData)> {
+        open(key, KEY_READ).and_then(|hkey| values(&hkey, key)).unwrap_or_default()
     }
 
     fn has_subkeys(hkey: &Hkey) -> bool {

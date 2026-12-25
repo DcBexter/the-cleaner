@@ -280,6 +280,28 @@ pub(crate) fn write_fixture(path: &Path, text: &str) {
     fs::write(path, text).expect("test file");
 }
 
+/// The same, as if it had been written at that time.
+#[cfg(test)]
+pub(crate) fn write_fixture_at(path: &Path, text: &str, time: SystemTime) {
+    write_fixture(path, text);
+    fs::OpenOptions::new().write(true).open(path).and_then(|file| file.set_modified(time)).expect("test file");
+}
+
+/// A link to a folder: a junction on Windows, which needs no rights.
+#[cfg(test)]
+pub(crate) fn link_fixture(link: &Path, target: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("test link");
+    #[cfg(windows)]
+    {
+        let cmd = Path::new(&std::env::var_os("SystemRoot").expect("Windows")).join(r"System32\cmd.exe");
+        let plain = |path: &Path| path.to_string_lossy().replace('/', "\\");
+        let args = ["/C".to_owned(), "mklink".to_owned(), "/J".to_owned(), plain(link), plain(target)];
+        let done = std::process::Command::new(cmd).args(args).output();
+        assert!(done.expect("cmd").status.success());
+    }
+}
+
 /// The time now in Unix seconds.
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)

@@ -1,26 +1,32 @@
 # Versions of tools that lie beside each other. Read by crates/core/src/dev/versions.rs.
 #
-# windows, linux, env  Each match is one version. Its number is the first one in the folder name, or the first one
-#            behind `prefix`. What stands before the number (cpython-, pypy-, corretto-) keeps families apart: the newest
-#            of every family stays.
+# windows, linux  Each match is one version. Its number is the first one in the folder name, or the first one behind
+#            `prefix`. What stands before the number (cpython-, pypy-, corretto-) keeps families apart: the newest of every
+#            family stays. `stable` counts as the newest numbered one, `nightly` as the newest dated one.
+#            `file#key > a/*` reads a folder from a file first. A place with a variable of a tool, or from a file, only
+#            counts where the user may delete without administrator rights: the rest belongs to a package.
+# beside     A file that lies beside the versions, otherwise the folder is something else.
 # pins       Files in projects that name a version, as `file#key`, without `#` the whole file. `{group}` is the name of the
 #            folder above the version (node, java). TOML and JSON by key, everything else by the word before the value.
 #            `pyvenv.cfg#home` also stands for the environments of uv, pipx, poetry and the like.
 # default    The same for the default of the tool, with a full path. A link counts by where it leads.
 # alive      A file that names a folder: while that folder exists, the version belongs to an installed program.
-# remove     The command of the tool, with {name}, {version}, {group}. Not there, or only a shell function or a script of
-#            Windows (.cmd): then the folder goes to the recycle bin.
+# channels   The settings of juliaup: channels with their versions. One without a number (release) keeps its version.
+# also       What belongs to a version, from the folder it lies in. `{text}` is what stands in the file of the version,
+#            `{tail}` its name behind the `@`.
+# remove     The command of the tool, with {name}, {version}, {group}, {channel}. Not there, or only a shell function or a
+#            script of Windows (.cmd): then the folder goes to the recycle bin.
 # uninstaller  A program in the folder that removes it, with its own window and administrator rights (Windows).
+# setup      The name in the list of installed programs. The setup Windows has kept removes it. Without it nothing is offered.
 # files      The versions are single files.
 # risk       costs unless named: the version has to be downloaded again.
-# A pin that nobody understands means that nothing of this tool is offered.
+# A pin that nobody understands means that nothing of this tool is offered, with a hint that says why.
 
 [[tool]]
 id = "rustup"
 title = "Rust"
-windows = ["%USERPROFILE%/.rustup/toolchains/*"]
-linux = ["~/.rustup/toolchains/*"]
-env = ["RUSTUP_HOME/toolchains/*"]
+windows = ["%USERPROFILE%/.rustup/toolchains/*", "%RUSTUP_HOME%/toolchains/*"]
+linux = ["~/.rustup/toolchains/*", "$RUSTUP_HOME/toolchains/*"]
 pins = ["rust-toolchain.toml#toolchain.channel", "rust-toolchain"]
 default = ["%USERPROFILE%/.rustup/settings.toml#default_toolchain", "%USERPROFILE%/.rustup/settings.toml#overrides", "%RUSTUP_HOME%/settings.toml#default_toolchain", "%RUSTUP_HOME%/settings.toml#overrides", "~/.rustup/settings.toml#default_toolchain", "~/.rustup/settings.toml#overrides", "$RUSTUP_HOME/settings.toml#default_toolchain", "$RUSTUP_HOME/settings.toml#overrides"]
 remove = ["rustup", "toolchain", "uninstall", "{name}"]
@@ -29,8 +35,7 @@ source = "https://rust-lang.github.io/rustup/overrides.html"
 [[tool]]
 id = "pyenv"
 title = "Python (pyenv)"
-linux = ["~/.pyenv/versions/*"]
-env = ["PYENV_ROOT/versions/*"]
+linux = ["~/.pyenv/versions/*", "$PYENV_ROOT/versions/*"]
 pins = [".python-version", "pyvenv.cfg#home"]
 default = ["~/.pyenv/version", "$PYENV_ROOT/version", "~/.pyenv/versions/*/envs/*/pyvenv.cfg#home"]
 remove = ["pyenv", "uninstall", "-f", "{name}"]
@@ -39,8 +44,7 @@ source = "https://github.com/pyenv/pyenv/blob/master/README.md"
 [[tool]]
 id = "pyenv-win"
 title = "Python (pyenv-win)"
-windows = ["%USERPROFILE%/.pyenv/pyenv-win/versions/*"]
-env = ["PYENV_ROOT/versions/*"]
+windows = ["%USERPROFILE%/.pyenv/pyenv-win/versions/*", "%PYENV_ROOT%/versions/*"]
 pins = [".python-version", "pyvenv.cfg#home"]
 default = ["%USERPROFILE%/.pyenv/pyenv-win/version"]
 source = "https://github.com/pyenv-win/pyenv-win"
@@ -48,9 +52,8 @@ source = "https://github.com/pyenv-win/pyenv-win"
 [[tool]]
 id = "uv-python"
 title = "Python (uv)"
-windows = ["%APPDATA%/uv/python/*-*", "%LOCALAPPDATA%/uv/python/*-*"]
-linux = ["$XDG_DATA_HOME/uv/python/*-*"]
-env = ["UV_PYTHON_INSTALL_DIR/*-*"]
+windows = ["%APPDATA%/uv/python/*-*", "%LOCALAPPDATA%/uv/python/*-*", "%UV_PYTHON_INSTALL_DIR%/*-*"]
+linux = ["$XDG_DATA_HOME/uv/python/*-*", "$UV_PYTHON_INSTALL_DIR/*-*"]
 pins = [".python-version", "pyvenv.cfg#home"]
 default = ["%APPDATA%/uv/.python-version", "$XDG_CONFIG_HOME/uv/.python-version"]
 remove = ["uv", "python", "uninstall", "{name}"]
@@ -68,8 +71,7 @@ source = "https://docs.python.org/3/using/windows.html#python-install-manager"
 [[tool]]
 id = "nvm"
 title = "Node (nvm)"
-linux = ["~/.nvm/versions/node/*"]
-env = ["NVM_DIR/versions/node/*"]
+linux = ["~/.nvm/versions/node/*", "$NVM_DIR/versions/node/*"]
 pins = [".nvmrc", ".node-version", "package.json#engines.node"]
 default = ["~/.nvm/alias/*", "$NVM_DIR/alias/*"]
 source = "https://github.com/nvm-sh/nvm"
@@ -77,8 +79,7 @@ source = "https://github.com/nvm-sh/nvm"
 [[tool]]
 id = "nvm-windows"
 title = "Node (nvm-windows)"
-windows = ["%LOCALAPPDATA%/nvm/v*", "%APPDATA%/nvm/v*"]
-env = ["NVM_HOME/v*"]
+windows = ["%LOCALAPPDATA%/nvm/v*", "%APPDATA%/nvm/v*", "%NVM_HOME%/v*"]
 pins = [".nvmrc", ".node-version", "package.json#engines.node"]
 default = ["%NVM_SYMLINK%"]
 remove = ["nvm", "uninstall", "{version}"]
@@ -87,9 +88,8 @@ source = "https://github.com/coreybutler/nvm-windows"
 [[tool]]
 id = "fnm"
 title = "Node (fnm)"
-windows = ["%APPDATA%/fnm/node-versions/v*", "%LOCALAPPDATA%/fnm/node-versions/v*"]
-linux = ["$XDG_DATA_HOME/fnm/node-versions/v*", "~/.fnm/node-versions/v*"]
-env = ["FNM_DIR/node-versions/v*"]
+windows = ["%APPDATA%/fnm/node-versions/v*", "%LOCALAPPDATA%/fnm/node-versions/v*", "%FNM_DIR%/node-versions/v*"]
+linux = ["$XDG_DATA_HOME/fnm/node-versions/v*", "~/.fnm/node-versions/v*", "$FNM_DIR/node-versions/v*"]
 pins = [".nvmrc", ".node-version", "package.json#engines.node"]
 default = ["%APPDATA%/fnm/aliases/*", "%LOCALAPPDATA%/fnm/aliases/*", "%FNM_DIR%/aliases/*", "$XDG_DATA_HOME/fnm/aliases/*", "~/.fnm/aliases/*", "$FNM_DIR/aliases/*"]
 remove = ["fnm", "uninstall", "{name}"]
@@ -99,9 +99,8 @@ source = "https://github.com/Schniz/fnm"
 id = "volta"
 title = "Node (Volta)"
 # Volta has no command to remove a single version.
-windows = ["%LOCALAPPDATA%/Volta/tools/image/node/*"]
-linux = ["~/.volta/tools/image/node/*"]
-env = ["VOLTA_HOME/tools/image/node/*"]
+windows = ["%LOCALAPPDATA%/Volta/tools/image/node/*", "%VOLTA_HOME%/tools/image/node/*"]
+linux = ["~/.volta/tools/image/node/*", "$VOLTA_HOME/tools/image/node/*"]
 pins = ["package.json#volta.node", "package.json#engines.node"]
 default = ["%LOCALAPPDATA%/Volta/tools/user/platform.json#node.runtime", "%LOCALAPPDATA%/Volta/tools/user/packages/*.json#platform.node", "~/.volta/tools/user/platform.json#node.runtime", "~/.volta/tools/user/packages/*.json#platform.node", "%VOLTA_HOME%/tools/user/platform.json#node.runtime", "$VOLTA_HOME/tools/user/platform.json#node.runtime"]
 source = "https://docs.volta.sh/advanced/uninstall"
@@ -109,8 +108,7 @@ source = "https://docs.volta.sh/advanced/uninstall"
 [[tool]]
 id = "n"
 title = "Node (n)"
-linux = ["/usr/local/n/versions/node/*"]
-env = ["N_PREFIX/n/versions/node/*"]
+linux = ["/usr/local/n/versions/node/*", "$N_PREFIX/n/versions/node/*"]
 pins = [".n-node-version", ".nvmrc", ".node-version", "package.json#engines.node"]
 remove = ["n", "rm", "{name}"]
 source = "https://github.com/tj/n"
@@ -118,8 +116,7 @@ source = "https://github.com/tj/n"
 [[tool]]
 id = "nodenv"
 title = "Node (nodenv)"
-linux = ["~/.nodenv/versions/*"]
-env = ["NODENV_ROOT/versions/*"]
+linux = ["~/.nodenv/versions/*", "$NODENV_ROOT/versions/*"]
 pins = [".node-version", "package.json#engines.node"]
 default = ["~/.nodenv/version", "$NODENV_ROOT/version"]
 remove = ["nodenv", "uninstall", "-f", "{name}"]
@@ -128,9 +125,8 @@ source = "https://github.com/nodenv/nodenv"
 [[tool]]
 id = "nvs"
 title = "Node (nvs)"
-windows = ["%LOCALAPPDATA%/nvs/node/*"]
-linux = ["~/.nvs/node/*"]
-env = ["NVS_HOME/node/*"]
+windows = ["%LOCALAPPDATA%/nvs/node/*", "%NVS_HOME%/node/*"]
+linux = ["~/.nvs/node/*", "$NVS_HOME/node/*"]
 pins = [".node-version", ".nvmrc", "package.json#engines.node"]
 default = ["%LOCALAPPDATA%/nvs/default", "~/.nvs/default"]
 source = "https://github.com/jasongin/nvs"
@@ -138,9 +134,8 @@ source = "https://github.com/jasongin/nvs"
 [[tool]]
 id = "pnpm-node"
 title = "Node (pnpm)"
-windows = ["%LOCALAPPDATA%/pnpm/nodejs/*"]
-linux = ["$XDG_DATA_HOME/pnpm/nodejs/*"]
-env = ["PNPM_HOME/nodejs/*"]
+windows = ["%LOCALAPPDATA%/pnpm/nodejs/*", "%PNPM_HOME%/nodejs/*"]
+linux = ["$XDG_DATA_HOME/pnpm/nodejs/*", "$PNPM_HOME/nodejs/*"]
 pins = [".npmrc#use-node-version", "pnpm-workspace.yaml#nodeVersion", "package.json#engines.node"]
 default = ["%LOCALAPPDATA%/pnpm/nodejs_current", "$XDG_DATA_HOME/pnpm/nodejs_current"]
 source = "https://pnpm.io/cli/env"
@@ -148,8 +143,7 @@ source = "https://pnpm.io/cli/env"
 [[tool]]
 id = "sdkman"
 title = "{group} (SDKMAN)"
-linux = ["~/.sdkman/candidates/*/*"]
-env = ["SDKMAN_DIR/candidates/*/*"]
+linux = ["~/.sdkman/candidates/*/*", "$SDKMAN_DIR/candidates/*/*"]
 pins = [".sdkmanrc#{group}"]
 default = ["~/.sdkman/candidates/{group}/current", "$SDKMAN_DIR/candidates/{group}/current"]
 source = "https://sdkman.io/usage"
@@ -157,9 +151,8 @@ source = "https://sdkman.io/usage"
 [[tool]]
 id = "jabba"
 title = "Java (jabba)"
-windows = ["%USERPROFILE%/.jabba/jdk/*"]
-linux = ["~/.jabba/jdk/*"]
-env = ["JABBA_HOME/jdk/*"]
+windows = ["%USERPROFILE%/.jabba/jdk/*", "%JABBA_HOME%/jdk/*"]
+linux = ["~/.jabba/jdk/*", "$JABBA_HOME/jdk/*"]
 pins = [".jabbarc"]
 default = ["%USERPROFILE%/.jabba/default.alias", "~/.jabba/default.alias"]
 remove = ["jabba", "uninstall", "{name}"]
@@ -176,54 +169,70 @@ source = "https://www.jetbrains.com/help/idea/sdk.html"
 [[tool]]
 id = "gradle-wrapper"
 title = "Gradle"
-windows = ["%USERPROFILE%/.gradle/wrapper/dists/gradle-*"]
-linux = ["~/.gradle/wrapper/dists/gradle-*"]
-env = ["GRADLE_USER_HOME/wrapper/dists/gradle-*"]
+windows = ["%USERPROFILE%/.gradle/wrapper/dists/gradle-*", "%GRADLE_USER_HOME%/wrapper/dists/gradle-*"]
+linux = ["~/.gradle/wrapper/dists/gradle-*", "$GRADLE_USER_HOME/wrapper/dists/gradle-*"]
 pins = ["gradle/wrapper/gradle-wrapper.properties#distributionUrl"]
 source = "https://docs.gradle.org/current/userguide/directory_layout.html"
 
 [[tool]]
 id = "gradle-jdks"
 title = "Java (Gradle)"
-windows = ["%USERPROFILE%/.gradle/jdks/*-*"]
-linux = ["~/.gradle/jdks/*-*"]
-env = ["GRADLE_USER_HOME/jdks/*-*"]
+windows = ["%USERPROFILE%/.gradle/jdks/*-*", "%GRADLE_USER_HOME%/jdks/*-*"]
+linux = ["~/.gradle/jdks/*-*", "$GRADLE_USER_HOME/jdks/*-*"]
 pins = ["build.gradle#JavaLanguageVersion.of", "build.gradle.kts#JavaLanguageVersion.of", "build.gradle#jvmToolchain", "build.gradle.kts#jvmToolchain", "gradle/gradle-daemon-jvm.properties#toolchainVersion"]
 source = "https://docs.gradle.org/current/userguide/toolchains.html"
 
 [[tool]]
 id = "maven-wrapper"
 title = "Maven"
-windows = ["%USERPROFILE%/.m2/wrapper/dists/apache-maven-*"]
-linux = ["~/.m2/wrapper/dists/apache-maven-*"]
-env = ["MAVEN_USER_HOME/wrapper/dists/apache-maven-*"]
+windows = ["%USERPROFILE%/.m2/wrapper/dists/apache-maven-*", "%MAVEN_USER_HOME%/wrapper/dists/apache-maven-*"]
+linux = ["~/.m2/wrapper/dists/apache-maven-*", "$MAVEN_USER_HOME/wrapper/dists/apache-maven-*"]
 pins = [".mvn/wrapper/maven-wrapper.properties#distributionUrl"]
 source = "https://maven.apache.org/tools/wrapper/"
 
 [[tool]]
 id = "dotnet"
 title = ".NET SDK"
-# Only what the user installed with the script. The versions of the system belong to their installer or package.
-windows = ["%LOCALAPPDATA%/Microsoft/dotnet/sdk/*", "%USERPROFILE%/.dotnet/sdk/*"]
-linux = ["~/.dotnet/sdk/*"]
-env = ["DOTNET_ROOT/sdk/*"]
+# Installed with the script, without administrator rights
+windows = ["%LOCALAPPDATA%/Microsoft/dotnet/sdk/*", "%USERPROFILE%/.dotnet/sdk/*", "%DOTNET_ROOT%/sdk/*"]
+linux = ["~/.dotnet/sdk/*", "$DOTNET_ROOT/sdk/*"]
 pins = ["global.json#sdk.version"]
 source = "https://learn.microsoft.com/dotnet/core/tools/dotnet-install-script"
 
 [[tool]]
+id = "dotnet-setup"
+title = ".NET SDK"
+# Installed with the setup of Microsoft. What Visual Studio brought along is only removed there, and is not offered.
+windows = ["%PROGRAMFILES%/dotnet/sdk/*"]
+pins = ["global.json#sdk.version"]
+setup = "Microsoft .NET* SDK {name} (*"
+source = "https://learn.microsoft.com/dotnet/core/install/remove-runtime-sdk-versions"
+
+[[tool]]
 id = "go"
 title = "Go"
-# The toolchains in the module cache are write protected and only go together with it, see the rule go-modcache.
 windows = ["%USERPROFILE%/sdk/go*"]
 linux = ["~/sdk/go*"]
 pins = ["go.mod#toolchain", "go.mod#go", "go.work#go", "go.work#toolchain"]
 source = "https://go.dev/doc/manage-install"
 
 [[tool]]
+id = "go-toolchains"
+title = "Go"
+# What `go` loads by itself when a project asks for a newer version. The archive beside it goes too, otherwise it is only
+# unpacked again.
+windows = ["%USERPROFILE%/go/pkg/mod/golang.org/toolchain@*", "%GOPATH%/pkg/mod/golang.org/toolchain@*", "%GOMODCACHE%/golang.org/toolchain@*", "%APPDATA%/go/env#GOMODCACHE > golang.org/toolchain@*", "%APPDATA%/go/env#GOPATH > pkg/mod/golang.org/toolchain@*"]
+linux = ["~/go/pkg/mod/golang.org/toolchain@*", "$GOPATH/pkg/mod/golang.org/toolchain@*", "$GOMODCACHE/golang.org/toolchain@*", "$XDG_CONFIG_HOME/go/env#GOMODCACHE > golang.org/toolchain@*", "$XDG_CONFIG_HOME/go/env#GOPATH > pkg/mod/golang.org/toolchain@*"]
+prefix = "toolchain@v0.0.1-go"
+also = ["../cache/download/golang.org/toolchain/@v/{tail}.*"]
+pins = ["go.mod#toolchain", "go.mod#go", "go.work#go", "go.work#toolchain"]
+default = ["%APPDATA%/go/env#GOTOOLCHAIN", "$XDG_CONFIG_HOME/go/env#GOTOOLCHAIN"]
+source = "https://go.dev/doc/toolchain"
+
+[[tool]]
 id = "goenv"
 title = "Go (goenv)"
-linux = ["~/.goenv/versions/*"]
-env = ["GOENV_ROOT/versions/*"]
+linux = ["~/.goenv/versions/*", "$GOENV_ROOT/versions/*"]
 pins = [".go-version", "go.mod#toolchain", "go.mod#go"]
 default = ["~/.goenv/version", "$GOENV_ROOT/version"]
 remove = ["goenv", "uninstall", "-f", "{name}"]
@@ -232,8 +241,7 @@ source = "https://github.com/go-nv/goenv"
 [[tool]]
 id = "rbenv"
 title = "Ruby (rbenv)"
-linux = ["~/.rbenv/versions/*"]
-env = ["RBENV_ROOT/versions/*"]
+linux = ["~/.rbenv/versions/*", "$RBENV_ROOT/versions/*"]
 pins = [".ruby-version", "Gemfile#ruby"]
 default = ["~/.rbenv/version", "$RBENV_ROOT/version"]
 remove = ["rbenv", "uninstall", "-f", "{name}"]
@@ -257,8 +265,7 @@ source = "https://github.com/postmodern/ruby-install"
 [[tool]]
 id = "phpenv"
 title = "PHP (phpenv)"
-linux = ["~/.phpenv/versions/*"]
-env = ["PHPENV_ROOT/versions/*"]
+linux = ["~/.phpenv/versions/*", "$PHPENV_ROOT/versions/*"]
 pins = [".php-version", "composer.json#config.platform.php"]
 default = ["~/.phpenv/version", "$PHPENV_ROOT/version"]
 source = "https://github.com/phpenv/phpenv"
@@ -266,8 +273,7 @@ source = "https://github.com/phpenv/phpenv"
 [[tool]]
 id = "plenv"
 title = "Perl (plenv)"
-linux = ["~/.plenv/versions/*"]
-env = ["PLENV_ROOT/versions/*"]
+linux = ["~/.plenv/versions/*", "$PLENV_ROOT/versions/*"]
 pins = [".perl-version"]
 default = ["~/.plenv/version", "$PLENV_ROOT/version"]
 source = "https://github.com/tokuhirom/plenv"
@@ -275,8 +281,7 @@ source = "https://github.com/tokuhirom/plenv"
 [[tool]]
 id = "swiftly"
 title = "Swift (swiftly)"
-linux = ["$XDG_DATA_HOME/swiftly/toolchains/*"]
-env = ["SWIFTLY_TOOLCHAINS_DIR/*"]
+linux = ["$XDG_DATA_HOME/swiftly/toolchains/*", "$SWIFTLY_TOOLCHAINS_DIR/*"]
 pins = [".swift-version"]
 default = ["$XDG_DATA_HOME/swiftly/config.json#inUse"]
 remove = ["swiftly", "uninstall", "-y", "{name}"]
@@ -285,9 +290,8 @@ source = "https://www.swift.org/swiftly/documentation/swiftly/"
 [[tool]]
 id = "zvm"
 title = "Zig (zvm)"
-windows = ["%USERPROFILE%/.zvm/*.*.*"]
-linux = ["~/.zvm/*.*.*"]
-env = ["ZVM_PATH/*.*.*"]
+windows = ["%USERPROFILE%/.zvm/*.*.*", "%ZVM_PATH%/*.*.*"]
+linux = ["~/.zvm/*.*.*", "$ZVM_PATH/*.*.*"]
 pins = [".zigversion", "build.zig.zon#minimum_zig_version"]
 default = ["%USERPROFILE%/.zvm/bin", "~/.zvm/bin"]
 remove = ["zvm", "rm", "{name}"]
@@ -296,9 +300,8 @@ source = "https://www.zvm.app/"
 [[tool]]
 id = "dvm"
 title = "Deno (dvm)"
-windows = ["%USERPROFILE%/.dvm/versions/*"]
-linux = ["~/.dvm/versions/*"]
-env = ["DVM_DIR/versions/*"]
+windows = ["%USERPROFILE%/.dvm/versions/*", "%DVM_DIR%/versions/*"]
+linux = ["~/.dvm/versions/*", "$DVM_DIR/versions/*"]
 pins = [".dvmrc"]
 default = ["%USERPROFILE%/.dvm/aliases/default", "~/.dvm/aliases/default"]
 source = "https://deno.land/x/dvm"
@@ -306,9 +309,8 @@ source = "https://deno.land/x/dvm"
 [[tool]]
 id = "fvm"
 title = "Flutter (FVM)"
-windows = ["%USERPROFILE%/fvm/versions/*"]
-linux = ["~/fvm/versions/*"]
-env = ["FVM_CACHE_PATH/versions/*", "FVM_HOME/versions/*"]
+windows = ["%USERPROFILE%/fvm/versions/*", "%FVM_CACHE_PATH%/versions/*", "%FVM_HOME%/versions/*"]
+linux = ["~/fvm/versions/*", "$FVM_CACHE_PATH/versions/*", "$FVM_HOME/versions/*"]
 pins = [".fvmrc#flutter", ".fvm/fvm_config.json#flutterSdkVersion"]
 default = ["%USERPROFILE%/fvm/default", "~/fvm/default"]
 remove = ["fvm", "remove", "{name}"]
@@ -318,9 +320,8 @@ source = "https://fvm.app/"
 id = "android-platforms"
 title = "Android-Plattform"
 title_en = "Android platform"
-windows = ["%LOCALAPPDATA%/Android/Sdk/platforms/*"]
-linux = ["~/Android/Sdk/platforms/*"]
-env = ["ANDROID_HOME/platforms/*", "ANDROID_SDK_ROOT/platforms/*"]
+windows = ["%LOCALAPPDATA%/Android/Sdk/platforms/*", "%ANDROID_HOME%/platforms/*", "%ANDROID_SDK_ROOT%/platforms/*"]
+linux = ["~/Android/Sdk/platforms/*", "$ANDROID_HOME/platforms/*", "$ANDROID_SDK_ROOT/platforms/*"]
 pins = ["build.gradle#compileSdk", "build.gradle.kts#compileSdk", "build.gradle#compileSdkVersion", "build.gradle.kts#compileSdkVersion", "gradle/libs.versions.toml#compileSdk", "gradle/libs.versions.toml#android-compileSdk", "local.properties#flutter.compileSdkVersion"]
 source = "https://developer.android.com/tools/sdkmanager"
 
@@ -328,9 +329,8 @@ source = "https://developer.android.com/tools/sdkmanager"
 id = "android-sources"
 title = "Android-Quelltext"
 title_en = "Android sources"
-windows = ["%LOCALAPPDATA%/Android/Sdk/sources/*"]
-linux = ["~/Android/Sdk/sources/*"]
-env = ["ANDROID_HOME/sources/*", "ANDROID_SDK_ROOT/sources/*"]
+windows = ["%LOCALAPPDATA%/Android/Sdk/sources/*", "%ANDROID_HOME%/sources/*", "%ANDROID_SDK_ROOT%/sources/*"]
+linux = ["~/Android/Sdk/sources/*", "$ANDROID_HOME/sources/*", "$ANDROID_SDK_ROOT/sources/*"]
 pins = ["build.gradle#compileSdk", "build.gradle.kts#compileSdk", "gradle/libs.versions.toml#compileSdk", "gradle/libs.versions.toml#android-compileSdk"]
 source = "https://developer.android.com/tools/sdkmanager"
 
@@ -338,27 +338,24 @@ source = "https://developer.android.com/tools/sdkmanager"
 id = "android-build-tools"
 title = "Android-Build-Tools"
 title_en = "Android build tools"
-windows = ["%LOCALAPPDATA%/Android/Sdk/build-tools/*"]
-linux = ["~/Android/Sdk/build-tools/*"]
-env = ["ANDROID_HOME/build-tools/*", "ANDROID_SDK_ROOT/build-tools/*"]
+windows = ["%LOCALAPPDATA%/Android/Sdk/build-tools/*", "%ANDROID_HOME%/build-tools/*", "%ANDROID_SDK_ROOT%/build-tools/*"]
+linux = ["~/Android/Sdk/build-tools/*", "$ANDROID_HOME/build-tools/*", "$ANDROID_SDK_ROOT/build-tools/*"]
 pins = ["build.gradle#buildToolsVersion", "build.gradle.kts#buildToolsVersion", "gradle/libs.versions.toml#buildTools", "gradle/libs.versions.toml#buildToolsVersion"]
 source = "https://developer.android.com/tools/sdkmanager"
 
 [[tool]]
 id = "android-ndk"
 title = "Android-NDK"
-windows = ["%LOCALAPPDATA%/Android/Sdk/ndk/*"]
-linux = ["~/Android/Sdk/ndk/*"]
-env = ["ANDROID_HOME/ndk/*", "ANDROID_SDK_ROOT/ndk/*"]
+windows = ["%LOCALAPPDATA%/Android/Sdk/ndk/*", "%ANDROID_HOME%/ndk/*", "%ANDROID_SDK_ROOT%/ndk/*"]
+linux = ["~/Android/Sdk/ndk/*", "$ANDROID_HOME/ndk/*", "$ANDROID_SDK_ROOT/ndk/*"]
 pins = ["build.gradle#ndkVersion", "build.gradle.kts#ndkVersion", "gradle/libs.versions.toml#ndk", "gradle/libs.versions.toml#ndkVersion", "local.properties#ndk.dir"]
 source = "https://developer.android.com/tools/sdkmanager"
 
 [[tool]]
 id = "android-cmake"
 title = "Android-CMake"
-windows = ["%LOCALAPPDATA%/Android/Sdk/cmake/*"]
-linux = ["~/Android/Sdk/cmake/*"]
-env = ["ANDROID_HOME/cmake/*", "ANDROID_SDK_ROOT/cmake/*"]
+windows = ["%LOCALAPPDATA%/Android/Sdk/cmake/*", "%ANDROID_HOME%/cmake/*", "%ANDROID_SDK_ROOT%/cmake/*"]
+linux = ["~/Android/Sdk/cmake/*", "$ANDROID_HOME/cmake/*", "$ANDROID_SDK_ROOT/cmake/*"]
 pins = ["local.properties#cmake.dir"]
 source = "https://developer.android.com/tools/sdkmanager"
 
@@ -366,11 +363,11 @@ source = "https://developer.android.com/tools/sdkmanager"
 id = "android-images"
 title = "Android-Emulator"
 title_en = "Android emulator"
-windows = ["%LOCALAPPDATA%/Android/Sdk/system-images/*"]
-linux = ["~/Android/Sdk/system-images/*"]
-env = ["ANDROID_HOME/system-images/*", "ANDROID_SDK_ROOT/system-images/*"]
-# Every virtual device names its image. Without it the device does not start any more.
-default = ["%USERPROFILE%/.android/avd/*/config.ini#image.sysdir.1", "~/.android/avd/*/config.ini#image.sysdir.1", "%ANDROID_AVD_HOME%/*/config.ini#image.sysdir.1", "$ANDROID_AVD_HOME/*/config.ini#image.sysdir.1"]
+windows = ["%LOCALAPPDATA%/Android/Sdk/system-images/*", "%ANDROID_HOME%/system-images/*", "%ANDROID_SDK_ROOT%/system-images/*"]
+linux = ["~/Android/Sdk/system-images/*", "$ANDROID_HOME/system-images/*", "$ANDROID_SDK_ROOT/system-images/*"]
+# Every virtual device names its image. Without it the device does not start any more. The device may lie elsewhere, then
+# a small file names its folder.
+default = ["%USERPROFILE%/.android/avd/*/config.ini#image.sysdir.1", "%USERPROFILE%/.android/avd/*.ini#path > config.ini#image.sysdir.1", "~/.android/avd/*/config.ini#image.sysdir.1", "~/.android/avd/*.ini#path > config.ini#image.sysdir.1", "%ANDROID_USER_HOME%/avd/*/config.ini#image.sysdir.1", "%ANDROID_USER_HOME%/avd/*.ini#path > config.ini#image.sysdir.1", "$ANDROID_USER_HOME/avd/*/config.ini#image.sysdir.1", "$ANDROID_USER_HOME/avd/*.ini#path > config.ini#image.sysdir.1", "%ANDROID_EMULATOR_HOME%/avd/*/config.ini#image.sysdir.1", "%ANDROID_EMULATOR_HOME%/avd/*.ini#path > config.ini#image.sysdir.1", "$ANDROID_EMULATOR_HOME/avd/*/config.ini#image.sysdir.1", "$ANDROID_EMULATOR_HOME/avd/*.ini#path > config.ini#image.sysdir.1", "%ANDROID_SDK_HOME%/.android/avd/*/config.ini#image.sysdir.1", "%ANDROID_SDK_HOME%/.android/avd/*.ini#path > config.ini#image.sysdir.1", "$ANDROID_SDK_HOME/.android/avd/*/config.ini#image.sysdir.1", "$ANDROID_SDK_HOME/.android/avd/*.ini#path > config.ini#image.sysdir.1", "%ANDROID_AVD_HOME%/*/config.ini#image.sysdir.1", "%ANDROID_AVD_HOME%/*.ini#path > config.ini#image.sysdir.1", "$ANDROID_AVD_HOME/*/config.ini#image.sysdir.1", "$ANDROID_AVD_HOME/*.ini#path > config.ini#image.sysdir.1"]
 source = "https://developer.android.com/studio/run/managing-avds"
 
 [[tool]]
@@ -387,18 +384,19 @@ source = "https://www.jetbrains.com/help/idea/directories-used-by-the-ide-to-sto
 id = "vscode-extensions"
 title = "VS Code: Erweiterung"
 title_en = "VS Code: extension"
-windows = ["%USERPROFILE%/.vscode/extensions/*-*", "%USERPROFILE%/.vscode-insiders/extensions/*-*", "%USERPROFILE%/.vscode-oss/extensions/*-*", "%USERPROFILE%/.cursor/extensions/*-*", "%USERPROFILE%/.windsurf/extensions/*-*"]
-linux = ["~/.vscode/extensions/*-*", "~/.vscode-insiders/extensions/*-*", "~/.vscode-oss/extensions/*-*", "~/.vscode-server/extensions/*-*", "~/.cursor/extensions/*-*", "~/.windsurf/extensions/*-*"]
-env = ["VSCODE_EXTENSIONS/*-*"]
-default = ["%USERPROFILE%/.vscode/extensions/extensions.json#relativeLocation", "%USERPROFILE%/.vscode-insiders/extensions/extensions.json#relativeLocation", "%USERPROFILE%/.vscode-oss/extensions/extensions.json#relativeLocation", "%USERPROFILE%/.cursor/extensions/extensions.json#relativeLocation", "%USERPROFILE%/.windsurf/extensions/extensions.json#relativeLocation", "%VSCODE_EXTENSIONS%/extensions.json#relativeLocation", "~/.vscode/extensions/extensions.json#relativeLocation", "~/.vscode-insiders/extensions/extensions.json#relativeLocation", "~/.vscode-oss/extensions/extensions.json#relativeLocation", "~/.vscode-server/extensions/extensions.json#relativeLocation", "~/.cursor/extensions/extensions.json#relativeLocation", "~/.windsurf/extensions/extensions.json#relativeLocation", "$VSCODE_EXTENSIONS/extensions.json#relativeLocation"]
+# VS Code and everything made from it (Cursor, Windsurf, Antigravity, Kiro, Trae, VSCodium …) keep the same list beside
+# their extensions, so nobody has to know their names.
+windows = ["%USERPROFILE%/.*/extensions/*-*", "%VSCODE_EXTENSIONS%/*-*"]
+linux = ["~/.*/extensions/*-*", "$VSCODE_EXTENSIONS/*-*"]
+beside = "extensions.json"
+default = ["%USERPROFILE%/.*/extensions/extensions.json#relativeLocation", "%VSCODE_EXTENSIONS%/extensions.json#relativeLocation", "~/.*/extensions/extensions.json#relativeLocation", "$VSCODE_EXTENSIONS/extensions.json#relativeLocation"]
 source = "https://code.visualstudio.com/docs/configure/extensions/extension-marketplace"
 
 [[tool]]
 id = "ghcup"
 title = "GHC (ghcup)"
-windows = ["%SYSTEMDRIVE%/ghcup/ghc/*"]
-linux = ["~/.ghcup/ghc/*"]
-env = ["GHCUP_INSTALL_BASE_PREFIX/ghcup/ghc/*", "GHCUP_INSTALL_BASE_PREFIX/.ghcup/ghc/*"]
+windows = ["%SYSTEMDRIVE%/ghcup/ghc/*", "%GHCUP_INSTALL_BASE_PREFIX%/ghcup/ghc/*"]
+linux = ["~/.ghcup/ghc/*", "$GHCUP_INSTALL_BASE_PREFIX/.ghcup/ghc/*"]
 pins = ["cabal.project#with-compiler", "cabal.project.local#with-compiler", "stack.yaml#compiler"]
 default = ["~/.ghcup/bin/ghc", "$GHCUP_INSTALL_BASE_PREFIX/.ghcup/bin/ghc", "%SYSTEMDRIVE%/ghcup/bin/ghc.shim#path", "%GHCUP_INSTALL_BASE_PREFIX%/ghcup/bin/ghc.shim#path"]
 remove = ["ghcup", "rm", "ghc", "{name}"]
@@ -407,8 +405,9 @@ source = "https://www.haskell.org/ghcup/guide/"
 [[tool]]
 id = "unity-editors"
 title = "Unity"
-windows = ["%PROGRAMFILES%/Unity/Hub/Editor/*"]
-linux = ["~/Unity/Hub/Editor/*"]
+# The hub can put them elsewhere and writes down where.
+windows = ["%PROGRAMFILES%/Unity/Hub/Editor/*", "%APPDATA%/UnityHub/secondaryInstallPath.json# > *"]
+linux = ["~/Unity/Hub/Editor/*", "$XDG_CONFIG_HOME/UnityHub/secondaryInstallPath.json# > *", "$XDG_CONFIG_HOME/unityhub/secondaryInstallPath.json# > *"]
 pins = ["ProjectSettings/ProjectVersion.txt#m_EditorVersion"]
 uninstaller = "Editor/Uninstall.exe"
 source = "https://docs.unity3d.com/hub/manual/index.html"
@@ -416,9 +415,8 @@ source = "https://docs.unity3d.com/hub/manual/index.html"
 [[tool]]
 id = "mise"
 title = "{group} (mise)"
-windows = ["%LOCALAPPDATA%/mise/installs/*/*"]
-linux = ["$XDG_DATA_HOME/mise/installs/*/*"]
-env = ["MISE_DATA_DIR/installs/*/*"]
+windows = ["%LOCALAPPDATA%/mise/installs/*/*", "%MISE_DATA_DIR%/installs/*/*"]
+linux = ["$XDG_DATA_HOME/mise/installs/*/*", "$MISE_DATA_DIR/installs/*/*"]
 pins = ["mise.toml#tools.{group}", ".mise.toml#tools.{group}", "mise.local.toml#tools.{group}", ".mise.local.toml#tools.{group}", "mise/config.toml#tools.{group}", ".config/mise.toml#tools.{group}", ".config/mise/config.toml#tools.{group}", ".tool-versions#{group}"]
 default = ["%USERPROFILE%/.config/mise/config.toml#tools.{group}", "$XDG_CONFIG_HOME/mise/config.toml#tools.{group}", "/etc/mise/config.toml#tools.{group}", "%USERPROFILE%/.tool-versions#{group}", "~/.tool-versions#{group}"]
 remove = ["mise", "uninstall", "{group}@{name}"]
@@ -427,8 +425,7 @@ source = "https://mise.jdx.dev/directories.html"
 [[tool]]
 id = "asdf"
 title = "{group} (asdf)"
-linux = ["~/.asdf/installs/*/*"]
-env = ["ASDF_DATA_DIR/installs/*/*"]
+linux = ["~/.asdf/installs/*/*", "$ASDF_DATA_DIR/installs/*/*"]
 pins = [".tool-versions#{group}"]
 default = ["~/.tool-versions#{group}"]
 remove = ["asdf", "uninstall", "{group}", "{name}"]
@@ -437,9 +434,8 @@ source = "https://asdf-vm.com/manage/versions.html"
 [[tool]]
 id = "proto"
 title = "{group} (proto)"
-windows = ["%USERPROFILE%/.proto/tools/*/*"]
-linux = ["~/.proto/tools/*/*"]
-env = ["PROTO_HOME/tools/*/*"]
+windows = ["%USERPROFILE%/.proto/tools/*/*", "%PROTO_HOME%/tools/*/*"]
+linux = ["~/.proto/tools/*/*", "$PROTO_HOME/tools/*/*"]
 pins = [".prototools#{group}"]
 default = ["%USERPROFILE%/.proto/.prototools#{group}", "~/.proto/.prototools#{group}", "%PROTO_HOME%/.prototools#{group}", "$PROTO_HOME/.prototools#{group}"]
 remove = ["proto", "uninstall", "{group}", "{name}", "--yes"]
@@ -448,8 +444,7 @@ source = "https://moonrepo.dev/docs/proto/commands/uninstall"
 [[tool]]
 id = "tfenv"
 title = "Terraform (tfenv)"
-linux = ["~/.tfenv/versions/*"]
-env = ["TFENV_CONFIG_DIR/versions/*"]
+linux = ["~/.tfenv/versions/*", "$TFENV_CONFIG_DIR/versions/*"]
 pins = [".terraform-version", "*.tf#required_version"]
 default = ["~/.tfenv/version", "$TFENV_CONFIG_DIR/version"]
 remove = ["tfenv", "uninstall", "{name}"]
@@ -458,8 +453,7 @@ source = "https://github.com/tfutils/tfenv"
 [[tool]]
 id = "tofuenv"
 title = "OpenTofu (tofuenv)"
-linux = ["~/.tofuenv/versions/*"]
-env = ["TOFUENV_CONFIG_DIR/versions/*"]
+linux = ["~/.tofuenv/versions/*", "$TOFUENV_CONFIG_DIR/versions/*"]
 pins = [".opentofu-version", "*.tf#required_version"]
 default = ["~/.tofuenv/version", "$TOFUENV_CONFIG_DIR/version"]
 remove = ["tofuenv", "uninstall", "{name}"]
@@ -474,3 +468,48 @@ files = true
 pins = [".terraform-version", ".tfswitchrc", "*.tf#required_version"]
 default = ["~/bin/terraform", "~/.local/bin/terraform", "%USERPROFILE%/bin/terraform.exe"]
 source = "https://tfswitch.warrensbox.com/"
+
+[[tool]]
+id = "bazelisk"
+title = "Bazel (bazelisk)"
+# A small file for every version names the folder it really lies in.
+windows = ["%LOCALAPPDATA%/bazelisk/downloads/metadata/bazelbuild/bazel-*", "%BAZELISK_HOME%/downloads/metadata/bazelbuild/bazel-*"]
+linux = ["$XDG_CACHE_HOME/bazelisk/downloads/metadata/bazelbuild/bazel-*", "$BAZELISK_HOME/downloads/metadata/bazelbuild/bazel-*"]
+files = true
+also = ["../../sha256/{text}"]
+pins = [".bazelversion", ".bazeliskrc#USE_BAZEL_VERSION"]
+source = "https://github.com/bazelbuild/bazelisk"
+
+[[tool]]
+id = "juliaup"
+title = "Julia"
+windows = ["%USERPROFILE%/.julia/juliaup/julia-*", "%JULIAUP_DEPOT_PATH%/juliaup/julia-*"]
+linux = ["~/.julia/juliaup/julia-*", "$JULIAUP_DEPOT_PATH/juliaup/julia-*"]
+channels = "%USERPROFILE%/.julia/juliaup/juliaup.json | %JULIAUP_DEPOT_PATH%/juliaup/juliaup.json | ~/.julia/juliaup/juliaup.json | $JULIAUP_DEPOT_PATH/juliaup/juliaup.json"
+pins = ["Manifest.toml#julia_version", "Project.toml#compat.julia"]
+remove = ["juliaup", "remove", "{channel}"]
+source = "https://github.com/JuliaLang/juliaup"
+
+[[tool]]
+id = "kotlin-native"
+title = "Kotlin/Native"
+windows = ["%USERPROFILE%/.konan/kotlin-native-prebuilt-*", "%KONAN_DATA_DIR%/kotlin-native-prebuilt-*"]
+linux = ["~/.konan/kotlin-native-prebuilt-*", "$KONAN_DATA_DIR/kotlin-native-prebuilt-*"]
+pins = ["gradle/libs.versions.toml#versions.kotlin", "build.gradle.kts#version", "build.gradle#version", "gradle.properties#kotlin.version", "gradle.properties#kotlin_version"]
+source = "https://kotlinlang.org/docs/native-improving-compilation-time.html"
+
+[[tool]]
+id = "scoop"
+title = "{group} (Scoop)"
+# `scoop cleanup` is a script for PowerShell. What a program keeps (`persist`) lies elsewhere and is only linked.
+windows = ["%USERPROFILE%/scoop/apps/*/*", "%SCOOP%/apps/*/*"]
+default = ["%USERPROFILE%/scoop/apps/{group}/current", "%SCOOP%/apps/{group}/current"]
+source = "https://github.com/ScoopInstaller/Scoop/wiki/Commands"
+
+[[tool]]
+id = "homebrew"
+title = "{group} (Homebrew)"
+linux = ["/home/linuxbrew/.linuxbrew/Cellar/*/*", "$HOMEBREW_CELLAR/*/*"]
+default = ["/home/linuxbrew/.linuxbrew/opt/{group}", "$HOMEBREW_PREFIX/opt/{group}"]
+remove = ["brew", "cleanup", "{group}"]
+source = "https://docs.brew.sh/FAQ"

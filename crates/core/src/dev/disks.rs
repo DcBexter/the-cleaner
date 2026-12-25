@@ -14,8 +14,6 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW};
-use windows::core::{PWSTR, w};
 
 /// Less is not worth stopping everything for.
 const WORTH: u64 = 512 * 1024 * 1024;
@@ -87,49 +85,20 @@ fn comma(number: f64) -> String {
 fn distributions() -> Vec<(String, PathBuf)> {
     const LXSS: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss";
     let mut found = Vec::new();
-    for id in subkeys() {
-        let text = |name: &str| {
-            let data = registry::value(&format!("{LXSS}\\{id}"), name).ok()??.data;
-            let wide: Vec<u16> = data.as_chunks().0.iter().map(|two| u16::from_le_bytes(*two)).collect();
-            Some(String::from_utf16_lossy(&wide).trim_end_matches('\0').to_owned())
-        };
+    for id in registry::subkeys(LXSS) {
+        let text = |name: &str| super::paths::registry_text(&format!("{LXSS}\\{id}"), name);
         let (Some(name), Some(folder)) = (text("DistributionName"), text("BasePath")) else { continue };
-        let file = text("VhdFileName").filter(|file| !file.is_empty()).unwrap_or_else(|| "ext4.vhdx".to_owned());
+        let file = text("VhdFileName").unwrap_or_else(|| "ext4.vhdx".to_owned());
         found.push((name, Path::new(folder.trim_start_matches(r"\\?\")).join(file)));
     }
     found
-}
-
-fn subkeys() -> Vec<String> {
-    let mut key = HKEY::default();
-    let path = w!(r"Software\Microsoft\Windows\CurrentVersion\Lxss");
-    // SAFETY: the text ends with zero, `key` is valid memory for the result.
-    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path, None, KEY_READ, &mut key) }.is_err() {
-        return Vec::new();
-    }
-    let mut names = Vec::new();
-    loop {
-        // No name of a key is longer than 255 characters.
-        let (mut name, mut length) = ([0u16; 256], 256u32);
-        let at = names.len() as u32;
-        // SAFETY: `name` has room for `length` characters, the other results are not wanted.
-        let next =
-            unsafe { RegEnumKeyExW(key, at, Some(PWSTR(name.as_mut_ptr())), &mut length, None, None, None, None) };
-        if next.is_err() {
-            break;
-        }
-        names.push(String::from_utf16_lossy(&name[..length as usize]));
-    }
-    // SAFETY: the key was opened above and is closed only here.
-    let _ = unsafe { RegCloseKey(key) };
-    names
 }
 
 /// The disk with images and volumes. It belongs to no distribution, and can be moved in the settings.
 fn docker(cx: &Context) -> Vec<(String, PathBuf)> {
     let settings = cx
         .var("APPDATA")
-        .and_then(|folder| super::paths::read(&Path::new(&folder).join(r"Docker\settings-store.json")));
+        .and_then(|folder| super::paths::read(&Path::new(&folder).join(r"Docker\settings-store.json")).ok());
     let settings: serde_json::Value = settings.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
     let moved = settings["CustomWslDistroDir"].as_str().filter(|folder| !folder.is_empty()).map(PathBuf::from);
     let usual = cx.var("LOCALAPPDATA").map(|folder| Path::new(&folder).join(r"Docker\wsl"));
