@@ -28,12 +28,14 @@ fn there_and_back<T: PartialEq + Debug>(change: Change, state: impl Fn() -> T) {
     assert_ne!(state(), before, "{what}: nothing changed");
     let run = journal.runs().into_iter().find(|run| run.run == report.run).expect("in the history");
     assert_eq!((run.undoable, run.entries.len(), run.undone), (1, 1, false), "{what}");
+    assert_eq!((run.entries[0].backup, run.entries[0].undoable), (Some(1), 1), "{what}");
 
     let report = journal.undo(report.run);
     assert!(report.open.is_empty() && report.done.len() == 1, "{what}: {report:?}");
     assert_eq!(state(), before, "{what}: not as before");
     let run = journal.runs().into_iter().find(|run| run.run == report.run).expect("in the history");
     assert!(run.undone && run.admin == crate::context::is_elevated(), "{what}");
+    assert_eq!((run.entries[0].backup, run.entries[0].undoable), (Some(1), 0), "{what}");
 }
 
 fn unique() -> String {

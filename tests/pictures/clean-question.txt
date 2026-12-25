@@ -18,7 +18,7 @@
 │ Ergebnisse vom Bauen, seit Wochen unberührt                                  │
 │ Danach: Der nächste Bau dauert einmal länger.                                │
 │ C:\Users\Alex\Projekte\schachuhr\target\data_1                               │
-│ Kommt in den Papierkorb.                                                     │
+│ Lässt sich nicht zurückholen.                                                │
 │                                                                              │
 │                                                                              │
 └──────────────────────────────────────────────────────────────────────── 3/29 ┘

@@ -3,7 +3,7 @@
 //!
 //! The form is written down here once more instead of taking that of the core: there names may change.
 
-use super::work::Found;
+use super::world::Found;
 use cleaner_core::background::Item;
 use cleaner_core::finding::{Finding, Part, Report, Risk, WayBack};
 use cleaner_core::journal::Run;

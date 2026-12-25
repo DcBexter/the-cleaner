@@ -52,6 +52,8 @@ struct Outcome {
     bytes: u64,
     count: u64,
     open: Option<Text>,
+    /// The number of its backup in this run, when one was needed
+    backup: Option<usize>,
 }
 
 impl Outcome {
@@ -87,7 +89,7 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
         } else {
             apply(finding, journal, report.run, &mut backups, progress)
         };
-        let Outcome { bytes, count, open } = outcome;
+        let Outcome { bytes, count, open, backup } = outcome;
         progress.advance(bytes, count);
         if count > 0 || bytes > 0 {
             report.done.push(Done { id: finding.id.clone(), bytes, count });
@@ -103,6 +105,9 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
                 path: if finding.area == Area::Traces { String::new() } else { first_path(finding) },
                 bytes,
                 count,
+                back: finding.way_back(),
+                backup,
+                undoable: 0,
                 // The reason may name a key, and that key the server somebody visited.
                 open: open.clone().map(|why| if finding.area == Area::Traces { left_over() } else { why }),
             });
@@ -167,7 +172,9 @@ fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, pr
             // Traces are never saved, a copy would be the same trace again.
             let journal = (finding.area != Area::Traces).then_some(journal);
             *backups += 1;
-            changes::apply_all(list, &mut Saves { journal, run, number: *backups, finding })
+            let mut saves = Saves { journal, run, number: *backups, finding, kept: false };
+            let outcome = changes::apply_all(list, &mut saves);
+            Outcome { backup: saves.kept.then_some(*backups), ..outcome }
         }
     }
 }
@@ -178,6 +185,8 @@ struct Saves<'a> {
     run: u64,
     number: usize,
     finding: &'a Finding,
+    /// Something can be undone.
+    kept: bool,
 }
 
 impl Keeper for Saves<'_> {
@@ -186,6 +195,7 @@ impl Keeper for Saves<'_> {
     }
 
     fn save(&mut self, backups: &[Backup]) -> io::Result<()> {
+        self.kept = self.journal.is_some() && !backups.is_empty();
         self.journal.map_or(Ok(()), |journal| {
             journal.backup(self.run, self.number, &self.finding.id, &self.finding.title, backups)
         })

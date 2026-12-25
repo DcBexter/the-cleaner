@@ -2,7 +2,7 @@
 //! interfaces. Nothing here comes from a real computer, and nothing here ever deletes: the plans are empty.
 
 use crate::background::{Advice, DEMO, Item, Kind};
-use crate::finding::{Area, Done, Finding, Open, Part, Plan, Report, Risk};
+use crate::finding::{Area, Done, Finding, Open, Part, Plan, Report, Risk, WayBack};
 use crate::journal::{Entry, Run};
 use crate::programs::{self, Program};
 use crate::progress::Progress;
@@ -28,7 +28,9 @@ fn path(rest: &str) -> PathBuf {
 
 /// What a finding is and what is different afterwards, for a kind of file.
 fn sentences(kind: &str, name: &Text) -> (Text, Text) {
-    let (de, en) = (&name.de, &name.en);
+    // "Chrome: Zwischenspeicher" is the cache of Chrome
+    let program = |title: &str| title.split(':').next().unwrap_or(title).to_owned();
+    let (de, en) = (program(&name.de), program(&name.en));
     match kind {
         "cache" => (
             t(&format!("Zwischenspeicher von {de}"), &format!("Cache of {en}")),
@@ -106,7 +108,13 @@ fn build(area: Area, risk: Risk, rows: &[Row]) -> Vec<Finding> {
     let one = |&(id, de, en, kind, kb, count, place, flags): &Row| {
         let title = t(de, en);
         let (what, after) = sentences(kind, &title);
-        let plan = if area == Area::Orphans { Plan::Changes(Vec::new()) } else { Plan::Files(Vec::new()) };
+        // Without any files a plan counts as one for the recycle bin, a command is for good.
+        let plan = match id.split(':').next() {
+            Some("orphan") => Plan::Changes(Vec::new()),
+            Some("winapp2" | "version") => Plan::Files(Vec::new()),
+            Some("own") if risk == Risk::Touchy => Plan::Files(Vec::new()),
+            _ => Plan::Command(Vec::new()),
+        };
         let folder = path(place);
         // Three examples that add up to the whole
         let bytes = kb * KB;
@@ -482,7 +490,7 @@ pub fn runs() -> Vec<Run> {
     // days ago, IDs, undoable, undone
     let rows: [(i64, &[&str], usize, bool); 6] = [
         (0, &["own:temp", "browser:chrome:cache", "own:npm-cache", "orphan:links"], 7, false),
-        (6, &["own:temp", "generic:chromium:Teams", "own:crash-dumps", "own:system-temp"], 0, false),
+        (6, &["own:temp", "winapp2:Kastanie Foto *#cache", "own:crash-dumps", "own:system-temp"], 0, false),
         (14, &["orphan:open-with", "orphan:path-dead"], 0, true),
         (27, &["project:rust:wetterstation", "own:gradle-cache", "image:docker"], 0, false),
         (41, &["browser:firefox:history", "browser:firefox:cookies"], 0, false),
@@ -494,6 +502,7 @@ pub fn runs() -> Vec<Run> {
         let entry = |id: &&str| {
             let finding = all.iter().find(|f| f.id == **id)?;
             let open = finding.admin.then(|| t("Braucht Adminrechte", "Needs administrator rights"));
+            let changed = finding.way_back() == WayBack::History && open.is_none();
             Some(Entry {
                 time,
                 run,
@@ -503,6 +512,9 @@ pub fn runs() -> Vec<Run> {
                 bytes: if open.is_some() { 0 } else { finding.bytes },
                 count: if open.is_some() { 0 } else { finding.count },
                 open,
+                back: finding.way_back(),
+                backup: changed.then_some(1),
+                undoable: if changed { undoable } else { 0 },
             })
         };
         let entries: Vec<Entry> = ids.iter().filter_map(entry).collect();

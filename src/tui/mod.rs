@@ -13,7 +13,8 @@ pub use draw::{every_name, kind_name, level_name, risk_code, risk_name, run_stat
 
 use crate::fetch::{self, Outcome};
 use crate::say::{self, Clock, get, many, t};
-use crate::work::{self, Found, Installed, Task, World};
+use crate::work;
+use crate::world::{self, Found, Installed, Task, World};
 use crate::{Extra, PROGRAM, ask_for_admin, harmless, must_be_named, watched};
 use cleaner_core::background::{Item, Kind};
 use cleaner_core::finding::{Finding, Report, WayBack};
@@ -1053,9 +1054,9 @@ impl Tui {
         let (task, total) = match &then {
             Then::Clean(all) | Then::Leftovers(all) => (Task::clean(world, all.clone()), all.len()),
             Then::Remove(_, finding) => (Task::clean(world, vec![(**finding).clone()]), 1),
-            Then::Switch(finding, on) => (Task::switch(world, (**finding).clone(), *on), 1),
+            Then::Switch(finding, on) => (Task::switch(world, vec![(**finding).clone()], |_| *on), 1),
             Then::Undo(run) => (Task::undo(world, run), run.undoable),
-            Then::Clear => (Task::clear(world, &self.runs), 1),
+            Then::Clear => (Task::clear(world, self.runs.iter().any(|run| run.admin)), 1),
         };
         if task.needs_admin() && elevate::asks_in_terminal() {
             self.outside = Some((then, task, total));
@@ -1090,7 +1091,7 @@ impl Tui {
                 || None,
                 || {
                     let admin = admin(&task, progress);
-                    work::merged([admin, task.as_user(world, log, progress)])
+                    world::merged([admin, task.as_user(world, log, progress)])
                 },
             );
             stop::end_without_terminal();

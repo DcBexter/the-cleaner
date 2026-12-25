@@ -472,11 +472,12 @@ pub(crate) enum Plan {
 }
 
 /// What is left to get something back after `sweep`. The interface says it beforehand.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WayBack {
     /// "Undo" in the history
     History,
     Bin,
+    #[default]
     None,
 }
 
@@ -603,8 +604,9 @@ impl Finding {
     }
 
     /// Takes out what the user does not want to be suggested again, by the ID of the finding or of single parts. A part
-    /// goes together with its change or its folder. `None` when nothing is left.
-    pub(crate) fn without(mut self, cx: &Context, ignored: &BTreeSet<String>) -> Option<Self> {
+    /// goes together with its change or its folder. `None` when nothing is left. Of files the rest is measured again, so
+    /// this may take a moment.
+    pub fn without(mut self, cx: &Context, ignored: &BTreeSet<String>) -> Option<Self> {
         if ignored.contains(&self.id) {
             return None;
         }
@@ -625,8 +627,9 @@ impl Finding {
             return (found.count > 0).then(|| self.measured(found.bytes, found.count, found.parts));
         }
         let Plan::Changes(changes) = &mut self.plan else { return Some(self) };
-        // Only where every change has its part. Otherwise nobody knows which one is meant.
-        if changes.len() != self.parts.len() || !self.parts.iter().any(|part| ignored.contains(&part.id)) {
+        // Only where every change has its part. Otherwise nobody knows which one is meant. The sample data has no changes.
+        let apart = changes.is_empty() || changes.len() == self.parts.len();
+        if !apart || !self.parts.iter().any(|part| ignored.contains(&part.id)) {
             return Some(self);
         }
         let mut stays = self.parts.iter().map(|part| !ignored.contains(&part.id));

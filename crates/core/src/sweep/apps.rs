@@ -8,7 +8,7 @@ use windows::core::HSTRING;
 /// `name` is the full name of the package, `bytes` what the finding announced.
 pub(super) fn remove(name: &str, bytes: u64) -> Outcome {
     match by_the_system(name) {
-        Ok(()) => Outcome { bytes, count: 1, open: None },
+        Ok(()) => Outcome { bytes, count: 1, ..Outcome::default() },
         Err(why) => Outcome::stuck(why),
     }
 }

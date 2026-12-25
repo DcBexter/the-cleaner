@@ -87,7 +87,7 @@ With `--json` every command answers with one JSON document on the standard outpu
         "de": "wetterstation (Rust)",
         "en": "wetterstation (Rust)"
       },
-      "way_back": "bin",
+      "way_back": "none",
       "what": {
         "de": "Ergebnisse vom Bauen, seit Wochen unberührt",
         "en": "Build results, untouched for weeks"
@@ -334,7 +334,7 @@ With `--json` every command answers with one JSON document on the standard outpu
   "downloaded": false,
   "format": 1,
   "matching": [
-    "Kastanie Foto *"
+    "7-Zip *"
   ],
   "version": 261121
 }

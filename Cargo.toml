@@ -47,6 +47,7 @@ jiff = { version = "1", default-features = false, features = ["std", "tz-system"
 sys-locale = "0.3"
 
 [dev-dependencies]
+egui_kittest = "0.38"
 tempfile = "3"
 
 [target.'cfg(windows)'.build-dependencies]

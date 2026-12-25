@@ -46,7 +46,7 @@ Für alle, die Platz und Ordnung wollen, ohne etwas kaputt zu machen: The Cleane
 
 - **Aus einem Linux-Terminal** öffnet `the-cleaner --window` das Fenster, `the-cleaner` allein die Oberfläche fürs Terminal.
 - **Updates:** Das Programm meldet neue Versionen und installiert sie auf Klick. Unter **Hilfe → Über The Cleaner** lassen sich auch frühere wählen.
-- **Datenschutz:** Beim Start fragt das Programm höchstens alle sechs Stunden bei GitHub nach einer neuen Version. Das lässt sich unter **Hilfe → Über The Cleaner** abschalten. Sonst bleibt alles auf dem Computer: keine Nutzungsdaten, keine Werbung.
+- **Datenschutz:** Beim Start fragt das Programm höchstens alle sechs Stunden bei GitHub nach einer neuen Version und höchstens einmal am Tag nach neuen Regeln. Beides lässt sich in den **Einstellungen** abschalten. Sonst bleibt alles auf dem Computer: keine Nutzungsdaten, keine Werbung.
 - **Entfernen:** Unter Windows über **Einstellungen → Apps**, unter Linux über die Paketverwaltung. Der Zeitplan geht mit. Windows fragt, ob auch Einstellungen, Verlauf und Sicherungen weg sollen.
 - **Ohne Installation:** Vor dem Löschen der Dateien schaltet `the-cleaner-cli schedule off` einen Zeitplan ab.
 - **Ihre Daten** bleiben, bis Sie diese Ordner löschen:

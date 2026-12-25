@@ -6,10 +6,10 @@
 │ ► [ ] schachuhr (Rust)  Ergebnisse vom Bauen, seit Wochen unberührt                     Entwickler            3,7 GB │
 │   [x] Temporäre Dateien  Reste von Installationen und Updates                           System                3,2 GB │
 │   [x] npm  Heruntergeladene Pakete                                                      Entwickler            2,6 GB │
-│   [x] Chrome: Zwischenspeicher  Zwischenspeicher von Chrome: Zwischenspeicher           Programme             2,1 GB │
+│   [x] Chrome: Zwischenspeicher  Zwischenspeicher von Chrome                             Programme             2,1 GB │
 │   [x] Cargo  Heruntergeladene Pakete                                                    Entwickler            1,9 GB │
 │   [x] vereinsseite (Node)  Ergebnisse vom Bauen, seit Wochen unberührt                  Entwickler            1,4 GB │
-│   [x] Firefox: Zwischenspeicher  firefox läuft noch  Zwischenspeicher von Firefox: Zwis Programme             1,4 GB │
+│   [x] Firefox: Zwischenspeicher  firefox läuft noch  Zwischenspeicher von Firefox       Programme             1,4 GB │
 │   [x] pip  Heruntergeladene Pakete                                                      Entwickler            1,1 GB │
 │   [x] Musikbox  Zwischenspeicher von Musikbox                                           Programme             1,1 GB │
 │   [x] Teams  Zwischenspeicher von Teams                                                 Programme           869,1 MB │
@@ -22,7 +22,7 @@
 │ Ergebnisse vom Bauen, seit Wochen unberührt                                                                          │
 │ Danach: Der nächste Bau dauert einmal länger.                                                                        │
 │ C:\Users\Alex\Projekte\schachuhr\target\data_1                                                                       │
-│ Kommt in den Papierkorb.                                                                                             │
+│ Lässt sich nicht zurückholen.                                                                                        │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │

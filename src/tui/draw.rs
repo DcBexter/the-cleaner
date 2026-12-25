@@ -3,7 +3,7 @@
 
 use super::{List, Only, Order, Page, Row, TABS, Tab, Then, Tui, ways};
 use crate::say::{self, Clock, amount, bytes, get, many, number, t};
-use crate::work::Found;
+use crate::world::Found;
 use crate::{PROGRAM, explained, harmless, marks, translate, way_back};
 use cleaner_core::background::Kind;
 use cleaner_core::finding::{Finding, Report};

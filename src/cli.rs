@@ -12,6 +12,7 @@ mod say;
 mod tui;
 #[path = "cli/work.rs"]
 mod work;
+mod world;
 
 use args::{Args, Do};
 use cleaner_core::background::Kind;
@@ -33,7 +34,7 @@ use std::sync::Mutex;
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
 use tui::stream::Stream;
-use work::{Found, Task, World};
+use world::{Found, Task, World};
 
 const ABOUT: &str = "Cleans up your computer and explains first what can go and why";
 
@@ -421,7 +422,7 @@ impl Cli {
     fn tell(&self, halves: Vec<Report>, findings: &[Finding], leftovers: Option<&[Finding]>) -> End {
         let runs: Vec<u64> = halves.iter().map(|half| half.run).filter(|run| *run != 0).collect();
         let undo = undoable(&halves, findings);
-        let report = work::merged(halves);
+        let report = world::merged(halves);
         let end = if report.open.is_empty() { DONE } else { OPEN };
         if self.args.json {
             print(&json::print(json::report(&report, &runs, leftovers)))?;
@@ -504,7 +505,7 @@ impl Cli {
             no(harmless(why))
         };
         let finding = self.world.switch(item, on).ok_or_else(cannot)?;
-        let halves = self.carry_out(&Task::switch(self.world, finding.clone(), on), 1);
+        let halves = self.carry_out(&Task::switch(self.world, vec![finding.clone()], |_| on), 1);
         self.tell(halves, &[finding], None)
     }
 
@@ -651,7 +652,7 @@ impl Cli {
         if run.undoable == 0 {
             return Err(no(t("Zu diesem Lauf gibt es nichts zurückzuholen.", "This run has nothing to undo.")));
         }
-        let mut open = work::merged(self.carry_out(&Task::undo(self.world, run), run.undoable));
+        let mut open = world::merged(self.carry_out(&Task::undo(self.world, run), run.undoable));
         if !self.args.json && !open.done.is_empty() {
             let count: u64 = open.done.iter().map(|done| done.count).sum();
             print(&format!("{} {}", t("Zurückgeholt:", "Undone:"), number_of_changes(count)))?;
@@ -678,7 +679,7 @@ impl Cli {
                 "Empty the whole history? Nothing can be undone afterwards.",
             ))?;
         }
-        let halves = self.carry_out(&Task::clear(self.world, &self.world.runs()), 1);
+        let halves = self.carry_out(&Task::clear(self.world, self.world.runs().iter().any(|run| run.admin)), 1);
         if halves.iter().all(|half| half.open.is_empty()) && !self.args.json {
             print(t("Der Verlauf ist leer.", "The history is empty."))?;
             return Ok(DONE);
@@ -894,12 +895,7 @@ fn without_admin(task: &Task) -> Report {
         "Braucht Adminrechte. Bitte in einem Terminal mit Adminrechten aufrufen",
         "Needs administrator rights. Please call it in a terminal that has them",
     );
-    let ids = match task {
-        Task::Clean { admin, .. } => admin.clone(),
-        Task::Undo { run, .. } => vec![run.to_string()],
-        Task::Clear { .. } => vec![String::new()],
-    };
-    work::answered(Err(why), &ids)
+    task.refused(&why)
 }
 
 /// "Winapp2, Stand 21. November 2026: 172 von 4.068 Regeln passen hier."
