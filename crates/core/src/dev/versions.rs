@@ -716,7 +716,7 @@ fn offer(cx: &Context, tool: &Tool, item: &Item, newest: &Item, pins: &Pins) -> 
         // Lies in the folder for programs, where `sweep` deletes nothing itself.
         list if list.iter().any(|fixed| fixed.interactive) => {
             let sum = files::measure(&item.path, &AtomicBool::new(false));
-            let part = Part { name: item.path.display().to_string(), bytes: sum.bytes };
+            let part = Part::new(item.path.display().to_string(), sum.bytes);
             make(list).measured(sum.bytes, sum.files, vec![part])
         }
         list if list.is_empty() => Finding::of_files(&id, Area::Developer, risk, title, what, after, sets)?,

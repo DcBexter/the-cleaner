@@ -27,7 +27,7 @@ pub struct Wanted {
     pub areas: Vec<Area>,
     /// Sites whose cookies stay. Empty means all cookies go.
     pub keep: browsers::Keep,
-    /// "Do not suggest again": these IDs are never reported.
+    /// "Do not suggest again": findings and parts of findings with these IDs are never reported.
     pub ignored: BTreeSet<String>,
 }
 
@@ -76,9 +76,10 @@ impl Claims {
 pub fn scan(cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(Finding) + Sync)) {
     let claims = Mutex::new(Claims::default());
     let emit = |finding: Finding| {
-        if !wanted.has(finding.area) || wanted.ignored.contains(&finding.id) || progress.cancelled() {
+        if !wanted.has(finding.area) || progress.cancelled() {
             return;
         }
+        let Some(finding) = finding.without(&wanted.ignored) else { return };
         let fresh = claims.lock().unwrap_or_else(|e| e.into_inner()).take(&finding);
         if fresh {
             found(finding);

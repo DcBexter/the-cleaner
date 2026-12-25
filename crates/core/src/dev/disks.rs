@@ -73,7 +73,7 @@ fn offer(name: &str, path: &Path) -> Option<Finding> {
     finding.admin = places::needs_admin(path);
     finding.busy = vec!["vmmemWSL".into(), "com.docker.backend".into()];
     finding.source = Some("https://learn.microsoft.com/windows/wsl/disk-space".to_owned());
-    Some(finding.measured(empty, 1, vec![Part { name: path.display().to_string(), bytes: empty }]))
+    Some(finding.measured(empty, 1, vec![Part::new(path.display().to_string(), empty)]))
 }
 
 /// As it is written in German.

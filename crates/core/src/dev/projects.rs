@@ -569,7 +569,7 @@ impl<'a> Hunt<'a> {
             return None;
         }
         let part = Part { folder, rule, untracked: tracked == Tracked::No, maybe_program: false };
-        places::guard(part.set()).is_some().then_some(part)
+        places::now().guard(part.set()).is_some().then_some(part)
     }
 
     /// Cargo can put all builds into one folder (`CARGO_TARGET_DIR`, or `target-dir` in its settings). No project lies

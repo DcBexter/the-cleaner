@@ -364,7 +364,7 @@ fn findings(engine: &Engine, kept: &Kept, builder: &[&str]) -> Vec<Finding> {
             );
             make(&id, Risk::Touchy, title, what, after, &args)
         };
-        out.push(finding.measured(image.bytes, 1, vec![Part { name: names, bytes: image.bytes }]));
+        out.push(finding.measured(image.bytes, 1, vec![Part::new(names, image.bytes)]));
     }
     for (volume, bytes) in kept.volumes.iter().filter(|(volume, _)| is_sound(volume)) {
         let short = if volume.len() == 64 { &volume[..12] } else { volume };
@@ -379,7 +379,7 @@ fn findings(engine: &Engine, kept: &Kept, builder: &[&str]) -> Vec<Finding> {
             t("Der Inhalt ist endgültig weg.", "Its content is gone for good."),
             &["volume", "rm", volume],
         );
-        out.push(finding.measured(*bytes, 1, vec![Part { name: volume.clone(), bytes: *bytes }]));
+        out.push(finding.measured(*bytes, 1, vec![Part::new(volume.clone(), *bytes)]));
     }
     out
 }

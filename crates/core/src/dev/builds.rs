@@ -43,8 +43,8 @@ struct Seen {
 
 impl Seen {
     fn note(&self, entry: &Entry, folder: &Path, rule: Option<&Rule>, repos: &[String]) {
-        if entry.modified > self.newest.load(Relaxed) && !entry.is_folder {
-            self.newest.fetch_max(entry.modified, Relaxed);
+        if entry.touched() > self.newest.load(Relaxed) && !entry.is_folder {
+            self.newest.fetch_max(entry.touched(), Relaxed);
         }
         if entry.name == ".git" {
             // Some tools clone into their folder themselves.
@@ -229,9 +229,8 @@ pub(super) fn findings(cx: &Context, project: &Project, used: &Used, now: i64) -
             || finding.busy.iter().any(|program| context::is_running(cx.running(), program));
         let quiet = days.is_some_and(|days| days >= QUIET_DAYS) && !building;
         finding.ticked = risk == Risk::Safe && quiet && led.is_empty() && !unsure && !put_aside;
-        let names = mine
-            .iter()
-            .map(|part| crate::finding::Part { name: part.part.folder.display().to_string(), bytes: part.bytes });
+        let names =
+            mine.iter().map(|part| crate::finding::Part::new(part.part.folder.display().to_string(), part.bytes));
         let names = names.collect();
         let (bytes, count) = (mine.iter().map(|p| p.bytes).sum(), mine.iter().map(|p| p.count).sum());
         out.push(finding.measured(bytes, count, names));
