@@ -13,11 +13,14 @@
 # alive      A file that names a folder: while that folder exists, the version belongs to an installed program.
 # channels   The settings of juliaup: channels with their versions. One without a number (release) keeps its version.
 # also       What belongs to a version, from the folder it lies in. `{text}` is what stands in the file of the version,
-#            `{tail}` its name behind the `@`.
-# remove     The command of the tool, with {name}, {version}, {group}, {channel}. Not there, or only a shell function or a
+#            `{tail}` its name behind the `@`, `{name}` its whole name.
+# levels     So many folders above a version are the group (1 unless named).
+# per_major  The newest of every first number stays, not only the newest of all.
+# remove     The command of the tool, with {name}, {bare} (without `prefix`), {version}, {group}, {channel}. Not there, or only a shell function or a
 #            script of Windows (.cmd): then the folder goes to the recycle bin.
 # uninstaller  A program in the folder that removes it, with its own window and administrator rights (Windows).
-# setup      The name in the list of installed programs. The setup Windows has kept removes it. Without it nothing is offered.
+# setup      The name in the list of installed programs. The setup Windows has kept removes it.
+# elsewhere  Who else can remove it, German and English, for when `uninstaller` or `setup` is not there. Then a hint says so.
 # files      The versions are single files.
 # risk       costs unless named: the version has to be downloaded again.
 # A pin that nobody understands means that nothing of this tool is offered, with a hint that says why.
@@ -202,10 +205,13 @@ source = "https://learn.microsoft.com/dotnet/core/tools/dotnet-install-script"
 [[tool]]
 id = "dotnet-setup"
 title = ".NET SDK"
-# Installed with the setup of Microsoft. What Visual Studio brought along is only removed there, and is not offered.
+# Installed with the setup of Microsoft. It brings the runtime of the same first number along and takes it away again. So
+# the newest SDK of every number stays: a program made for .NET 8 does not start with .NET 9 alone.
 windows = ["%PROGRAMFILES%/dotnet/sdk/*"]
 pins = ["global.json#sdk.version"]
+per_major = true
 setup = "Microsoft .NET* SDK {name} (*"
+elsewhere = ["der Visual Studio Installer (Ändern, Einzelne Komponenten)", "the Visual Studio Installer (Modify, Individual components)"]
 source = "https://learn.microsoft.com/dotnet/core/install/remove-runtime-sdk-versions"
 
 [[tool]]
@@ -381,6 +387,16 @@ risk = "touchy"
 source = "https://www.jetbrains.com/help/idea/directories-used-by-the-ide-to-store-settings-caches-plugins-and-logs.html"
 
 [[tool]]
+id = "jetbrains-toolbox"
+title = "{group} (JetBrains Toolbox)"
+# Up to version 1 the Toolbox kept the version before beside the new one, to go back to it. Now there is only one.
+windows = ["%LOCALAPPDATA%/JetBrains/Toolbox/apps/*/ch-*/*"]
+linux = ["$XDG_DATA_HOME/JetBrains/Toolbox/apps/*/ch-*/*"]
+levels = 2
+also = ["{name}.plugins", "{name}.vmoptions"]
+source = "https://www.jetbrains.com/help/toolbox-app/"
+
+[[tool]]
 id = "vscode-extensions"
 title = "VS Code: Erweiterung"
 title_en = "VS Code: extension"
@@ -389,7 +405,16 @@ title_en = "VS Code: extension"
 windows = ["%USERPROFILE%/.*/extensions/*-*", "%VSCODE_EXTENSIONS%/*-*"]
 linux = ["~/.*/extensions/*-*", "$VSCODE_EXTENSIONS/*-*"]
 beside = "extensions.json"
-default = ["%USERPROFILE%/.*/extensions/extensions.json#relativeLocation", "%VSCODE_EXTENSIONS%/extensions.json#relativeLocation", "~/.*/extensions/extensions.json#relativeLocation", "$VSCODE_EXTENSIONS/extensions.json#relativeLocation"]
+# Every profile has a list of its own, but the folders are shared by all of them. A portable one and the server for remote
+# work keep their profiles beside the extensions.
+default = [
+  "%USERPROFILE%/.*/extensions/extensions.json#relativeLocation", "%VSCODE_EXTENSIONS%/extensions.json#relativeLocation",
+  "%APPDATA%/*/User/profiles/*/extensions.json#relativeLocation", "%USERPROFILE%/.*/data/User/profiles/*/extensions.json#relativeLocation",
+  "%VSCODE_EXTENSIONS%/../user-data/User/profiles/*/extensions.json#relativeLocation", "%VSCODE_PORTABLE%/user-data/User/profiles/*/extensions.json#relativeLocation",
+  "~/.*/extensions/extensions.json#relativeLocation", "$VSCODE_EXTENSIONS/extensions.json#relativeLocation",
+  "$XDG_CONFIG_HOME/*/User/profiles/*/extensions.json#relativeLocation", "~/.*/data/User/profiles/*/extensions.json#relativeLocation",
+  "$VSCODE_EXTENSIONS/../user-data/User/profiles/*/extensions.json#relativeLocation", "$VSCODE_PORTABLE/user-data/User/profiles/*/extensions.json#relativeLocation",
+]
 source = "https://code.visualstudio.com/docs/configure/extensions/extension-marketplace"
 
 [[tool]]
@@ -410,6 +435,7 @@ windows = ["%PROGRAMFILES%/Unity/Hub/Editor/*", "%APPDATA%/UnityHub/secondaryIns
 linux = ["~/Unity/Hub/Editor/*", "$XDG_CONFIG_HOME/UnityHub/secondaryInstallPath.json# > *", "$XDG_CONFIG_HOME/unityhub/secondaryInstallPath.json# > *"]
 pins = ["ProjectSettings/ProjectVersion.txt#m_EditorVersion"]
 uninstaller = "Editor/Uninstall.exe"
+elsewhere = ["der Unity Hub (Installationen)", "the Unity Hub (Installs)"]
 source = "https://docs.unity3d.com/hub/manual/index.html"
 
 [[tool]]
@@ -440,6 +466,17 @@ pins = [".prototools#{group}"]
 default = ["%USERPROFILE%/.proto/.prototools#{group}", "~/.proto/.prototools#{group}", "%PROTO_HOME%/.prototools#{group}", "$PROTO_HOME/.prototools#{group}"]
 remove = ["proto", "uninstall", "{group}", "{name}", "--yes"]
 source = "https://moonrepo.dev/docs/proto/commands/uninstall"
+
+[[tool]]
+id = "vfox"
+title = "{group} (vfox)"
+windows = ["%USERPROFILE%/.vfox/cache/*/v-*", "%USERPROFILE%/.version-fox/cache/*/v-*", "%VFOX_ROOT%/cache/*/v-*"]
+linux = ["~/.vfox/cache/*/v-*", "~/.version-fox/cache/*/v-*", "$VFOX_ROOT/cache/*/v-*"]
+prefix = "v-"
+pins = [".vfox.toml#tools.{group}", "vfox.toml#tools.{group}", ".tool-versions#{group}"]
+default = ["%USERPROFILE%/.vfox/.vfox.toml#tools.{group}", "%USERPROFILE%/.vfox/sdks/{group}", "%USERPROFILE%/.version-fox/.vfox.toml#tools.{group}", "%USERPROFILE%/.version-fox/.tool-versions#{group}", "%USERPROFILE%/.version-fox/sdks/{group}", "~/.vfox/.vfox.toml#tools.{group}", "~/.vfox/sdks/{group}", "~/.version-fox/.vfox.toml#tools.{group}", "~/.version-fox/.tool-versions#{group}", "~/.version-fox/sdks/{group}"]
+remove = ["vfox", "uninstall", "{group}@{bare}"]
+source = "https://vfox.dev/guides/configuration.html"
 
 [[tool]]
 id = "tfenv"
@@ -481,6 +518,15 @@ pins = [".bazelversion", ".bazeliskrc#USE_BAZEL_VERSION"]
 source = "https://github.com/bazelbuild/bazelisk"
 
 [[tool]]
+id = "bazelisk-old"
+title = "Bazel (bazelisk)"
+# Where bazelisk put them up to version 1.17, still there after an update
+windows = ["%LOCALAPPDATA%/bazelisk/downloads/bazelbuild/bazel-*", "%BAZELISK_HOME%/downloads/bazelbuild/bazel-*"]
+linux = ["$XDG_CACHE_HOME/bazelisk/downloads/bazelbuild/bazel-*", "$BAZELISK_HOME/downloads/bazelbuild/bazel-*"]
+pins = [".bazelversion", ".bazeliskrc#USE_BAZEL_VERSION"]
+source = "https://github.com/bazelbuild/bazelisk"
+
+[[tool]]
 id = "juliaup"
 title = "Julia"
 windows = ["%USERPROFILE%/.julia/juliaup/julia-*", "%JULIAUP_DEPOT_PATH%/juliaup/julia-*"]
@@ -495,7 +541,8 @@ id = "kotlin-native"
 title = "Kotlin/Native"
 windows = ["%USERPROFILE%/.konan/kotlin-native-prebuilt-*", "%KONAN_DATA_DIR%/kotlin-native-prebuilt-*"]
 linux = ["~/.konan/kotlin-native-prebuilt-*", "$KONAN_DATA_DIR/kotlin-native-prebuilt-*"]
-pins = ["gradle/libs.versions.toml#versions.kotlin", "build.gradle.kts#version", "build.gradle#version", "gradle.properties#kotlin.version", "gradle.properties#kotlin_version"]
+# Only the version of Kotlin itself. The word alone in a build file is the version of that project.
+pins = ["gradle/libs.versions.toml#versions.kotlin", "build.gradle.kts#kotlin version", "build.gradle#kotlin version", "settings.gradle.kts#kotlin version", "settings.gradle#kotlin version", "build.gradle.kts#org.jetbrains.kotlin:kotlin-gradle-plugin", "build.gradle#org.jetbrains.kotlin:kotlin-gradle-plugin", "gradle.properties#kotlin.version", "gradle.properties#kotlin_version", "gradle.properties#kotlinVersion"]
 source = "https://kotlinlang.org/docs/native-improving-compilation-time.html"
 
 [[tool]]

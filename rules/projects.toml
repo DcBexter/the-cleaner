@@ -5,22 +5,30 @@
 # folders  These folders beside it go, as a whole. `**/name` means anywhere in the project. The first one that fits wins,
 #          so a folder that may hold other things stands before the ones below it only with its own proof.
 # proof    One of these must lie in the folder that goes. Without proof the marker alone has to be enough.
-# products Endings of what the build makes. Anything else that was written after the last build belongs to a program that
-#          was started there: then the folder is touchy.
+# products What the build makes: endings, or names with `*`. ".xml + .dll" only counts beside a file with the same name and
+#          the other ending. Anything else belongs to somebody, unless it is a copy from the project or stands in one of
+#          the `lists`: then the folder is touchy, and the text names the file.
+# near     With `products`: only what lies in or below these folders is looked at, there programs are started. A file stands
+#          for its folder.
+# inner    With `products`: folders of the tool itself, at any depth. Nothing in them is looked at.
+# lists    With `products`: files in the project folder in which the build writes down what it has copied.
 # busy     While one of these programs runs, nothing is deleted (names without .exe).
 # repos    Folders in it where the tool itself puts Git repositories. With one anywhere else nothing is offered.
 # shipped  Finished programs come with this folder too. Without Git or an editor around it, it is touchy.
 # risk     safe: the next build or start makes it again by itself. Only this is ever ticked, after 14 quiet days.
 #          costs: has to be installed, downloaded or built by hand before the project runs again.
 #          touchy: may hold something of your own.
-# The first rule that takes a folder wins. A folder with a database in it is always touchy, and one with the state of
-# Terraform is never offered.
+# The first rule that takes a folder wins. Without `products` a folder with a database in it is touchy. One with the state
+# of Terraform is never offered.
 
 [[project]]
 title = "Rust"
 marker = ["Cargo.toml"]
 folders = ["target"]
 proof = ["CACHEDIR.TAG", ".rustc_info.json"]
+products = [".exe", ".d", ".pdb", ".rlib", ".rmeta", ".dll", ".so", ".dylib", ".a", ".lib", ".exp", ".wasm", ".js", ".dwp", ".o", ".lock", ".cargo-lock", ".cargo-artifact-lock", ".cargo-build-lock"]
+near = ["debug", "release", "*/.cargo-lock", "*/*/.cargo-lock"]
+inner = ["deps", "build", "incremental", ".fingerprint", "bundle", "wix", "nsis"]
 busy = ["cargo", "rustc"]
 risk = "safe"
 after = ["Der nächste Build kompiliert das Projekt komplett neu und dauert länger.", "The next build compiles the whole project again and takes longer."]
@@ -149,7 +157,8 @@ title = ".NET"
 marker = ["*.csproj", "*.fsproj", "*.vbproj"]
 folders = ["bin/Debug", "bin/Release", "bin/x64/Debug", "bin/x64/Release"]
 proof = ["*.pdb", "*.deps.json", "*/*.pdb", "*/*.deps.json", "*/*/*.pdb", "*/*/*.deps.json"]
-products = [".dll", ".exe", ".pdb", ".deps.json", ".runtimeconfig.json", ".runtimeconfig.dev.json", ".endpoints.json", ".runtime.json", ".xml"]
+products = [".dll", ".exe", ".pdb", ".so", ".dylib", ".a", ".lib", ".winmd", ".pri", ".xbf", ".tlb", ".nupkg", ".snupkg", ".deps.json", ".runtimeconfig.json", ".runtimeconfig.dev.json", ".endpoints.json", ".runtime.json", ".xml + .dll", ".xml + .exe", ".dll.config + .dll", ".exe.config + .exe", ".manifest"]
+lists = ["obj/*.FileListAbsolute.txt", "obj/*/*.FileListAbsolute.txt", "obj/*/*/*.FileListAbsolute.txt", "obj/*/*/*/*.FileListAbsolute.txt", "obj/*/*/*/*/*.FileListAbsolute.txt", "obj/*/PublishOutputs.*.txt", "obj/*/*/PublishOutputs.*.txt", "obj/*/*/*/PublishOutputs.*.txt", "obj/*/*/*/*/PublishOutputs.*.txt"]
 busy = ["dotnet", "msbuild"]
 risk = "safe"
 after = ["Der nächste Build erzeugt die Programme neu.", "The next build creates the programs again."]
@@ -168,6 +177,8 @@ title = "Visual C++"
 marker = ["*.vcxproj"]
 folders = ["Debug", "Release", "x64/Debug", "x64/Release", "ARM64/Debug", "ARM64/Release", "Win32/Debug", "Win32/Release", "*/x64/Debug", "*/x64/Release"]
 proof = ["*.tlog", "*/*.tlog"]
+products = [".exe", ".dll", ".pdb", ".lib", ".exp", ".ilk", ".obj", ".iobj", ".ipdb", ".idb", ".pch", ".ifc", ".res", ".tlog", ".recipe", ".lastbuildstate", ".unsuccessfulbuild", ".FileListAbsolute.txt", ".manifest", ".manifest.rc", ".tlb", ".winmd", ".pri", ".xbf", ".cso", ".map", ".cod", ".asm", ".sbr", ".bsc", ".sys", ".cat", ".xml + .dll", ".xml + .exe"]
+inner = ["*.tlog"]
 busy = ["msbuild", "cl"]
 risk = "safe"
 after = ["Der nächste Build erzeugt alles neu.", "The next build creates everything again."]
@@ -236,9 +247,19 @@ after = ["Der nächste Lauf baut das Projekt neu.", "The next run builds the pro
 [[project]]
 title = "CMake"
 marker = ["CMakeLists.txt"]
-# Exactly the folder CMake was set up in, never the one above it: `build` may hold scripts and keys of your own.
+# Exactly the folder CMake was set up in, never the one above it. Often it is `build` itself (`cd build && cmake ..`), and
+# there may lie scripts and keys of your own. Source code other than headers counts as your own too.
 folders = ["build", "build-*", "build_*", "cmake-build-*", "out", "_build", "builds", "build/*", "_build/*", "builds/*", "out/*", "build/*/*", "out/build/*"]
 proof = ["CMakeCache.txt"]
+products = [
+  "CMakeCache.txt", ".cmake", "Makefile", ".ninja", ".ninja_log", ".ninja_deps", ".ninja_lock", "compile_commands.json", "install_manifest*.txt", "CTestCostData.txt", "DartConfiguration.tcl", ".stamp", ".rule", ".rsp",
+  ".sln", ".slnx", ".vcxproj", ".vcxproj.filters", ".vcxproj.user", ".csproj", ".cbp",
+  ".exe", ".dll", ".so", "*.so.*", ".dylib", ".a", ".lib", ".exp", ".o", ".obj", ".pdb", ".ilk", ".idb", ".iobj", ".ipdb", ".pch", ".gch", ".pcm", ".ifc", ".res", ".rc", ".manifest", ".tlog", ".recipe", ".lastbuildstate", ".wasm", ".elf", ".uf2", ".map", ".dis", ".bin + .elf", ".hex + .elf",
+  ".h", ".hpp", ".hh", ".hxx", ".inc", ".d", ".pb.cc", ".grpc.pb.cc", ".qm", ".qrc", ".rcc", ".pc", ".spv", ".gcno", ".gcda",
+  "conaninfo.txt", "conanbuildinfo.*", "graph_info.json", "conan*build*.sh", "conan*run*.sh", "conan*build*.bat", "conan*run*.bat", "conan*build*.ps1", "conan*run*.ps1",
+  "flash_*args", "flasher_args.json", "project_description.json",
+]
+inner = ["_deps", "CMakeFiles", "*-prefix", ".cmake", "*.dir", "*_autogen", ".qt", "vcpkg_installed", "_CPack_Packages", "esp-idf", "bootloader"]
 busy = ["cmake", "ninja"]
 # FetchContent and ExternalProject
 repos = ["_deps/*-src", "*-prefix/src/*", "CMakeFiles/git-data"]
@@ -324,6 +345,10 @@ after = ["„flutter run“ erzeugt den Ordner neu.", "“flutter run” creates
 title = "Flutter, Dart"
 marker = ["pubspec.yaml"]
 folders = ["build"]
+products = [".exe", ".dll", ".pdb", ".lib", ".exp", ".so", ".msix", "icudtl.dat"]
+# Where the finished program lies. The other folders are only for the build.
+near = ["windows/*/runner/Debug", "windows/*/runner/Profile", "windows/*/runner/Release", "linux/*/*/bundle"]
+inner = ["flutter_assets"]
 proof = ["flutter_assets", "app", "windows", "linux", "web", "native_assets", "*.cache.dill.track.dill", ".last_build_id"]
 risk = "safe"
 after = ["Der nächste Build kompiliert alles neu.", "The next build compiles everything again."]

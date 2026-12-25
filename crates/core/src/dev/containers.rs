@@ -96,9 +96,16 @@ fn docker(cx: &Context) -> Vec<Finding> {
         kept.volumes = list("volume").iter().map(|v| (text(v, "Name").to_owned(), 0)).collect();
     }
     // Images that were loaded have the check sum of the registry, those that were built here do not. With the newer way to
-    // store images all have one, and nobody can tell.
+    // store images (containerd) all have one, but since version 29.2 the engine tells where they come from.
     let store = docker.ask(&["info", "--format", "{{json .DriverStatus}}"], PING);
-    if store.is_some_and(|store| !store.contains("containerd")) {
+    if store.as_ref().is_some_and(|store| store.contains("containerd")) {
+        // So many at once, a command line has an end.
+        for some in kept.images.chunks(200) {
+            let ids = some.iter().map(|image| image.id.as_str()).filter(|id| is_sound(id));
+            let about = docker.list(&["image", "inspect"].into_iter().chain(ids).collect::<Vec<_>>(), PING);
+            kept.loaded.extend(from_registry(&about, some));
+        }
+    } else if store.is_some() {
         let images = docker.list(&["image", "ls", "--digests", "--format", "{{json .}}"], PING);
         let loaded = images.iter().filter(|image| !["", "<none>"].contains(&text(image, "Digest")));
         kept.loaded = loaded.map(|image| text(image, "ID").to_owned()).collect();
@@ -246,6 +253,17 @@ fn of_docker(answer: &str) -> Option<Kept> {
     Some(kept)
 }
 
+/// Those of these images that Docker has loaded or pushed itself, so a registry has them too, by the answer of
+/// `docker image inspect`. An older engine says nothing about it, and then nobody can tell.
+fn from_registry(about: &[Value], images: &[Image]) -> Vec<String> {
+    let bare = |id: &str| id.trim_start_matches("sha256:").to_owned();
+    let known = |one: &&Value| one["Identity"]["Pull"].as_array().is_some_and(|all| !all.is_empty());
+    let loaded: Vec<String> = about.iter().filter(known).map(|one| bare(text(one, "Id"))).collect();
+    // The other lists cut the number short.
+    let is_loaded = |image: &&Image| loaded.iter().any(|id| id.starts_with(&bare(&image.id)));
+    images.iter().filter(|image| !image.id.is_empty()).filter(is_loaded).map(|image| image.id.clone()).collect()
+}
+
 /// The answer of `podman images --format json`
 fn of_podman(images: &[Value]) -> Kept {
     let mut kept = Kept { counted: true, ..Kept::default() };
@@ -297,7 +315,7 @@ fn findings(engine: &Engine, kept: &Kept, builder: &[&str]) -> Vec<Finding> {
     let name = engine.name;
     let make = |id: &str, risk: Risk, title: Text, what: Text, after: Text, args: &[&str]| {
         let args = engine.here.iter().cloned().chain(args.iter().map(|arg| (*arg).to_owned())).collect();
-        let plan = Plan::Command(vec![Fixed { program: engine.program.clone(), args, interactive: false }]);
+        let plan = Plan::Command(vec![Fixed { program: engine.program.clone(), args, ..Fixed::default() }]);
         let id = format!("image:{}:{id}", name.to_lowercase());
         let mut finding = Finding::new(&id, Area::Developer, risk, title, what, after, plan);
         finding.source = Some(match name {
@@ -364,7 +382,7 @@ fn findings(engine: &Engine, kept: &Kept, builder: &[&str]) -> Vec<Finding> {
             );
             make(&id, Risk::Touchy, title, what, after, &args)
         };
-        out.push(finding.measured(image.bytes, 1, vec![Part { name: names, bytes: image.bytes }]));
+        out.push(finding.measured(image.bytes, 1, vec![Part::new(names, image.bytes)]));
     }
     for (volume, bytes) in kept.volumes.iter().filter(|(volume, _)| is_sound(volume)) {
         let short = if volume.len() == 64 { &volume[..12] } else { volume };
@@ -379,7 +397,7 @@ fn findings(engine: &Engine, kept: &Kept, builder: &[&str]) -> Vec<Finding> {
             t("Der Inhalt ist endgültig weg.", "Its content is gone for good."),
             &["volume", "rm", volume],
         );
-        out.push(finding.measured(*bytes, 1, vec![Part { name: volume.clone(), bytes: *bytes }]));
+        out.push(finding.measured(*bytes, 1, vec![Part::new(volume.clone(), *bytes)]));
     }
     out
 }
@@ -433,6 +451,19 @@ mod tests {
         let Plan::Command(list) = &found[2].plan else { panic!("a command") };
         assert_eq!(list[0].args[2..], ["image", "rm", "postgres:18", "postgres:latest"], "with all its names");
         assert_eq!(of_docker("Cannot connect"), None);
+    }
+
+    #[test]
+    fn the_newer_store_says_which_images_were_loaded() {
+        // As version 29.10 answers. The last one was built here and pushed: it can be loaded again.
+        let about = r#"[{"Id":"sha256:aa11","Identity":{"Pull":[{"Repository":"docker.io/library/redis"}]}},
+            {"Id":"sha256:bb22","RepoDigests":["shop@sha256:bb22"],"Identity":{"Build":[{"Ref":"x"}]}},
+            {"Id":"sha256:cc33","RepoDigests":["old@sha256:cc33"]},
+            {"Id":"sha256:dd44","Identity":{"Pull":[{"Repository":"me/app"}],"Build":[{"Ref":"y"}]}}]"#;
+        let about: Vec<Value> = serde_json::from_str(about).unwrap();
+        let image = |id: &str| Image { id: id.to_owned(), ..Image::default() };
+        let images = ["aa1", "sha256:bb22", "cc33", "sha256:dd44", ""].map(image);
+        assert_eq!(from_registry(&about, &images), ["aa1", "sha256:dd44"]);
     }
 
     #[test]

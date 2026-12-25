@@ -7,7 +7,7 @@ use super::pins::{Named, Pins, Texts};
 use super::projects::Names;
 use super::running::Used;
 use crate::context::{self, Context};
-use crate::finding::{Area, FileSet, Finding, Fixed, Part, Plan, Risk, Way, wildcard};
+use crate::finding::{Area, FileSet, Finding, Fixed, Gone, Part, Plan, Risk, Way, wildcard};
 use crate::places;
 use crate::sweep;
 use crate::text::{Text, t};
@@ -53,6 +53,10 @@ struct Tool {
     remove: Vec<String>,
     uninstaller: Option<String>,
     setup: Option<String>,
+    elsewhere: Option<[String; 2]>,
+    #[serde(default)]
+    per_major: bool,
+    levels: Option<usize>,
     #[serde(default)]
     files: bool,
     risk: Option<String>,
@@ -144,14 +148,18 @@ struct Item {
 const MOVING: u64 = u64::MAX;
 
 impl Item {
-    /// `prefix` comes before the number and is no part of it.
-    fn new(path: PathBuf, prefix: &str) -> Option<Self> {
+    /// `prefix` comes before the number and is no part of it. The names of `levels` folders above are the group.
+    fn new(path: PathBuf, prefix: &str, levels: usize) -> Option<Self> {
         let name = path.file_name()?.to_str()?.to_owned();
-        if name.starts_with(['.', '-']) {
+        // The plugins of an IDE lie beside it, in a folder with the same number.
+        if name.starts_with(['.', '-']) || name.ends_with(".plugins") {
             return None;
         }
         let (family, number, preview) = parse(name.strip_prefix(prefix)?)?;
-        let group = path.parent()?.file_name()?.to_string_lossy().into_owned();
+        let above = path.ancestors().skip(1).take(levels).filter_map(|folder| folder.file_name());
+        let mut above: Vec<_> = above.map(|name| name.to_string_lossy()).collect();
+        above.reverse();
+        let group = above.join(" ");
         let real = key(&fs::canonicalize(&path).unwrap_or_else(|_| path.clone()));
         Some(Self { path, name, real, group, family, number, preview, also: Vec::new() })
     }
@@ -277,7 +285,13 @@ fn installed(cx: &Context, tool: &Tool, texts: &Texts) -> Vec<Item> {
         for path in expand(cx, raw).into_iter().filter(|path| !own || !places::needs_admin(path)) {
             let right = fs::symlink_metadata(&path).is_ok_and(|m| if tool.files { m.is_file() } else { m.is_dir() });
             let beside = |name: &String| path.with_file_name(name).is_file();
-            let Some(mut item) = Item::new(path.clone(), &tool.prefix).filter(|_| right) else { continue };
+            let Some(mut item) = Item::new(path.clone(), &tool.prefix, tool.levels.unwrap_or(1)).filter(|_| right)
+            else {
+                continue;
+            };
+            if tool.per_major {
+                item.family.push_str(&item.number[0].to_string());
+            }
             if tool.beside.as_ref().is_some_and(|name| !beside(name)) || !seen.insert(item.real.clone()) {
                 continue;
             }
@@ -290,6 +304,7 @@ fn installed(cx: &Context, tool: &Tool, texts: &Texts) -> Vec<Item> {
                     continue;
                 }
                 let also = also.replace("{text}", text.unwrap_or_default()).replace("{tail}", &tail);
+                let also = also.replace("{name}", &item.name);
                 let up = also.matches("../").count();
                 if let Some(base) = item.path.ancestors().nth(up + 1) {
                     item.also.extend(paths::below(cx, base, also.trim_start_matches("../")));
@@ -461,7 +476,7 @@ fn understand<'a>(value: &str, items: &[&'a Item], now: i64) -> Option<Vec<&'a s
             }
             let moving = [
                 "stable", "latest", "beta", "nightly", "current", "node", "system", "default", "*", "x", "local",
-                "path", "newest",
+                "path", "newest", "auto",
             ];
             understood |= moving.contains(&token);
         }
@@ -699,7 +714,24 @@ fn offer(cx: &Context, tool: &Tool, item: &Item, newest: &Item, pins: &Pins) -> 
         };
         (
             what,
-            t("Wer sie doch braucht, muss sie neu installieren.", "Whoever needs it after all must install it again."),
+            // The setup of .NET brings the runtime along and takes it away again.
+            if tool.setup.is_some() {
+                t(
+                    &format!(
+                        "Die Laufzeit, die mit ihr kam, geht mit. Programme nehmen dann die von {number}. Wer sie doch \
+                         braucht, muss sie neu installieren."
+                    ),
+                    &format!(
+                        "The runtime that came with it goes too. Programs then use the one of {number}. Whoever needs it \
+                         after all must install it again."
+                    ),
+                )
+            } else {
+                t(
+                    "Wer sie doch braucht, muss sie neu installieren.",
+                    "Whoever needs it after all must install it again.",
+                )
+            },
         )
     };
     if let Some(unseen) = unseen(pins).filter(|_| !tool.pins.is_empty()) {
@@ -709,19 +741,27 @@ fn offer(cx: &Context, tool: &Tool, item: &Item, newest: &Item, pins: &Pins) -> 
         true => format!("version:{}:{}/{}", tool.id, item.group, item.name),
         false => format!("version:{}:{}", tool.id, item.name),
     };
+    let Some(list) = command(cx, tool, item) else {
+        let [de, en] = tool.elsewhere.as_ref()?;
+        let after = t(
+            &format!("Entfernen kann sie nur {de}, hier lässt sie sich nicht löschen."),
+            &format!("Only {en} can remove it, it cannot be deleted here."),
+        );
+        return Some(super::hint(&format!("{id}:elsewhere"), title, what, after));
+    };
     let make = |list| {
         Finding::new(&id, Area::Developer, risk, title.clone(), what.clone(), after.clone(), Plan::Command(list))
     };
-    let mut finding = match command(cx, tool, item)? {
+    let mut finding = match list {
         // Lies in the folder for programs, where `sweep` deletes nothing itself.
         list if list.iter().any(|fixed| fixed.interactive) => {
             let sum = files::measure(&item.path, &AtomicBool::new(false));
-            let part = Part { name: item.path.display().to_string(), bytes: sum.bytes };
+            let part = Part::new(item.path.display().to_string(), sum.bytes);
             make(list).measured(sum.bytes, sum.files, vec![part])
         }
-        list if list.is_empty() => Finding::of_files(&id, Area::Developer, risk, title, what, after, sets)?,
+        list if list.is_empty() => Finding::of_files(cx, &id, Area::Developer, risk, title, what, after, sets)?,
         list => {
-            let sum = sweep::files::measure_all(sets);
+            let sum = sweep::files::measure_all(cx, sets);
             if sum.count == 0 {
                 return None;
             }
@@ -740,44 +780,63 @@ fn offer(cx: &Context, tool: &Tool, item: &Item, newest: &Item, pins: &Pins) -> 
 /// nobody can remove this version.
 fn command(cx: &Context, tool: &Tool, item: &Item) -> Option<Vec<Fixed>> {
     let fill = |arg: &str| {
-        arg.replace("{name}", &item.name).replace("{version}", &item.version()).replace("{group}", &item.group)
+        let bare = item.name.strip_prefix(&tool.prefix).unwrap_or(&item.name);
+        let arg = arg.replace("{name}", &item.name).replace("{version}", &item.version()).replace("{bare}", bare);
+        arg.replace("{group}", &item.group)
     };
+    let frees: Vec<PathBuf> = [&item.path].into_iter().chain(&item.also).cloned().collect();
     if let Some(uninstaller) = tool.uninstaller.as_deref().filter(|_| cfg!(windows)) {
         let program = paths::below(cx, &item.path, uninstaller).pop()?;
-        return Some(vec![Fixed { program, args: Vec::new(), interactive: true }]);
+        // It removes itself last.
+        let gone = Some(Gone::Path(program.clone()));
+        return Some(vec![Fixed { program, args: Vec::new(), interactive: true, gone, frees }]);
     }
     if let Some(entry) = &tool.setup {
-        let program = setup(&fill(entry))?;
-        return Some(vec![Fixed { program, args: vec!["/uninstall".to_owned()], interactive: true }]);
+        let (key, program) = setup(&fill(entry))?;
+        let gone = Some(Gone::Key(key));
+        return Some(vec![Fixed { program, args: vec!["/uninstall".to_owned()], interactive: true, gone, frees }]);
     }
     let Some((name, args)) = tool.remove.split_first() else { return Some(Vec::new()) };
     let program = if context::is_elevated() { None } else { program(cx, name) };
     let Some(program) = program else { return Some(Vec::new()) };
-    let run = |args: Vec<String>| Fixed { program: program.clone(), args, interactive: false };
+    let run = |args: Vec<String>| Fixed { program: program.clone(), args, frees: frees.clone(), ..Fixed::default() };
+    let gone = Some(Gone::Path(item.path.clone()));
     if tool.channels.is_none() {
-        return Some(vec![run(args.iter().map(|arg| fill(arg)).collect())]);
+        return Some(vec![Fixed { gone, ..run(args.iter().map(|arg| fill(arg)).collect()) }]);
     }
     // juliaup removes a version together with the last channel that leads to it.
     let own = channels(cx, tool, &Texts::default()).into_iter().filter(|(_, version)| item.name.ends_with(version));
-    let list: Vec<Fixed> =
+    let mut list: Vec<Fixed> =
         own.map(|(channel, _)| run(args.iter().map(|a| a.replace("{channel}", &channel)).collect())).collect();
-    Some(if list.is_empty() { vec![run(vec!["gc".to_owned()])] } else { list })
+    if list.is_empty() {
+        list.push(run(vec!["gc".to_owned()]));
+    }
+    // Only the last one can take it away.
+    list.last_mut()?.gone = gone;
+    Some(list)
 }
 
-/// The setup program Windows keeps for an installed program with this name. It can uninstall as well.
+/// The setup program Windows keeps for an installed program with this name, and its key in the list. It can uninstall as well.
 #[cfg(windows)]
-fn setup(entry: &str) -> Option<PathBuf> {
-    use crate::sweep::registry::subkeys;
-    let lists = [r"HKLM\SOFTWARE\WOW6432Node", r"HKLM\SOFTWARE"]
-        .map(|hive| format!(r"{hive}\Microsoft\Windows\CurrentVersion\Uninstall"));
-    let mut keys = lists.iter().flat_map(|list| subkeys(list).into_iter().map(move |id| format!(r"{list}\{id}")));
-    let key = keys.find(|key| paths::registry_text(key, "DisplayName").is_some_and(|name| wildcard(entry, &name)))?;
-    let program = PathBuf::from(paths::registry_text(&key, "BundleCachePath")?);
-    (is_local(&program) && program.is_file()).then_some(program)
+fn setup(entry: &str) -> Option<(String, PathBuf)> {
+    use crate::orphans::Key;
+    [r"HKLM\SOFTWARE\WOW6432Node", r"HKLM\SOFTWARE"].iter().find_map(|hive| {
+        let list = format!(r"{hive}\Microsoft\Windows\CurrentVersion\Uninstall");
+        let all = Key::open(&list)?;
+        all.names().iter().find_map(|name| {
+            let key = all.child(name)?;
+            let program = PathBuf::from(
+                key.text("DisplayName")
+                    .filter(|title| wildcard(entry, title))
+                    .and_then(|_| key.text("BundleCachePath"))?,
+            );
+            (is_local(&program) && program.is_file()).then(|| (format!(r"{list}\{name}"), program))
+        })
+    })
 }
 
 #[cfg(not(windows))]
-fn setup(_entry: &str) -> Option<PathBuf> {
+fn setup(_entry: &str) -> Option<(String, PathBuf)> {
     None
 }
 
@@ -832,7 +891,7 @@ mod tests {
 
     fn items(names: &[&str]) -> Vec<Item> {
         let path = |name: &&str| PathBuf::from("/x/node").join(name);
-        names.iter().map(|name| Item::new(path(name), "").unwrap()).collect()
+        names.iter().map(|name| Item::new(path(name), "", 1).unwrap()).collect()
     }
 
     /// Christmas 2026
@@ -895,7 +954,7 @@ mod tests {
     #[test]
     fn an_address_of_maven_names_a_folder_without_its_end() {
         let paths = ["apache-maven-3.6.3", "apache-maven-3.9.11"]
-            .map(|name| Item::new(Path::new("/x").join(name), "").unwrap());
+            .map(|name| Item::new(Path::new("/x").join(name), "", 1).unwrap());
         let list: Vec<&Item> = paths.iter().collect();
         for end in ["-bin.zip", "-bin.tar.gz", ".zip", "/"] {
             let address =
@@ -984,6 +1043,157 @@ mod tests {
         plant(&root, "b/.venv/pyvenv.cfg", &format!("home = {}", root.join(place).join("special").display()));
         let (old, hints) = left(&cx, "uv-python", &[root.join("b/.venv/pyvenv.cfg")]);
         assert!(old.is_empty() && hints.len() == 1);
+    }
+
+    #[test]
+    fn a_word_that_is_right_does_not_hold_up_everything() {
+        let all = items(&["1.24.0", "1.25.1"]);
+        let list: Vec<&Item> = all.iter().collect();
+        assert_eq!(understand("auto", &list, NOW), Some(vec![]));
+        assert_eq!(understand("go1.24.0+auto", &list, NOW), Some(vec!["1.24.0"]));
+    }
+
+    #[test]
+    fn an_extension_stays_when_any_profile_needs_it() {
+        let (_dir, root) = folder();
+        for version in ["1.0.0", "1.5.0", "2.0.0"] {
+            plant(&root, &format!(".vscode/extensions/a.b-{version}/package.json"), "{}");
+        }
+        plant(&root, ".vscode/extensions/extensions.json", r#"[{"relativeLocation":"a.b-2.0.0"}]"#);
+        let cx = || home(&root, &[("VSCODE_EXTENSIONS", ""), ("VSCODE_PORTABLE", "")]);
+        assert_eq!(left(&cx(), "vscode-extensions", &[]).0, ["a.b-1.0.0", "a.b-1.5.0"]);
+        plant(&root, "Code/User/profiles/77aa/extensions.json", r#"[{"relativeLocation":"a.b-1.0.0"}]"#);
+        assert_eq!(left(&cx(), "vscode-extensions", &[]).0, ["a.b-1.5.0"]);
+        // One nobody can read may name any of them.
+        plant(&root, "Cursor/User/profiles/1/extensions.json", &" ".repeat(5 << 20));
+        let (old, hints) = left(&cx(), "vscode-extensions", &[]);
+        assert!(old.is_empty() && hints.len() == 1);
+        // A portable one: extensions and settings lie side by side.
+        for version in ["1.0.0", "2.0.0"] {
+            plant(&root, &format!("usb/data/extensions/a.b-{version}/package.json"), "{}");
+        }
+        plant(&root, "usb/data/extensions/extensions.json", r#"[{"relativeLocation":"a.b-2.0.0"}]"#);
+        plant(&root, "usb/data/user-data/User/profiles/1/extensions.json", r#"[{"relativeLocation":"a.b-1.0.0"}]"#);
+        let place = root.join("usb/data/extensions");
+        let cx = home(&root.join("usb"), &[("VSCODE_EXTENSIONS", place.to_str().unwrap()), ("VSCODE_PORTABLE", "")]);
+        assert!(left(&cx, "vscode-extensions", &[]).0.is_empty());
+    }
+
+    #[test]
+    fn managers_of_many_tools_keep_what_is_in_use() {
+        let (_dir, root) = folder();
+        // vfox: one version for everybody, one for a project
+        for version in ["v-18.1.0", "v-20.1.0", "v-20.9.0", "v-22.1.0"] {
+            plant(&root, &format!(".vfox/cache/nodejs/{version}/nodejs-x/node"), "x");
+        }
+        plant(&root, ".vfox/.vfox.toml", "[tools]\nnodejs = \"20.1.0\"");
+        plant(&root, "a/.vfox.toml", "[tools]\nnodejs = { version = \"18.1.0\", vendor = \"x\" }");
+        let cx = home(&root, &[("VFOX_ROOT", "")]);
+        assert_eq!(left(&cx, "vfox", &[root.join("a/.vfox.toml")]).0, ["v-20.9.0"]);
+        // The way bazelisk kept them before
+        for version in ["6.5.0", "7.4.0", "8.0.0"] {
+            plant(&root, &format!("bazelisk/downloads/bazelbuild/bazel-{version}-linux-x86_64/bin/bazel"), "x");
+        }
+        plant(&root, "a/.bazelversion", "7.4.0");
+        let cx = home(&root, &[("BAZELISK_HOME", "")]);
+        assert_eq!(left(&cx, "bazelisk-old", &[root.join("a/.bazelversion")]).0, ["bazel-6.5.0-linux-x86_64"]);
+        // The Toolbox: every IDE and every channel for itself, and the plugins go along.
+        let apps = "JetBrains/Toolbox/apps";
+        for path in ["IDEA-U/ch-0/241.1.1", "IDEA-U/ch-0/242.2.2", "IDEA-U/ch-1/243.1.1", "PyCharm-P/ch-0/233.9.9"] {
+            plant(&root, &format!("{apps}/{path}/bin/x"), "x");
+            plant(&root, &format!("{apps}/{path}.plugins/a/x"), "x");
+        }
+        let all = installed(&cx, tool("jetbrains-toolbox"), &Texts::default());
+        let old = all.iter().find(|item| item.name == "241.1.1").unwrap();
+        assert_eq!((all.len(), old.group.as_str()), (4, "IDEA-U ch-0"));
+        assert_eq!(old.also, [root.join(apps).join("IDEA-U/ch-0/241.1.1.plugins")]);
+        assert_eq!(left(&cx, "jetbrains-toolbox", &[]).0, ["241.1.1"]);
+    }
+
+    #[test]
+    fn kotlin_native_stays_for_the_plugin_that_loads_it() {
+        let (_dir, root) = folder();
+        for version in ["1.9.20", "2.0.0", "2.1.0"] {
+            plant(&root, &format!(".konan/kotlin-native-prebuilt-linux-x86_64-{version}/bin/konanc"), "x");
+        }
+        let cx = home(&root, &[("KONAN_DATA_DIR", "")]);
+        let name = |version: &str| format!("kotlin-native-prebuilt-linux-x86_64-{version}");
+        // The version of the project itself is none of Kotlin, and does not hold up anything either.
+        let build = "version = project.findProperty(\"v\")\nplugins { kotlin(\"multiplatform\") version \"1.9.20\" }";
+        plant(&root, "a/build.gradle.kts", build);
+        assert_eq!(left(&cx, "kotlin-native", &[root.join("a/build.gradle.kts")]).0, [name("2.0.0")]);
+        assert_eq!(left(&cx, "kotlin-native", &[]).0, [name("1.9.20"), name("2.0.0")]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scoop_keeps_the_version_it_leads_to() {
+        let (_dir, root) = folder();
+        for version in ["7.0.0", "7.1.0", "7.2.0"] {
+            plant(&root, &format!("scoop/apps/php/{version}/php.exe"), "x");
+        }
+        plant(&root, "scoop/apps/git/2.1.0/git.exe", "x");
+        let apps = root.join("scoop/apps");
+        crate::journal::link_fixture(&apps.join("php/current"), &apps.join("php/7.1.0"));
+        let cx = home(&root, &[("SCOOP", "")]);
+        assert_eq!(left(&cx, "scoop", &[]).0, ["7.0.0"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn homebrew_keeps_the_version_it_leads_to() {
+        let (_dir, root) = folder();
+        for version in ["3.4.0", "3.5.0", "3.5.0_1"] {
+            plant(&root, &format!("Cellar/openssl@3/{version}/bin/openssl"), "x");
+        }
+        std::fs::create_dir_all(root.join("opt")).unwrap();
+        crate::journal::link_fixture(&root.join("opt/openssl@3"), &root.join("Cellar/openssl@3/3.4.0"));
+        let place = |name: &str| root.join(name).to_str().unwrap().to_owned();
+        let cx = home(&root, &[("HOMEBREW_CELLAR", &place("Cellar")), ("HOMEBREW_PREFIX", root.to_str().unwrap())]);
+        // A place from a variable only counts where the user may delete, and not for an administrator.
+        let expected: &[&str] = if places::needs_admin(&root) || context::is_elevated() { &[] } else { &["3.5.0"] };
+        // The computer that runs this may have programs of its own from there.
+        let mut old = left(&cx, "homebrew", &[]).0;
+        old.retain(|name| ["3.4.0", "3.5.0", "3.5.0_1"].contains(&name.as_str()));
+        assert_eq!(old, expected);
+    }
+
+    #[test]
+    fn an_sdk_of_net_goes_only_when_its_runtime_stays_in_a_newer_one() {
+        let (_dir, root) = folder();
+        for version in ["6.0.400", "8.0.150", "8.0.400", "9.0.100", "9.0.200", "10.0.100-rc.1"] {
+            plant(&root, &format!("dotnet/sdk/{version}/dotnet.dll"), "x");
+        }
+        plant(&root, "a/global.json", r#"{"sdk":{"version":"9.0.100"}}"#);
+        let cx = home(&root, &[("PROGRAMFILES", root.to_str().unwrap())]);
+        let pins = [root.join("a/global.json")];
+        let expected: &[&str] = if cfg!(windows) { &["8.0.150"] } else { &[] };
+        assert_eq!(left(&cx, "dotnet-setup", &pins).0, expected);
+        if cfg!(windows) {
+            // No setup on this computer has brought it, so somebody else has to remove it, and the user hears who.
+            let all = installed(&cx, tool("dotnet-setup"), &Texts::default());
+            let of = |name: &str| all.iter().find(|item| item.name == name).unwrap();
+            let finding = offer(&cx, tool("dotnet-setup"), of("8.0.150"), of("8.0.400"), &Pins::default()).unwrap();
+            assert!(finding.id.ends_with(":elsewhere") && finding.after.de.contains("Visual Studio Installer"));
+            assert_eq!((finding.bytes, finding.ticked, &finding.plan), (0, false, &Plan::Command(Vec::new())));
+        }
+    }
+
+    #[test]
+    fn a_command_says_what_is_gone_afterwards() {
+        let (_dir, root) = folder();
+        plant(&root, if cfg!(windows) { "bin/rustup.exe" } else { "bin/rustup" }, "x");
+        plant(&root, ".rustup/toolchains/1.70.0-x/bin/rustc", "x");
+        let cx = home(&root, &[("PATH", root.join("bin").to_str().unwrap()), ("RUSTUP_HOME", "")]);
+        let all = installed(&cx, tool("rustup"), &Texts::default());
+        let list = command(&cx, tool("rustup"), &all[0]).unwrap();
+        if context::is_elevated() {
+            assert!(list.is_empty(), "nothing of the user is started then");
+        } else {
+            assert_eq!(list[0].args, ["toolchain", "uninstall", "1.70.0-x"]);
+            assert_eq!(list[0].frees, [all[0].path.clone()]);
+            assert_eq!(list[0].gone, Some(Gone::Path(all[0].path.clone())));
+        }
     }
 
     #[test]

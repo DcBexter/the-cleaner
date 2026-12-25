@@ -12,7 +12,7 @@ use std::path::Path;
 /// Lets the user write to all folders of a set that goes as a whole. Links are not followed.
 pub(super) fn folders(set: &FileSet) {
     // With administrator rights nobody is stopped, and somebody else may exchange a folder for a link meanwhile.
-    if !set.whole || context::is_elevated() || places::guard(set.clone()).is_none() {
+    if !set.whole || context::is_elevated() || places::now().guard(set.clone()).is_none() {
         return;
     }
     let unlock = |folder: &Path| {

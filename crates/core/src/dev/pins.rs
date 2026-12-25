@@ -87,7 +87,13 @@ impl Texts {
                         .map(str::to_owned)
                         .chain(code)
                         .filter_map(|file| self.get(&folder.join(file)).ok());
-                    files.flat_map(|text| values(&text, false, Some(&name))).filter(|other| *other != value).collect()
+                    let names = [name.clone(), format!("ext.{name}")];
+                    files
+                        .flat_map(|text| {
+                            names.iter().flat_map(|name| values(&text, false, Some(name))).collect::<Vec<_>>()
+                        })
+                        .filter(|other| *other != value)
+                        .collect()
                 }
             };
             // The place that asks for the name has it too, but no value.
@@ -158,7 +164,12 @@ fn reference(value: &str) -> Option<String> {
 pub(super) fn values(text: &str, is_toml: bool, wanted: Option<&str>) -> Vec<String> {
     let text = text.trim_start_matches('\u{feff}');
     let Some(wanted) = wanted else {
-        let lines = text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with(['#', '/']));
+        let mut lines =
+            text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with(['#', '/'])).peekable();
+        // `rust-toolchain` without an ending may be written like the one with `.toml`.
+        if lines.peek().is_some_and(|line| line.starts_with('[')) {
+            return values(text, true, Some("toolchain.channel"));
+        }
         return lines.map(str::to_owned).collect();
     };
     let tree = if is_toml {
@@ -193,19 +204,25 @@ fn reach(tree: &serde_json::Value, way: &[&str], found: &mut Vec<String>) {
                 reach(next, rest, found);
             }
         }
-        (Value::Object(all), None) => all.values().for_each(|one| reach(one, way, found)),
+        // In mise options may stand beside the version: `{ version = "3.12", virtualenv = ".venv" }`
+        (Value::Object(all), None) => match all.get("version") {
+            Some(version) => reach(version, way, found),
+            None => all.values().for_each(|one| reach(one, way, found)),
+        },
         (Value::String(text), None) => found.push(text.clone()),
         (Value::Number(number), None) => found.push(number.to_string()),
         _ => {}
     }
 }
 
-/// `compileSdk = 34`, `compileSdkVersion(34)`, `java=21-tem`, `nodejs 22.1.0`, `project-jdk-name="corretto-17"`
-fn scan(text: &str, word: &str, found: &mut Vec<String>) {
-    let gap = [' ', '\t', '=', ':', '(', '"', '\''];
+/// `compileSdk = 34`, `compileSdkVersion(34)`, `java=21-tem`, `nodejs 22.1.0`, `project-jdk-name="corretto-17"`. With
+/// `kotlin version` only the `version` in lines that also have `kotlin`.
+fn scan(text: &str, wanted: &str, found: &mut Vec<String>) {
+    let gap = [' ', '\t', '=', ':', '(', '"', '\'', ']'];
+    let (about, word) = wanted.rsplit_once(' ').unwrap_or(("", wanted));
     for line in text.lines() {
         let line = line.trim();
-        if line.starts_with(['#', '/', '*']) {
+        if line.starts_with(['#', '/', '*']) || !line.contains(about) {
             continue;
         }
         for (at, _) in line.match_indices(word) {
@@ -241,6 +258,17 @@ mod tests {
         assert_eq!(all(r#"<c project-jdk-name="corretto-17" x="y" />"#, false, "project-jdk-name"), ["corretto-17"]);
         assert_eq!(all(r"home = C:\Users\A B\3.12", false, "home"), [r"C:\Users\A B\3.12"]);
         assert_eq!(values("# old\n\nv22\n", false, None), ["v22"]);
+        let toolchain = "# ours\n[toolchain]\nchannel = \"1.88\"\ncomponents = [\"rustfmt\"]";
+        assert_eq!(values(toolchain, false, None), ["1.88"], "`rust-toolchain` may be written in both ways");
+        let mise = "[tools]\npython = { version = \"3.12\", virtualenv = \".venv\" }\n\
+            node = [{ version = \"20\", postinstall = \"corepack enable\" }, \"22\"]";
+        assert_eq!(
+            (all(mise, true, "tools.python"), all(mise, true, "tools.node")),
+            (vec!["3.12".into()], vec!["20".into(), "22".into()])
+        );
+        // The version of Kotlin, not the one of the project itself
+        let gradle = "version = System.getenv(\"V\")\nplugins {\n  kotlin(\"multiplatform\") version \"2.1.0\"\n  id(\"x\") version \"9\"\n}";
+        assert_eq!(all(gradle, false, "kotlin version"), ["2.1.0"]);
     }
 
     #[test]
@@ -272,6 +300,12 @@ mod tests {
         assert_eq!(all("app/a/build.gradle.kts", "minSdk"), ["35"]);
         assert_eq!(all("app/b/build.gradle", "compileSdkVersion"), ["33"]);
         assert_eq!(all("app/b/build.gradle", "ndkVersion"), ["27.1.0"]);
+        plant(
+            &root,
+            "app/k/build.gradle",
+            "ext.kotlin_version = '1.9.20'\nclasspath \"org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version\"",
+        );
+        assert_eq!(all("app/k/build.gradle", "org.jetbrains.kotlin:kotlin-gradle-plugin"), ["1.9.20"]);
         plant(&root, "app/c/build.gradle", "compileSdk = whoKnows.this");
         assert_eq!(all("app/c/build.gradle", "compileSdk"), ["whoKnows.this"], "leads nowhere");
 

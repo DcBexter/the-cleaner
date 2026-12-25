@@ -100,19 +100,6 @@ pub(super) fn read(path: &Path) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&fs::read(path)?).into_owned())
 }
 
-/// A text in the registry. Keys are written `HKCU\…`.
-#[cfg(windows)]
-pub(super) fn registry_text(key: &str, name: &str) -> Option<String> {
-    let data = crate::sweep::registry::value(key, name).ok()??.data;
-    Some(utf16(&data)).filter(|text| !text.is_empty())
-}
-
-#[cfg(windows)]
-pub(super) fn utf16(data: &[u8]) -> String {
-    let wide: Vec<u16> = data.as_chunks().0.iter().map(|two| u16::from_le_bytes(*two)).collect();
-    String::from_utf16_lossy(&wide).trim_end_matches('\0').to_owned()
-}
-
 pub(super) fn is_toml(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "toml" || e == "prototools")
         || path.file_name().is_some_and(|name| name == ".prototools")

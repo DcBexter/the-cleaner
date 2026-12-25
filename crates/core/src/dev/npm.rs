@@ -24,6 +24,7 @@ pub(super) fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
     };
     let sets = |places: Vec<PathBuf>| places.into_iter().map(|place| FileSet::all(place, Way::ForGood)).collect();
     let packages = Finding::of_files(
+        cx,
         "dev:npm-cache",
         Area::Developer,
         Risk::Safe,
@@ -34,6 +35,7 @@ pub(super) fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
         sets(places(&[], "_cacache")),
     );
     let programs = Finding::of_files(
+        cx,
         "dev:npx-cache",
         Area::Developer,
         Risk::Safe,

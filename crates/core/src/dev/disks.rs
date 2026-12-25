@@ -6,8 +6,8 @@
 
 use crate::context::Context;
 use crate::finding::{Area, Finding, Part, Plan, Risk};
+use crate::orphans::Key;
 use crate::places;
-use crate::sweep::registry;
 use crate::text::t;
 use std::fs;
 use std::fs::File;
@@ -73,7 +73,7 @@ fn offer(name: &str, path: &Path) -> Option<Finding> {
     finding.admin = places::needs_admin(path);
     finding.busy = vec!["vmmemWSL".into(), "com.docker.backend".into()];
     finding.source = Some("https://learn.microsoft.com/windows/wsl/disk-space".to_owned());
-    Some(finding.measured(empty, 1, vec![Part { name: path.display().to_string(), bytes: empty }]))
+    Some(finding.measured(empty, 1, vec![Part::new(path.display().to_string(), empty)]))
 }
 
 /// As it is written in German.
@@ -85,10 +85,10 @@ fn comma(number: f64) -> String {
 fn distributions() -> Vec<(String, PathBuf)> {
     const LXSS: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss";
     let mut found = Vec::new();
-    for id in registry::subkeys(LXSS) {
-        let text = |name: &str| super::paths::registry_text(&format!("{LXSS}\\{id}"), name);
-        let (Some(name), Some(folder)) = (text("DistributionName"), text("BasePath")) else { continue };
-        let file = text("VhdFileName").unwrap_or_else(|| "ext4.vhdx".to_owned());
+    let Some(all) = Key::open(LXSS) else { return found };
+    for key in all.names().iter().filter_map(|id| all.child(id)) {
+        let (Some(name), Some(folder)) = (key.text("DistributionName"), key.text("BasePath")) else { continue };
+        let file = key.text("VhdFileName").unwrap_or_else(|| "ext4.vhdx".to_owned());
         found.push((name, Path::new(folder.trim_start_matches(r"\\?\")).join(file)));
     }
     found

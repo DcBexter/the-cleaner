@@ -7,6 +7,7 @@ mod containers;
 mod disks;
 mod git;
 mod npm;
+mod own;
 mod paths;
 mod pins;
 mod projects;

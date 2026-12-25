@@ -1,6 +1,7 @@
 //! What a build folder holds: its size, and whether it is really only what a build made. The same look is taken once more
 //! right before deleting.
 
+use super::own::Own;
 use super::paths::{key, read};
 use super::projects::{Part, Project, Rule};
 use super::running::{self, Used};
@@ -11,17 +12,16 @@ use crate::sweep;
 use crate::text::{Text, t};
 use rust_bausteine::files::Entry;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
-use std::sync::{Mutex, OnceLock};
 
 const DAY: i64 = 24 * 60 * 60;
 /// Ticked after so many days without a change to the sources.
 const QUIET_DAYS: i64 = 14;
 /// A build folder that changed so recently belongs to a build that is running, or to one that just ended.
 const BUILDING: i64 = 60 * 60;
-/// What a program writes beside itself comes later than the build. A build takes a while itself.
-const AFTER_BUILD: i64 = 10 * 60;
-/// Files a program keeps its data in. A build does not make them.
+/// Files a program keeps its data in. A build does not make them. Only for rules that do not say what the build makes, the
+/// others know better.
 const DATABASES: &[&str] = &["db", "db3", "sqlite", "sqlite3", "mdf", "mdb", "accdb", "litedb", "realm"];
 /// Somebody put these folders aside on purpose.
 const BACKUPS: &[&str] = &["backup", "sicherung", "kopie", " - copy", "copy of"];
@@ -36,15 +36,12 @@ struct Seen {
     state: AtomicBool,
     /// Data of a program that was started from there
     database: OnceLock<String>,
-    built: AtomicI64,
-    /// The youngest file that is no product of the build
-    other: Mutex<(i64, String)>,
 }
 
 impl Seen {
     fn note(&self, entry: &Entry, folder: &Path, rule: Option<&Rule>, repos: &[String]) {
-        if entry.modified > self.newest.load(Relaxed) && !entry.is_folder {
-            self.newest.fetch_max(entry.modified, Relaxed);
+        if entry.touched() > self.newest.load(Relaxed) && !entry.is_folder {
+            self.newest.fetch_max(entry.touched(), Relaxed);
         }
         if entry.name == ".git" {
             // Some tools clone into their folder themselves.
@@ -66,26 +63,14 @@ impl Seen {
         }
         // A program keeps its data near itself. Deeper down lie files of the packages it was built from.
         let near = || inside(folder, entry.folder).split('/').count() <= 3;
-        if DATABASES.iter().any(|kind| is(kind)) && has_programs(rule) && self.database.get().is_none() && near() {
+        if rule.products.is_empty()
+            && DATABASES.iter().any(|kind| is(kind))
+            && has_programs(rule)
+            && self.database.get().is_none()
+            && near()
+        {
             let _ = self.database.set(entry.name.to_string_lossy().into_owned());
         }
-        if !rule.products.is_empty() && !is("log") {
-            if rule.products.iter().any(|product| name.to_ascii_lowercase().ends_with(product.as_bytes())) {
-                self.built.fetch_max(entry.modified, Relaxed);
-            } else {
-                let mut other = self.other.lock().unwrap_or_else(|e| e.into_inner());
-                if entry.modified > other.0 {
-                    *other = (entry.modified, entry.name.to_string_lossy().into_owned());
-                }
-            }
-        }
-    }
-
-    /// The name of a file that is no part of the build.
-    fn own_data(self) -> Option<String> {
-        let (written, name) = self.other.into_inner().unwrap_or_else(|e| e.into_inner());
-        let built = self.built.into_inner();
-        self.database.into_inner().or((built > 0 && written > built + AFTER_BUILD).then_some(name))
     }
 }
 
@@ -127,11 +112,17 @@ struct Measured<'a> {
 }
 
 /// `None` when it is empty, or when something in it must stay.
-fn measure(part: &Part, now: i64) -> Option<Measured<'_>> {
+fn measure<'a>(cx: &Context, project: &'a Project, part: &'a Part, now: i64) -> Option<Measured<'a>> {
     let seen = Seen::default();
     let rule = part.rule;
-    let look = |entry: &Entry| seen.note(entry, &part.folder, Some(rule), &rule.repos);
-    let (mut set, bytes, count) = sweep::files::measure_watched(part.set(), now, &look)?;
+    let own = Own::new(cx, project, part);
+    let look = |entry: &Entry| {
+        seen.note(entry, &part.folder, Some(rule), &rule.repos);
+        if let Some(own) = &own {
+            own.note(entry);
+        }
+    };
+    let (mut set, bytes, count) = sweep::files::measure_watched(part.set(), now, &cx.stop(), &look)?;
     if count == 0 || seen.repository.load(Relaxed) || seen.state.load(Relaxed) {
         return None;
     }
@@ -139,11 +130,15 @@ fn measure(part: &Part, now: i64) -> Option<Measured<'_>> {
     set.built = Some(Built { newest, count, repos: &rule.repos });
     let (mut risk, mut notes) = (rule.risk(), Vec::new());
     let place = part.folder.display();
-    if let Some(name) = seen.own_data() {
+    let (names, more) = own.map(Own::found).unwrap_or_default();
+    let names: Vec<String> = seen.database.into_inner().into_iter().chain(names).collect();
+    if !names.is_empty() {
         risk = Risk::Touchy;
+        let (de, en) = (names.join("“, „"), names.join("”, “"));
+        let (und, and) = if more { (" und mehr", " and more") } else { ("", "") };
         notes.push(t(
-            &format!("In {place} liegt „{name}“. Das hat wohl ein Programm dort gespeichert, es ist danach weg."),
-            &format!("In {place} lies “{name}”. A program seems to have saved it there, it is gone afterwards."),
+            &format!("In {place} liegt „{de}“{und}. Das ist wohl nicht beim Bauen entstanden, es ist danach weg."),
+            &format!("In {place} lies “{en}”{and}. The build does not seem to have made it, it is gone afterwards."),
         ));
     }
     if part.maybe_program {
@@ -180,7 +175,7 @@ fn measure(part: &Part, now: i64) -> Option<Measured<'_>> {
 
 /// One finding for each risk: what comes back by itself must not wait for a decision about the rest.
 pub(super) fn findings(cx: &Context, project: &Project, used: &Used, now: i64) -> Vec<Finding> {
-    let mut parts: Vec<Measured> = project.parts.iter().filter_map(|part| measure(part, now)).collect();
+    let mut parts: Vec<Measured> = project.parts.iter().filter_map(|part| measure(cx, project, part, now)).collect();
     parts.sort_by_key(|part| std::cmp::Reverse(part.bytes));
     let days = (project.changed > 0).then(|| (now - project.changed).max(0) / DAY);
     let root = key(&project.root);
@@ -241,9 +236,8 @@ pub(super) fn findings(cx: &Context, project: &Project, used: &Used, now: i64) -
             || finding.busy.iter().any(|program| context::is_running(cx.running(), program));
         let quiet = days.is_some_and(|days| days >= QUIET_DAYS) && !building;
         finding.ticked = risk == Risk::Safe && quiet && led.is_empty() && !unsure && !put_aside;
-        let names = mine
-            .iter()
-            .map(|part| crate::finding::Part { name: part.part.folder.display().to_string(), bytes: part.bytes });
+        let names =
+            mine.iter().map(|part| crate::finding::Part::new(part.part.folder.display().to_string(), part.bytes));
         let names = names.collect();
         let (bytes, count) = (mine.iter().map(|p| p.bytes).sum(), mine.iter().map(|p| p.count).sum());
         out.push(finding.measured(bytes, count, names));
@@ -267,7 +261,8 @@ pub(crate) fn unchanged(sets: &[FileSet]) -> Result<(), Text> {
         }
         let seen = Seen::default();
         let look = |entry: &Entry| seen.note(entry, &set.folder, None, built.repos);
-        let measured = sweep::files::measure_watched(set.clone(), crate::journal::now(), &look);
+        let measured =
+            sweep::files::measure_watched(set.clone(), crate::journal::now(), &AtomicBool::new(false), &look);
         let Some((_, _, count)) = measured else { continue };
         if seen.newest.into_inner() > built.newest || count > built.count || seen.repository.into_inner() {
             return Err(t(

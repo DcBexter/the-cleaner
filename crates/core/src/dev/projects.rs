@@ -154,6 +154,12 @@ pub(super) struct Rule {
     #[serde(default)]
     pub products: Vec<String>,
     #[serde(default)]
+    pub near: Vec<String>,
+    #[serde(default)]
+    pub inner: Vec<String>,
+    #[serde(default)]
+    pub lists: Vec<String>,
+    #[serde(default)]
     shipped: bool,
     risk: String,
     pub after: [String; 2],
@@ -215,6 +221,8 @@ pub(super) struct Project {
 #[derive(Clone)]
 pub(super) struct Part {
     pub folder: PathBuf,
+    /// The folder of the project with the marker, usually the one above
+    pub home: PathBuf,
     pub rule: &'static Rule,
     /// Git says that it does not keep track of it. Otherwise nobody could tell.
     pub untracked: bool,
@@ -304,14 +312,13 @@ fn starts(cx: &Context) -> Starts {
 /// look like projects.
 #[cfg(windows)]
 fn programs() -> Vec<PathBuf> {
-    use super::paths::registry_text;
+    use crate::orphans::Key;
     let list = r"Microsoft\Windows\CurrentVersion\Uninstall";
-    let hives =
-        [r"HKLM\SOFTWARE", r"HKLM\SOFTWARE\WOW6432Node", r"HKCU\SOFTWARE"].map(|hive| format!(r"{hive}\{list}"));
-    let keys = hives.iter().flat_map(|hive| {
-        crate::sweep::registry::subkeys(hive).into_iter().map(move |program| format!(r"{hive}\{program}"))
-    });
-    keys.filter_map(|key| registry_text(&key, "InstallLocation")).map(|at| at.trim_matches('"').into()).collect()
+    let hives = [r"HKLM\SOFTWARE", r"HKLM\SOFTWARE\WOW6432Node", r"HKCU\SOFTWARE"];
+    let place = |list: &Key, name: &String| list.child(name)?.text("InstallLocation");
+    let lists = hives.iter().filter_map(|hive| Key::open(&format!(r"{hive}\{list}")));
+    let places = lists.flat_map(|list| list.names().iter().filter_map(|name| place(&list, name)).collect::<Vec<_>>());
+    places.map(|at| at.trim_matches('"').into()).collect()
 }
 
 /// On Linux packages lie in the folders of the system, and those are never entered.
@@ -366,7 +373,7 @@ fn search(cx: &Context, starts: &Starts, send: mpsc::Sender<Project>) -> Option<
     let pin_names = versions::pin_names();
     let hunt = Hunt::new(cx, starts, send);
     let (pins, denied) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
-    let (began, late) = (Instant::now(), AtomicBool::new(false));
+    let (began, late, stop) = (Instant::now(), AtomicBool::new(false), cx.stop());
     hunt.shared_target();
     let walk = |start: &PathBuf| {
         files::walk(start, &|entry: &Entry| {
@@ -400,10 +407,9 @@ fn search(cx: &Context, starts: &Starts, send: mpsc::Sender<Project>) -> Option<
                 hunt.note_change(entry, &lower);
                 return Go::Over;
             }
-            if late.load(Relaxed) || began.elapsed() > LIMIT {
-                // `Go::Stop` can hang in the version of `files` used here, so the rest is only passed over.
+            if late.load(Relaxed) || stop.load(Relaxed) || began.elapsed() > LIMIT {
                 late.store(true, Relaxed);
-                return Go::Over;
+                return Go::Stop;
             }
             if entry.is_link {
                 return Go::Over;
@@ -556,20 +562,22 @@ impl<'a> Hunt<'a> {
         }
         let found = self.parts(folder, &here);
         lock(&self.built).extend(found.iter().map(|(part, _)| key(part)));
-        let parts = found.into_iter().filter_map(|(part, rule)| Some((folder.to_path_buf(), self.part(part, rule)?)));
+        let parts =
+            found.into_iter().filter_map(|(part, rule)| Some((folder.to_path_buf(), self.part(part, folder, rule)?)));
         let parts: Vec<_> = parts.collect();
         lock(&self.parts).extend(parts);
     }
 
     /// May it go at all?
-    fn part(&self, folder: PathBuf, rule: &'static Rule) -> Option<Part> {
+    fn part(&self, folder: PathBuf, home: &Path, rule: &'static Rule) -> Option<Part> {
         let tracked = self.repos.tracked(self.cx, &folder);
         // When nobody can tell, only what a tool has marked as its own
         if tracked == Tracked::Yes || (tracked == Tracked::Unknown && rule.proof.is_empty()) {
             return None;
         }
-        let part = Part { folder, rule, untracked: tracked == Tracked::No, maybe_program: false };
-        places::guard(part.set()).is_some().then_some(part)
+        let part =
+            Part { folder, home: home.to_path_buf(), rule, untracked: tracked == Tracked::No, maybe_program: false };
+        places::now().guard(part.set()).is_some().then_some(part)
     }
 
     /// Cargo can put all builds into one folder (`CARGO_TARGET_DIR`, or `target-dir` in its settings). No project lies
@@ -586,7 +594,7 @@ impl<'a> Hunt<'a> {
         let Some(rule) = rust().filter(|_| is_of_cargo(&folder) && lock(&self.built).insert(key(&folder))) else {
             return;
         };
-        if let Some(part) = self.part(folder.clone(), rule) {
+        if let Some(part) = self.part(folder.clone(), &folder, rule) {
             let title = name_of(&folder);
             // The other end is only gone when everything ends.
             let _ = lock(&self.send).send(Project { root: folder, title, parts: vec![part], changed: 0 });
@@ -642,7 +650,7 @@ impl<'a> Hunt<'a> {
             let around = folder.ancestors().skip(1).find(|above| marked.contains(*above));
             let (Some(rule), Some(around)) = (self.anywhere.get(&name), around) else { continue };
             let around = around.to_path_buf();
-            parts.extend(self.part(folder, rule).map(|part| (around, part)));
+            parts.extend(self.part(folder, &around, rule).map(|part| (around, part)));
         }
         // The same folder may have been found from two projects, or one inside of another.
         // What lies in a folder has to come right behind it, before `target-2` comes behind `target`.
@@ -917,7 +925,13 @@ mod tests {
         let (_dir, root) = folder();
         make(
             &root,
-            &["app/.git/HEAD", "app/Cargo.toml", "app/src/main.rs", "app/target/CACHEDIR.TAG", "app/target/debug/app"],
+            &[
+                "app/.git/HEAD",
+                "app/Cargo.toml",
+                "app/src/main.rs",
+                "app/target/CACHEDIR.TAG",
+                "app/target/debug/app.exe",
+            ],
         );
         make(&root, &["app/web/package-lock.json", "app/web/.nvmrc", "app/web/node_modules/a/index.js"]);
         // Inside of a build folder nobody looks for projects.
@@ -956,7 +970,7 @@ mod tests {
         assert!(findings.iter().all(|f| f.what.de.contains(root.to_str().unwrap())), "every finding says where");
 
         // A program from it runs, stands in PATH, or is started as a service.
-        let app = at("app/target/debug/app");
+        let app = at("app/target/debug/app.exe");
         let used = [
             Used::fake(&[&app], &[], ""),
             Used::fake(&[], &[&at("app/target/debug")], ""),
@@ -1020,14 +1034,68 @@ mod tests {
         assert_eq!(found, all(expected));
     }
 
+    /// What the finding about the only project there says.
+    fn judged(root: &Path) -> (Risk, bool, String) {
+        let (findings, _) = search_in(root, &fake(root), month(), &Used::default());
+        let last = findings.last().expect("one for each risk, the touchy one last");
+        (last.risk, last.ticked, last.after.en.clone())
+    }
+
     #[test]
-    fn what_a_program_wrote_after_the_build_is_noticed() {
+    fn what_no_build_made_is_named_whenever_it_was_written() {
+        let net = ["a.csproj", "bin/Debug/net8.0/a.dll", "bin/Debug/net8.0/a.pdb", "bin/Debug/net8.0/a.xml"];
+        let rust = ["Cargo.toml", "target/CACHEDIR.TAG", "target/release/.cargo-lock", "target/release/a.exe"];
+        let tauri = ["target/release/deps/a.bin", "target/doc/a.html", "target/release/build/x/out/a.txt"];
+        let cpp = ["a.vcxproj", "x64/Release/a.exe", "x64/Release/a.obj", "x64/Release/a.tlog/a.write.1u"];
+        let cmake = ["CMakeLists.txt", "build/CMakeCache.txt", "build/build.ninja", "build/a.exe", "build/config.h"];
+        let fetched = ["build/_deps/x-src/run.sh", "build/_deps/x-src/key.txt", "build/CMakeFiles/a.dir/x.json"];
+        let flutter = ["pubspec.yaml", "build/windows/x64/runner/Release/a.exe", "build/app/x.json"];
+        let built = "build/windows/x64/runner/Release/data/flutter_assets/a.json";
+        let cases: [(Vec<&str>, &[&str]); 5] = [
+            (net.to_vec(), &["bin/Debug/net8.0/saves.json", "bin/Debug/net8.0/notes.xml", "bin/Debug/net8.0/my/slot"]),
+            ([&rust[..], &tauri].concat(), &["target/release/saves.json", "target/release/saves/1.dat"]),
+            (cpp.to_vec(), &["x64/Release/saves.json", "x64/Release/app.db"]),
+            ([&cmake[..], &fetched].concat(), &["build/release.sh", "build/signing/release.txt", "build/scratch.c"]),
+            ([&flutter[..], &[built]].concat(), &["build/windows/x64/runner/Release/saves.json"]),
+        ];
+        for (files, own) in cases {
+            for file in [None].into_iter().chain(own.iter().map(Some)) {
+                let (_dir, root) = folder();
+                let app = root.join("app");
+                make(&app, &files);
+                let Some(file) = file else {
+                    let (risk, ticked, after) = judged(&root);
+                    assert!(risk == Risk::Safe && ticked, "{files:?}: {after}");
+                    continue;
+                };
+                make(&app, &[file]);
+                // Building once more changes nothing about it.
+                let later = std::time::SystemTime::now() + Duration::from_secs(60 * 60);
+                for product in files.iter().filter(|file| file.ends_with(".dll") || file.ends_with(".exe")) {
+                    crate::journal::write_fixture_at(&app.join(product), "y", later);
+                }
+                let (risk, ticked, after) = judged(&root);
+                let name = file.rsplit('/').next().unwrap();
+                assert!(risk == Risk::Touchy && !ticked && after.contains(name), "{file}: {after}");
+            }
+        }
+    }
+
+    #[test]
+    fn copies_from_the_project_are_no_data_until_a_program_changes_them() {
         let (_dir, root) = folder();
-        make(&root, &["net/a.csproj", "net/bin/Debug/a.dll", "net/bin/Debug/a.pdb", "net/bin/Debug/a.log"]);
-        assert_eq!(hunt(&root, month(), &Used::default())["net/bin/debug"].0, Risk::Safe);
-        let later = std::time::SystemTime::now() + Duration::from_secs(60 * 60);
-        crate::journal::write_fixture_at(&root.join("net/bin/Debug/saves.json"), "x", later);
-        assert_eq!(hunt(&root, month(), &Used::default())["net/bin/debug"].0, Risk::Touchy);
+        let app = root.join("app");
+        make(&app, &["a.csproj", "bin/Debug/a.dll", "bin/Debug/a.pdb", "bin/Debug/data/map.json", "data/map.json"]);
+        plant(&app, "appsettings.json", "{}");
+        plant(&app, "bin/Debug/appsettings.json", "{}");
+        // From a package, only MSBuild knows it. The project was moved since.
+        plant(&app, "bin/Debug/tool.ps1", "from a package");
+        assert_eq!(judged(&root).0, Risk::Touchy);
+        plant(&app, "obj/Debug/a.csproj.FileListAbsolute.txt", "C:\\old\\app\\bin\\Debug\\tool.ps1\r\n");
+        assert_eq!(judged(&root).0, Risk::Safe, "{}", judged(&root).2);
+        plant(&app, "bin/Debug/appsettings.json", "{\"window\":1}");
+        let (risk, _, after) = judged(&root);
+        assert!(risk == Risk::Touchy && after.contains("“appsettings.json”"), "{after}");
     }
 
     #[test]
@@ -1106,8 +1174,13 @@ mod tests {
             let (send, receive) = mpsc::channel();
             let hunt = Hunt::new(&cx, &starts, send);
             let part = |name: &str| {
-                let part =
-                    Part { folder: root.join(name), rule: rust().unwrap(), untracked: true, maybe_program: false };
+                let part = Part {
+                    folder: root.join(name),
+                    home: root.join("app"),
+                    rule: rust().unwrap(),
+                    untracked: true,
+                    maybe_program: false,
+                };
                 (root.join("app"), part)
             };
             lock(&hunt.parts).extend(["app/target", "app/target-2", "app/target/x/target"].map(part));
