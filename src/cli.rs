@@ -29,9 +29,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::Duration;
+use tui::stream::Stream;
 use work::{Found, Task, World};
 
 const ABOUT: &str = "Cleans up your computer and explains first what can go and why";
@@ -244,33 +245,36 @@ impl Cli {
         self.lost.is_none() && self.set.ticked(finding) && !must_be_named(finding)
     }
 
-    /// All findings, or those that are named: then the search ends with the last of them.
+    /// All findings, or those that are named: then nobody waits for the rest of the search.
     fn search(&self) -> Vec<Found> {
-        let wanted = self.wanted();
         let named: HashSet<&String> = self.args.only.iter().filter(|id| !id.starts_with(FIXES)).collect();
         if named.is_empty() && !self.args.only.is_empty() {
             return Vec::new();
         }
-        let left = AtomicUsize::new(named.len());
-        let (progress, so_far) = (Progress::new(), std::sync::Mutex::new((0, 0)));
+        let so_far = Mutex::new((0, 0));
+        let lock = || so_far.lock().unwrap_or_else(|e| e.into_inner());
         let shown = || {
-            let (count, size) = *so_far.lock().unwrap_or_else(|e| e.into_inner());
+            let (count, size) = *lock();
             let found = many(count, t("Fund", "finding"), t("Funde", "findings"));
             Some(format!("{} {found}, {}", t("Suche …", "Searching …"), bytes(size)))
         };
-        let mut all = watched(&progress, shown, || {
-            work::all(|found| {
-                self.world.find(&wanted, &progress, &|one| {
-                    let mut now = so_far.lock().unwrap_or_else(|e| e.into_inner());
+        let (world, wanted) = (self.world, self.wanted());
+        let mut all = watched(&Progress::new(), shown, || {
+            let search = Stream::start(move |progress, found| world.find(&wanted, progress, found));
+            let (mut all, mut missing) = (Vec::new(), named.len());
+            loop {
+                let (new, over) = search.take();
+                for one in new {
+                    let mut now = lock();
                     *now = (now.0 + 1, now.1 + one.finding.bytes);
-                    drop(now);
-                    let last = named.contains(&one.finding.id) && left.fetch_sub(1, Ordering::Relaxed) == 1;
-                    found(one);
-                    if last {
-                        progress.cancel();
-                    }
-                });
-            })
+                    missing -= usize::from(named.contains(&one.finding.id));
+                    all.push(one);
+                }
+                if over || missing == 0 && !named.is_empty() {
+                    return all;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
         });
         all.sort_by(|a, b| {
             let key = |found: &Found| (found.finding.risk as u8, Reverse(found.finding.bytes));

@@ -5,7 +5,7 @@
 
 mod draw;
 mod setup;
-mod stream;
+pub mod stream;
 #[cfg(test)]
 mod tests;
 
@@ -14,7 +14,7 @@ pub use draw::{every_name, kind_name, level_name, risk_code, risk_name, run_stat
 use crate::fetch::{self, Outcome};
 use crate::say::{self, Clock, get, many, t};
 use crate::work::{self, Found, Installed, Task, World};
-use crate::{Extra, PROGRAM, ask_for_admin, harmless, must_be_named};
+use crate::{Extra, PROGRAM, ask_for_admin, harmless, must_be_named, watched};
 use cleaner_core::background::{Item, Kind};
 use cleaner_core::finding::{Finding, Report, WayBack};
 use cleaner_core::journal::{self, Run};
@@ -208,7 +208,7 @@ struct Tui {
 /// afterwards.
 pub fn run(world: World, set: Settings, lost: Option<String>, file: Option<PathBuf>) -> io::Result<bool> {
     restore_after_crash();
-    let _listening = stop::listen();
+    let _listening = stop::listen_in_view();
     let mut tui = Tui::new(world, set, lost, file);
     let mut term = enter()?;
     let done = tui.go(&mut term);
@@ -333,6 +333,7 @@ impl Tui {
             }
             if let Some((then, task, total)) = self.outside.take() {
                 ratatui::restore();
+                stop::working(true);
                 let progress = Progress::new();
                 let report = ask_for_admin(&task, &self.set.wanted(), &progress, total);
                 stop::forget_key();
@@ -492,6 +493,7 @@ impl Tui {
         }
         self.changed = true;
         if let Some(job) = self.job.take() {
+            stop::working(false);
             // Only a crash gives none.
             let crashed = || {
                 self.warn(t("Das Aufräumen ist abgestürzt.", "Cleaning up has crashed."));
@@ -1067,18 +1069,37 @@ impl Tui {
     }
 
     fn start(&mut self, then: Then, task: Task, total: usize) {
-        let (world, log, wanted) = (self.world, self.set.log, self.set.wanted());
-        let stream = Stream::once(move |progress| {
-            let admin = task.as_admin(&wanted, progress);
-            work::merged([admin, task.as_user(world, log, progress)])
-        });
-        (self.job, self.drawn) = (Some(Job { then, stream, total }), Default::default());
+        let wanted = self.set.wanted();
+        self.work_on(then, task, total, move |task, progress| task.as_admin(&wanted, progress));
     }
 
     /// Goes on with the half that needs no rights, the other one is done.
     fn start_with(&mut self, admin: Report, then: Then, task: Task, total: usize) {
+        self.work_on(then, task, total, move |_, _| admin);
+    }
+
+    fn work_on(
+        &mut self,
+        then: Then,
+        task: Task,
+        total: usize,
+        admin: impl FnOnce(&Task, &Progress) -> Report + Send + 'static,
+    ) {
         let (world, log) = (self.world, self.set.log);
-        let stream = Stream::once(move |progress| work::merged([admin, task.as_user(world, log, progress)]));
+        stop::working(true);
+        let stream = Stream::once(move |progress| {
+            // It listens itself: without a terminal the thread that draws is stuck in crossterm.
+            let report = watched(
+                progress,
+                || None,
+                || {
+                    let admin = admin(&task, progress);
+                    work::merged([admin, task.as_user(world, log, progress)])
+                },
+            );
+            stop::end_without_terminal();
+            report
+        });
         (self.job, self.drawn, self.changed) = (Some(Job { then, stream, total }), Default::default(), true);
     }
 

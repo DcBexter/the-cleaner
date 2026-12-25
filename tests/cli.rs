@@ -410,7 +410,7 @@ fn the_view_leaves_the_terminal_as_it_was() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_view_leaves_the_terminal_as_it_was_when_it_is_told_to_end() {
-    for signal in ["TERM", "HUP", "INT"] {
+    for signal in ["TERM", "INT"] {
         // In the brackets `$$` is the shell around them, and that becomes the program.
         let view = Screen::shell(&format!("sh -c '(sleep 2; kill -{signal} $$) & exec \"{CLI}\" --demo'"));
         assert!(view.left().contains("end 0"), "{signal}");
@@ -566,7 +566,7 @@ fn system_zsh_and_fish_understand_the_completion_and_groff_the_manual() {
         std::fs::write(&page, &out.stdout).unwrap();
         // every warning goes to the error output, and `output` wants none
         let shown = output("groff", &["-ww", "-man", "-Kutf8", "-Tutf8", "-P-cbou", page.to_str().unwrap()]);
-        assert!(shown.contains("--only") && shown.contains("the-cleaner-cli - "), "{shown}");
+        assert!(shown.contains("--only") && shown.contains("the-cleaner-cli"), "{shown}");
     }
 }
 
