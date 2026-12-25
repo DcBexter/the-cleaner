@@ -1,7 +1,7 @@
 //! `the-cleaner` in a terminal means the program for the terminal. This is the only file outside of the core that starts
 //! a program, and only the one beside it.
 //!
-//! Windows: the setup puts this program into the folder `bin`, the only one in the PATH. Beside `The Cleaner.exe` the
+//! Windows: the setup puts this program into the folder `bin`, the only one in the PATH. Beside `The-Cleaner.exe` the
 //! name would open the window. It only passes everything on, so an update need not replace it.
 //! Linux: there the window itself is `the-cleaner` and calls [`go_on_in_terminal`] first.
 

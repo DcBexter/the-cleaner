@@ -122,7 +122,6 @@ impl FileSet {
     }
 
     /// One single file.
-    #[allow(dead_code, reason = "for the areas programme and entwickler")]
     pub(crate) fn file(folder: PathBuf, name: &str, way: Way) -> Self {
         Self { only: vec![name.to_owned()], deep: false, ..Self::all(folder, way) }
     }

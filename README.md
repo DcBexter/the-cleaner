@@ -16,7 +16,7 @@ Für alle, die Platz und Ordnung wollen, ohne etwas kaputt zu machen: The Cleane
 
 > **Noch im Bau:** Eine fertige Version gibt es noch nicht. Die Links unter „Herunterladen“ gehen ab der ersten.
 
-## Was es können wird
+## Was es kann
 
 - **Aufräumen:** Zwischenspeicher, Protokolle und Reste, sortiert nach Risiko. Rund 4.000 Regeln sind schon dabei.
 - **Verwaistes:** Einträge in Registry, Autostart, Diensten und PATH, deren Programm es nicht mehr gibt.
@@ -30,7 +30,7 @@ Für alle, die Platz und Ordnung wollen, ohne etwas kaputt zu machen: The Cleane
 ## Herunterladen
 
 - **Windows 10/11:** [The-Cleaner-Setup.exe](../../releases/latest/download/The-Cleaner-Setup.exe) herunterladen, starten und auf **Installieren** klicken. Danach liegt das Programm auf dem Desktop und im Startmenü, und `the-cleaner` geht in jedem Terminal. Adminrechte braucht das nicht. Warnt Windows vorher: „Weitere Informationen“ → „Trotzdem ausführen“.
-- **Windows ohne Installation:** [The-Cleaner.exe](../../releases/latest/download/The-Cleaner.exe) herunterladen und starten, fürs Terminal [the-cleaner-cli.exe](../../releases/latest/download/the-cleaner-cli.exe). Wer beide in denselben Ordner legt, kann auch aufräumen, was Adminrechte braucht.
+- **Windows ohne Installation:** [The-Cleaner.exe](../../releases/latest/download/The-Cleaner.exe) herunterladen und starten, fürs Terminal [the-cleaner-cli.exe](../../releases/latest/download/the-cleaner-cli.exe).
 - **Ubuntu ab 22.04, Debian ab 12:** [The-Cleaner-Linux-amd64.deb](../../releases/latest/download/The-Cleaner-Linux-amd64.deb) herunterladen und mit `sudo apt install ./The-Cleaner-Linux-amd64.deb` installieren.
 - **Fedora, openSUSE, RHEL ab 9:** [The-Cleaner-Linux-x86_64.rpm](../../releases/latest/download/The-Cleaner-Linux-x86_64.rpm) herunterladen und mit `sudo dnf install ./The-Cleaner-Linux-x86_64.rpm` installieren, in openSUSE mit `sudo zypper install --allow-unsigned-rpm ./The-Cleaner-Linux-x86_64.rpm`.
 - **Anderes Linux:** [The-Cleaner-Linux-x86_64.tar.gz](../../releases/latest/download/The-Cleaner-Linux-x86_64.tar.gz) entpacken und `bin/the-cleaner --window` starten.

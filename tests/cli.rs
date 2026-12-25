@@ -708,9 +708,6 @@ fn system_sudo_cleans_what_belongs_to_the_system() {
     screen.press("y\n");
     screen.wait_for("speed ");
     let out = screen.text();
-    if out.contains("Not built yet") {
-        return; // until the helper is there
-    }
     assert!(out.contains("Done:") && out.contains("end 0"), "{out:?}");
     assert!(!std::path::Path::new(log).exists());
 
