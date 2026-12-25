@@ -196,6 +196,37 @@ fn touchy_things_ask_first_and_enter_does_not_say_yes() {
     assert!(app(&mut rig).clean.lines.len() < 50);
 }
 
+/// Held down, Enter opens the question and does not answer it as well. A main button that is locked does nothing.
+#[test]
+fn enter_held_down_answers_nothing_by_the_way() {
+    let mut rig = rig(Tab::Programs, [1060.0, 700.0]);
+    rig.get_by_label_contains("Musikbox, ").click();
+    settle(&mut rig);
+    let enter = |pressed| egui::Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    rig.get_by_role_and_label(Role::Button, "Entfernen …").focus();
+    settle(&mut rig);
+    for _ in 0..12 {
+        rig.event(enter(true));
+        settle(&mut rig);
+    }
+    rig.get_by_label("Musikbox entfernen?");
+    rig.event(enter(false));
+    settle(&mut rig);
+    press(&mut rig, Key::Enter);
+    // here nothing is ticked, so its button is locked
+    rig.get_by_label("Reste von Musikbox");
+    press(&mut rig, Key::Enter);
+    rig.get_by_label("Reste von Musikbox");
+    press(&mut rig, Key::Escape);
+    assert!(app(&mut rig).dialog.is_none());
+}
+
 /// One question for all switches that need administrator rights.
 #[test]
 fn switches_with_administrator_rights_are_collected() {

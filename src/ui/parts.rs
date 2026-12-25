@@ -476,12 +476,6 @@ pub fn empty(ui: &mut Ui, sign: &str, color: Color32, head: &str, below: &str) {
     });
 }
 
-/// Enter in a dialog, unless the keyboard is on a button: then Enter presses that one.
-pub fn enter(ctx: &egui::Context) -> bool {
-    ctx.memory(|memory| memory.focused()).is_none()
-        && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
