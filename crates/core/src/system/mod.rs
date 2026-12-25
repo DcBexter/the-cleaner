@@ -141,7 +141,7 @@ mod tests {
                 }
                 _ => {
                     let folder = tempfile::tempdir().unwrap();
-                    let journal = Journal::new(folder.path().to_path_buf(), true);
+                    let journal = Journal::at(folder.path().to_path_buf(), true);
                     let report = crate::sweep(std::slice::from_ref(finding), &journal, &Progress::new());
                     println!("  {report:?}");
                     assert!(report.open.is_empty(), "{}", finding.id);

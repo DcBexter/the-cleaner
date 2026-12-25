@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- Belongs in /usr/share/polkit-1/actions. Without it pkexec asks too, only with a text of its own that names a
+     command instead of a reason. The answer counts for one job, never for the next one (no auth_admin_keep). -->
+<policyconfig>
+  <vendor>The Cleaner</vendor>
+  <vendor_url>https://github.com/DcBexter/the-cleaner</vendor_url>
+  <action id="io.github.dcbexter.the-cleaner.helper">
+    <description>Clean up the system</description>
+    <description xml:lang="de">Das System aufräumen</description>
+    <message>The Cleaner needs your password to clean up files and entries of the system</message>
+    <message xml:lang="de">The Cleaner braucht Ihr Passwort, um Dateien und Einträge des Systems aufzuräumen</message>
+    <icon_name>the-cleaner</icon_name>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/the-cleaner-cli</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">helper</annotate>
+  </action>
+</policyconfig>

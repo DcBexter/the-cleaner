@@ -148,7 +148,12 @@ impl Manager {
         let with_names = |(program, start): (&str, &[&str])| {
             command(program, &start.iter().copied().chain(names.iter().map(String::as_str)).collect::<Vec<_>>())
         };
-        first.into_iter().chain([(self.program(), start)]).map(with_names).collect()
+        let refused = Some(t(
+            "Nichts wurde entfernt, meist braucht noch etwas anderes diese Pakete",
+            "Nothing was removed, usually something else still needs these packages",
+        ));
+        let question = first.map(|first| Fixed { refused, ..with_names(first) });
+        question.into_iter().chain([with_names((self.program(), start))]).collect()
     }
 }
 
@@ -407,8 +412,9 @@ fn human(text: &str) -> Option<u64> {
 
 // --- old kernels ---
 
+/// Kernels, and the drivers built for one of them, which go along with it.
 fn is_kernel(name: &str) -> bool {
-    ["kernel", "sys-kernel/", "=sys-kernel/"].iter().any(|start| name.starts_with(start))
+    ["kernel", "kmod-", "sys-kernel/", "=sys-kernel/"].iter().any(|start| name.starts_with(start))
 }
 
 fn running_kernel() -> String {
@@ -532,9 +538,13 @@ fn with_old_kernels(ours: Vec<Part>, installed: &[String], old: &[String], other
 fn old_kernels(manager: Manager) -> Option<Finding> {
     match manager {
         Manager::Dnf | Manager::Zypper => {
-            let format = "--qf=%{NAME}\\t%{VERSION}-%{RELEASE}.%{ARCH}\\t%{SIZE}\\n";
-            let (versions, parts) =
-                old_rpm_kernels(&ask("/usr/bin/rpm", &["-qa", format, "kernel*"])?, &running_kernel());
+            let columns = r"%{NAME}\t%{VERSION}-%{RELEASE}.%{ARCH}\t%{SIZE}";
+            let kernels = ask("/usr/bin/rpm", &["-qa", &format!(r"--qf={columns}\n"), "kernel*"])?;
+            // Drivers built for one kernel, such as `kmod-nvidia-6.1.9-200.fc45.x86_64` from akmods. 1: there are none.
+            let needs = format!(r"--qf={columns}[\t%{{REQUIRENAME}} %{{REQUIREVERSION}}]\n");
+            let asked = ["-q", "--whatrequires", UNAME, &needs];
+            let drivers = ask_with(&[0, 1], PATIENCE, "/usr/bin/rpm", &asked).unwrap_or_default();
+            let (versions, parts) = old_rpm_kernels(&kernels, &drivers, &running_kernel());
             let names: Vec<String> = parts.iter().map(|part| part.name.clone()).collect();
             (!names.is_empty()).then(|| kernel_finding(manager, versions, parts, manager.remove(&names, false)))
         }
@@ -574,8 +584,12 @@ const PER_KERNEL: &[&str] = &[
     "kernel-default-devel",
 ];
 
-/// How many versions, and their packages as `name-version-release.arch`, which dnf and zypper both take.
-fn old_rpm_kernels(list: &str, running: &str) -> (usize, Vec<Part>) {
+/// Every kernel provides this with the version `uname -r` prints. What is built for one kernel requires it.
+const UNAME: &str = "kernel-uname-r";
+
+/// How many versions, and their packages as `name-version-release.arch`, which dnf and zypper both take. `drivers` are
+/// all packages that need one certain kernel: they go along with it, otherwise rpm refuses to remove it.
+fn old_rpm_kernels(list: &str, drivers: &str, running: &str) -> (usize, Vec<Part>) {
     let packages: Vec<(&str, &str, u64)> = list
         .lines()
         .filter_map(|line| {
@@ -593,11 +607,25 @@ fn old_rpm_kernels(list: &str, running: &str) -> (usize, Vec<Part>) {
     let without_arch =
         |version: &str| version.rsplit_once('.').map_or(version.to_owned(), |(plain, _)| plain.to_owned());
     let gone: Vec<String> = old.iter().map(|version| without_arch(version)).collect();
-    let parts = packages
+    let mut parts: Vec<Part> = packages
         .iter()
         .filter(|(_, version, _)| gone.contains(&without_arch(version)))
         .map(|(name, version, bytes)| Part { name: format!("{name}-{version}"), bytes: *bytes })
         .collect();
+    let driver = |line: &str| {
+        let mut columns = line.split('\t');
+        let (name, version, size) = (columns.next()?, columns.next()?, columns.next()?);
+        let needs =
+            |version: &String| columns.clone().any(|need| need.strip_prefix(UNAME) == Some(&format!(" {version}")));
+        let name = format!("{name}-{version}");
+        (old.iter().any(needs) && is_name(&name)).then(|| Some(Part { name, bytes: size.parse().ok()? }))?
+    };
+    for part in drivers.lines().filter_map(driver) {
+        // The modules of the kernel itself need it as well.
+        if parts.iter().all(|known| known.name != part.name) {
+            parts.push(part);
+        }
+    }
     (old.len(), parts)
 }
 
@@ -842,16 +870,22 @@ mod tests {
         let list = "kernel-core\t6.1.9-200.fc45.x86_64\t70\t1\nkernel-modules\t6.1.9-200.fc45.x86_64\t30\t1\n\
                     kernel-core\t6.1.10-200.fc45.x86_64\t71\t2\nkernel-core\t6.2.1-200.fc45.x86_64\t72\t3\n\
                     kernel-tools\t6.1.9-200.fc45.x86_64\t5\t1\nkernel-devel\t6.1.9-200.fc45.x86_64\t9\t1\n";
-        let (count, parts) = old_rpm_kernels(list, "6.1.10-200.fc45.x86_64");
+        // What rpm says about everything that requires `kernel-uname-r`
+        let drivers = "kernel-modules\t6.1.9-200.fc45.x86_64\t30\tkernel-uname-r 6.1.9-200.fc45.x86_64\n\
+                       kmod-nvidia-6.1.9-200.fc45.x86_64\t580.1-1.fc45.x86_64\t50\trpmlib(X) 4\tkernel-uname-r 6.1.9-200.fc45.x86_64\n\
+                       kmod-nvidia-6.1.10-200.fc45.x86_64\t580.1-1.fc45.x86_64\t50\tkernel-uname-r 6.1.10-200.fc45.x86_64\n\
+                       akmods\t0.6-1.noarch\t9\tkernel-uname-r \n";
+        let (count, parts) = old_rpm_kernels(list, drivers, "6.1.10-200.fc45.x86_64");
         let names: Vec<&str> = parts.iter().map(|part| part.name.as_str()).collect();
         let v = "6.1.9-200.fc45.x86_64";
         assert_eq!(count, 1);
-        assert_eq!(names, [format!("kernel-core-{v}"), format!("kernel-modules-{v}"), format!("kernel-devel-{v}")]);
-        assert_eq!(old_rpm_kernels(list, "5.0").0, 0, "not the system that runs");
+        let [core, modules, devel] = ["core", "modules", "devel"].map(|name| format!("kernel-{name}-{v}"));
+        assert_eq!(names, [core, modules, devel, format!("kmod-nvidia-{v}-580.1-1.fc45.x86_64")]);
+        assert_eq!(old_rpm_kernels(list, drivers, "5.0"), (0, Vec::new()), "not the system that runs");
         // The number after the last dot is added by the build service and is not in the name of the running kernel.
         let suse = "kernel-default\t6.4.0-150600.21.3.x86_64\t1\t1\nkernel-default\t6.4.0-150600.23.7.x86_64\t1\t2\n\
                     kernel-default\t6.4.0-150600.23.14.x86_64\t1\t3\n";
-        let (count, parts) = old_rpm_kernels(suse, "6.4.0-150600.21-default");
+        let (count, parts) = old_rpm_kernels(suse, "", "6.4.0-150600.21-default");
         assert_eq!((count, parts[0].name.as_str()), (1, "kernel-default-6.4.0-150600.23.7.x86_64"));
     }
 

@@ -52,7 +52,7 @@ mod win {
         let mut done = Outcome::default();
         for part in parts {
             if progress.cancelled() {
-                done.open = Some(t("Abgebrochen", "Cancelled"));
+                done.open = Some(cancelled());
                 break;
             }
             match clean(part, progress) {
@@ -67,9 +67,13 @@ mod win {
         if done.count == 0 && done.open.is_none() {
             done.open = Some(t("Windows gibt davon nichts frei", "Windows does not release any of it"));
         }
-        // SAFETY: belongs to the start above. Everything made with it lived inside of `clean`.
+        // SAFETY: belongs to the start above. Everything made with it is gone, errors too: `clean` and the text of its error are done.
         unsafe { CoUninitialize() };
         done
+    }
+
+    fn cancelled() -> Text {
+        t("Abgebrochen", "Cancelled")
     }
 
     /// What came of one part.
@@ -93,9 +97,12 @@ mod win {
         let mut before = 0;
         // SAFETY: `before` is valid memory for the result, `watcher` lives until the end.
         let purged = unsafe {
-            part.GetSpaceUsed(&mut before, &watcher)?;
-            if before == 0 {
-                return Ok(Cleaned::default());
+            match part.GetSpaceUsed(&mut before, &watcher) {
+                // Our own no comes back as an error.
+                Err(_) if progress.cancelled() => return Ok(Cleaned { freed: 0, open: Some(cancelled()) }),
+                Err(e) => return Err(e),
+                Ok(()) if before == 0 => return Ok(Cleaned::default()),
+                Ok(()) => {}
             }
             let purged = part.Purge(before, &watcher);
             let _ = part.Deactivate();
@@ -120,7 +127,7 @@ mod win {
             _ if progress.cancelled() && freed > 0 => {
                 Some(t("Abgebrochen, ein Teil ist schon weg", "Cancelled, a part is already gone"))
             }
-            _ if progress.cancelled() => Some(t("Abgebrochen", "Cancelled")),
+            _ if progress.cancelled() => Some(cancelled()),
             Ok(()) => Some(t("Windows hat einen Teil davon behalten", "Windows kept a part of it")),
             Err(e) => Some(failed(&e)),
         };
@@ -253,6 +260,9 @@ mod win {
                 (cancelled.freed, cancelled.open.unwrap().en.as_str()),
                 (100, "Cancelled, a part is already gone")
             );
+            // Already while Windows measures: nothing is gone, and it is no failure of Windows.
+            let nothing = Cleaned { freed: 0, open: Some(t("Abgebrochen", "Cancelled")) };
+            assert_eq!(run(std::ptr::null()), Ok(nothing));
             let progress = Progress::new();
             let part = Fake { left: &left, user: std::ptr::null() };
             let part: IEmptyVolumeCache = part.into();

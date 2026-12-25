@@ -1,7 +1,7 @@
 //! What Linux says about itself: `/proc` and `/sys` first, and a few programs that every user may ask.
 
 use super::{Card, Help, Level, card, drive_full, drive_sick, hard_disk, is_virtual, memory_full, nvme_health};
-use super::{power_saving, remedy, restart_due, runs_file, trim_off};
+use super::{fill, power_saving, remedy, restart_due, runs_file, trim_off};
 use crate::background::Item;
 use crate::context::Context;
 use crate::finding::{Change, Plan};
@@ -260,33 +260,72 @@ fn power() -> Option<Card> {
     if on_battery() {
         return None;
     }
-    // The new name first, then the one of older systems. tuned answers to both as well.
-    let services = [
-        ("org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles"),
-        ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles"),
-    ];
-    let profile = services.iter().find_map(|(name, path)| {
-        ask("/usr/bin/busctl", &["--system", "--auto-start=no", "get-property", name, path, name, "ActiveProfile"])
+    let profile = PROFILES.iter().find_map(|(name, path)| {
+        let args = ["--system", "--auto-start=no", "get-property", name, path, name, "ActiveProfile"];
+        Some((*name, *path, ask("/usr/bin/busctl", &args)?))
     });
     let cpu = |file: &str| read(format!("/sys/devices/system/cpu/cpu0/cpufreq/{file}")).trim().to_owned();
-    let measured = saving(
-        profile.as_deref(),
+    let (saver, measured) = saving(
+        profile.as_ref().map(|(.., answer)| answer.as_str()),
         read("/etc/tuned/active_profile").trim(),
         (&cpu("scaling_driver"), &cpu("scaling_governor")),
         (cpu("scaling_max_freq").parse().ok(), cpu("cpuinfo_max_freq").parse().ok()),
     )?;
-    let tool = PathBuf::from("/usr/bin/powerprofilesctl");
-    let help = (profile.is_some_and(|text| text.contains("power-saver")) && tool.exists()).then(|| {
-        remedy(
-            "power",
-            t("Energieprofil „Ausgewogen“", "Power profile “Balanced”"),
-            t("Der Prozessor darf wieder schneller laufen", "The processor may run faster again"),
-            t("Der Computer braucht unter Last mehr Strom.", "The computer uses more power under load."),
-            false,
-            Plan::Command(vec![command(tool, &["set", "balanced"])]),
-        )
-    });
-    Some(power_saving(measured, help))
+    let help = match (saver, profile) {
+        (Saver::Profile, Some((name, path, _))) => Some(balanced(name, path)),
+        (Saver::Tuned, _) => TUNED.iter().find(|tool| Path::new(tool).exists()).map(|tool| recommended(tool)),
+        _ => None,
+    };
+    let mut card = power_saving(measured, help);
+    if card.help.is_none() {
+        // A change by us would be gone with the next start, and the tool would set it again. So: where to look.
+        let place = t(
+            "Eingestellt hat das meist ein Werkzeug wie TLP (/etc/tlp.conf), auto-cpufreq oder cpupower, dort lässt es sich ändern.",
+            "Usually a tool such as TLP (/etc/tlp.conf), auto-cpufreq or cpupower has set this, and there it can be changed.",
+        );
+        card.what = fill("{} {}", "{} {}", &[&card.what, &place]);
+    }
+    Some(card)
+}
+
+/// The service for power profiles, `power-profiles-daemon` or the one of tuned (`tuned-ppd`), which has no program of
+/// its own. The new name first, then the one of older systems.
+const PROFILES: [(&str, &str); 2] = [
+    ("org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles"),
+    ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles"),
+];
+/// Fedora has it in `bin` since it has only one folder for programs.
+const TUNED: [&str; 2] = ["/usr/sbin/tuned-adm", "/usr/bin/tuned-adm"];
+
+const MORE_POWER: (&str, &str) =
+    ("Der Computer braucht unter Last mehr Strom.", "The computer uses more power under load.");
+
+/// Whoever sits at the computer may switch the profile.
+fn balanced(name: &str, path: &str) -> Help {
+    let args = ["--system", "set-property", name, path, name, "ActiveProfile", "s", "balanced"];
+    remedy(
+        "power",
+        t("Energieprofil „Ausgewogen“", "Power profile “Balanced”"),
+        t("Der Prozessor darf wieder schneller laufen", "The processor may run faster again"),
+        t(MORE_POWER.0, MORE_POWER.1),
+        false,
+        Plan::Command(vec![command("/usr/bin/busctl", &args)]),
+    )
+}
+
+/// What tuned itself recommends for this computer.
+fn recommended(tool: &str) -> Help {
+    remedy(
+        "power",
+        t("Von tuned empfohlenes Profil", "The profile tuned recommends"),
+        t(
+            "tuned wählt wieder selbst das Profil, das zu diesem Computer passt",
+            "tuned chooses the profile that fits this computer itself again",
+        ),
+        t(MORE_POWER.0, MORE_POWER.1),
+        true,
+        Plan::Command(vec![command(tool, &["auto_profile"])]),
+    )
 }
 
 /// Is there a battery, and is nothing plugged in?
@@ -300,30 +339,41 @@ fn on_battery() -> bool {
         && !supplies.iter().any(|supply| !is(supply, "Battery") && number(supply.join("online")) == Some(1))
 }
 
+/// Who slows the processor down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Saver {
+    Profile,
+    Tuned,
+    /// The kernel was told to, by whatever tool
+    Kernel,
+}
+
 /// `speeds` is what the processor is allowed and what it could do.
 fn saving(
     profile: Option<&str>,
     tuned: &str,
     (driver, governor): (&str, &str),
     speeds: (Option<u64>, Option<u64>),
-) -> Option<Text> {
+) -> Option<(Saver, Text)> {
     if profile.is_some_and(|answer| answer.contains("\"power-saver\"")) {
-        return Some(t("Energieprofil „Energiesparen“", "Power profile “Power saver”"));
+        return Some((Saver::Profile, t("Energieprofil „Energiesparen“", "Power profile “Power saver”")));
     }
     if tuned.contains("powersave") {
-        return Some(t(&format!("tuned-Profil {tuned}"), &format!("tuned profile {tuned}")));
+        return Some((Saver::Tuned, t(&format!("tuned-Profil {tuned}"), &format!("tuned profile {tuned}"))));
     }
     // The drivers of Intel and AMD call their normal setting "powersave" too.
     if governor == "powersave" && !driver.contains("pstate") {
-        return Some(t("Der Regler des Prozessors steht auf „powersave“", "The processor governor is “powersave”"));
+        let text = t("Der Regler des Prozessors steht auf „powersave“", "The processor governor is “powersave”");
+        return Some((Saver::Kernel, text));
     }
     let (allowed, possible) = (speeds.0?, speeds.1?);
     let percent = allowed * 100 / possible.max(1);
     (percent < 90).then(|| {
-        t(
+        let text = t(
             &format!("Der Prozessor darf höchstens {percent} Prozent"),
             &format!("The processor may use {percent} percent at most"),
-        )
+        );
+        (Saver::Kernel, text)
     })
 }
 
@@ -534,11 +584,38 @@ mod tests {
     fn the_normal_setting_of_intel_and_amd_is_no_saving() {
         let full = (Some(4_000_000), Some(4_000_000));
         assert_eq!(saving(Some("s \"balanced\"\n"), "", ("intel_pstate", "powersave"), full), None);
-        assert!(saving(Some("s \"power-saver\"\n"), "", ("intel_pstate", "powersave"), full).is_some());
-        assert!(saving(None, "", ("acpi-cpufreq", "powersave"), full).is_some());
-        assert!(saving(None, "powersave", ("", ""), (None, None)).is_some());
+        let who = |profile, tuned, cpu, speeds| saving(profile, tuned, cpu, speeds).map(|(saver, _)| saver);
+        // tuned sets both then, and its profile is the one to change.
+        let ppd = who(Some("s \"power-saver\"\n"), "powersave", ("intel_pstate", "powersave"), full);
+        assert_eq!(ppd, Some(Saver::Profile));
+        assert_eq!(who(None, "powersave", ("", ""), (None, None)), Some(Saver::Tuned));
+        assert_eq!(who(None, "", ("acpi-cpufreq", "powersave"), full), Some(Saver::Kernel));
         let half = saving(None, "balanced", ("amd-pstate-epp", "powersave"), (Some(2_000_000), Some(4_000_000)));
-        assert!(half.is_some_and(|text| text.en.contains("50 percent")));
+        assert!(half.is_some_and(|(saver, text)| saver == Saver::Kernel && text.en.contains("50 percent")));
+    }
+
+    /// Needs a service for power profiles or tuned, so it only says something where one of them runs.
+    #[test]
+    fn system_what_the_power_card_offers_helps() {
+        if std::env::var_os("CLEANER_SYSTEM_TESTS").is_none() {
+            return;
+        }
+        let ask = |program: &str, args: &[&str]| ask_with(&[0], Duration::from_secs(30), program, args);
+        let by_profile = PROFILES.into_iter().any(|(name, path)| {
+            let set = ["--system", "set-property", name, path, name, "ActiveProfile", "s", "power-saver"];
+            ask("/usr/bin/busctl", &set).is_some()
+        });
+        if !by_profile && !TUNED.iter().any(|tool| ask(tool, &["profile", "powersave"]).is_some()) {
+            return;
+        }
+        let offer = super::super::finding(&Context::new(), "speed:power").expect("the card has a way out");
+        assert_eq!(offer.admin, !by_profile);
+        let folder = tempfile::tempdir().unwrap();
+        let journal = crate::journal::Journal::at(folder.path().to_path_buf(), true);
+        let report = crate::sweep(&[offer], &journal, &crate::Progress::new());
+        assert!(report.open.is_empty(), "{report:?}");
+        assert!(power().is_none(), "still saving");
+        println!("changed the power profile, by a service: {by_profile}");
     }
 
     #[test]

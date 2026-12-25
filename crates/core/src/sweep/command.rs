@@ -1,23 +1,21 @@
 //! Runs the fixed commands of a finding through `run`. Once started, none of them is ever ended.
 
-use super::{Outcome, failed};
-use crate::finding::Fixed;
+use super::{Outcome, missing, registry, rights};
+use crate::context;
+use crate::finding::{Fixed, Gone};
 use crate::progress::Progress;
-use crate::run::{self, Limits};
-use crate::text::{not_built, t};
+use crate::run::{self, Output, RunError};
+use crate::text::{Text, t};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
 
-/// Half an `apt-get remove` leaves a locked package manager or a computer that does not start. So there is no time limit
-/// (these are a hundred years), and cancelling only works before the next command.
-const NEVER: Limits = Limits { timeout: Duration::from_secs(u32::MAX as u64), max_output: 64 * 1024 };
 /// Done as well, only a restart is due: the codes of Windows Installer and DISM.
 const DONE: &[i32] = if cfg!(windows) { &[0, 3010, 1641] } else { &[0] };
+/// The user said no, in the question of Windows for administrator rights.
+const DECLINED: i32 = 1223;
 
 /// One after the other, the first failure stops the rest. `bytes` is what the finding announced: it counts when no
 /// command says what gets smaller by it.
-// Area kern-aenderungen: `interactive` (own window, wait for the end), `gone` and commands that outlive us.
 pub(super) fn run_all(list: &[Fixed], bytes: u64, progress: &Progress) -> Outcome {
     let mut frees: Vec<&PathBuf> = list.iter().flat_map(|fixed| &fixed.frees).collect();
     frees.sort();
@@ -25,19 +23,9 @@ pub(super) fn run_all(list: &[Fixed], bytes: u64, progress: &Progress) -> Outcom
     let before = size(&frees);
     let mut done = Outcome::default();
     for fixed in list {
-        done.open = if fixed.interactive {
-            Some(not_built())
-        } else if progress.cancelled() {
-            Some(t("Abgebrochen", "Cancelled"))
-        } else {
-            let args: Vec<&str> = fixed.args.iter().map(String::as_str).collect();
-            match run::run(&fixed.program, &args, NEVER, &AtomicBool::new(false)) {
-                Ok(out) if out.code.is_some_and(|code| DONE.contains(&code)) => None,
-                Ok(_) => Some(t("Der Befehl meldete einen Fehler", "The command reported an error")),
-                Err(e) => Some(failed(&e)),
-            }
-        };
-        if done.open.is_some() {
+        let ran = if progress.cancelled() { Err(t("Abgebrochen", "Cancelled")) } else { run_one(fixed, progress) };
+        if let Err(why) = ran {
+            done.open = Some(why);
             break;
         }
         done.count += 1;
@@ -60,22 +48,108 @@ fn size(places: &[&PathBuf]) -> u64 {
     places.iter().map(of).sum()
 }
 
+fn is_gone(gone: &Gone) -> bool {
+    match gone {
+        // An error is no answer.
+        Gone::Key(key) => registry::is_there(key) == Ok(false),
+        Gone::Path(path) => missing::path_is_missing(path),
+    }
+}
+
+fn run_one(fixed: &Fixed, progress: &Progress) -> Result<(), Text> {
+    // A program that others can swap must not get our rights.
+    if context::is_elevated() && !rights::only_admins(&fixed.program).map_err(|e| RunError::Spawn(e).text())? {
+        return Err(if fixed.interactive {
+            t(
+                "Dieses Programm können auch andere ändern. Bitte The Cleaner dafür ohne Adminrechte starten",
+                "Others can change this program too. Please start The Cleaner without administrator rights for it",
+            )
+        } else {
+            t(
+                "Mit Adminrechten startet nur, was allein Administratoren ändern können",
+                "With administrator rights only programs start that only administrators can change",
+            )
+        });
+    }
+    let args: Vec<&str> = fixed.args.iter().map(String::as_str).collect();
+    let gone = || fixed.gone.as_ref().is_some_and(is_gone);
+    let out = if fixed.interactive {
+        let proof = fixed.gone.is_some().then_some(&gone as &dyn Fn() -> bool);
+        run::run_and_wait(&fixed.program, &args, proof, progress.flag())
+    } else {
+        let name = fixed.program.file_name().unwrap_or_default().to_string_lossy();
+        let long = t(&format!("{name} dauert noch"), &format!("{name} is still working"));
+        let out = run::finish(&fixed.program, &args, &|| progress.set_hint(Some(long.clone())));
+        progress.set_hint(None);
+        out
+    };
+    let out = out.map_err(|e| match e {
+        RunError::Spawn(e) if cfg!(windows) && e.raw_os_error() == Some(DECLINED) => t("Abgebrochen", "Cancelled"),
+        e => e.text(),
+    })?;
+    let ended_well = out.code.is_some_and(|code| DONE.contains(&code));
+    // For an uninstaller only the proof counts, its first process may have ended long before the user said no.
+    match (&fixed.gone, fixed.interactive) {
+        (Some(_), true) if gone() => Ok(()),
+        (Some(_), false) if ended_well && gone() => Ok(()),
+        (None, _) if ended_well => Ok(()),
+        _ if out.stopped => Err(t(
+            "Nicht mehr abgewartet, das Programm läuft weiter",
+            "No longer waited for, the program keeps running",
+        )),
+        (_, false) if !ended_well => Err(reported(&out, fixed.refused.as_ref())),
+        _ => Err(t("Nicht entfernt, abgebrochen oder nicht zu Ende geführt", "Not removed, cancelled or not finished")),
+    }
+}
+
+/// What the tool said itself, that explains more than a number.
+fn reported(out: &Output, refused: Option<&Text>) -> Text {
+    let said = if out.stdout.is_empty() { String::new() } else { format!(": {}", out.stdout) };
+    if let Some(why) = refused {
+        return Text { de: format!("{}{said}", why.de), en: format!("{}{said}", why.en) };
+    }
+    match out.code {
+        Some(code) => {
+            t(&format!("Der Befehl meldete Fehler {code}{said}"), &format!("The command reported error {code}{said}"))
+        }
+        None => t(&format!("Der Befehl wurde beendet{said}"), &format!("The command was ended{said}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::time::Duration;
 
-    fn shell(script: &str) -> Fixed {
+    fn shell(script: &str, interactive: bool) -> Fixed {
         let (program, flag) = if cfg!(windows) { (r"C:\Windows\System32\cmd.exe", "/C") } else { ("/bin/sh", "-c") };
-        Fixed { program: program.into(), args: vec![flag.into(), script.into()], ..Fixed::default() }
+        Fixed { program: program.into(), args: vec![flag.into(), script.into()], interactive, ..Fixed::default() }
     }
 
-    /// Half of `apt-get remove` would be worse than all or nothing.
+    /// First this, then that, whatever comes of the first.
+    const THEN: &str = if cfg!(windows) { "&" } else { ";" };
+
+    #[test]
+    fn the_first_failure_stops_the_rest() {
+        let failure = shell(&format!("echo no space{THEN} exit 3"), false);
+        let list = [shell("exit 0", false), failure, shell("exit 0", false)];
+        let outcome = run_all(&list, 7, &Progress::new());
+        assert_eq!((outcome.count, outcome.bytes), (1, 0));
+        assert_eq!(outcome.open.unwrap().en, "The command reported error 3: no space");
+        let question = Fixed { refused: Some(Text::same("Nothing removed")), ..list[1].clone() };
+        assert_eq!(run_all(&[question], 7, &Progress::new()).open, Some(Text::same("Nothing removed: no space")));
+        let outcome = run_all(&list[..1], 7, &Progress::new());
+        assert_eq!((outcome.count, outcome.bytes, outcome.open), (1, 7, None));
+    }
+
+    /// Half of `apt-get autoremove` would be worse than all or nothing.
     #[test]
     fn cancelling_never_ends_a_command_but_stops_before_the_next() {
         let dir = tempfile::tempdir().unwrap();
         let mark = |name: &str| dir.path().join(name);
         let wait = if cfg!(windows) { "ping -n 3 127.0.0.1 >nul" } else { "sleep 2" };
-        let step = |name: &str| shell(&format!("{wait}&& echo x>{}", mark(name).display()));
+        let step = |name: &str| shell(&format!("{wait}&& echo x>{}", mark(name).display()), false);
         let progress = Progress::new();
         let outcome = std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -89,16 +163,49 @@ mod tests {
         assert_eq!((outcome.count, outcome.open.unwrap().en.as_str()), (1, "Cancelled"));
     }
 
+    /// NSIS: the first process ends with 0 and the user says no in the copy. Inno Setup: a no is some other code.
+    #[test]
+    fn an_uninstaller_has_to_prove_that_it_worked() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("entry");
+        fs::write(&entry, "x").unwrap();
+        let with = |script: &str| Fixed { gone: Some(Gone::Path(entry.clone())), ..shell(script, true) };
+        for script in ["exit 0", "exit 1"] {
+            let outcome = run_all(&[with(script)], 1_000_000, &Progress::new());
+            assert_eq!((outcome.count, outcome.bytes), (0, 0), "{script}");
+            assert!(outcome.open.unwrap().en.starts_with("Not removed"), "{script}");
+        }
+        let delete = if cfg!(windows) { "del" } else { "rm" };
+        let outcome = run_all(&[with(&format!("{delete} {}{THEN} exit 1", entry.display()))], 7, &Progress::new());
+        assert_eq!((outcome.count, outcome.bytes, outcome.open), (1, 7, None));
+    }
+
     #[test]
     fn what_a_command_frees_is_measured_and_not_believed() {
         let dir = tempfile::tempdir().unwrap();
-        let old = tempfile::Builder::new().tempfile_in(dir.path()).unwrap();
-        old.as_file().set_len(5_000).unwrap();
-        let old = old.into_temp_path().keep().unwrap();
+        let [old, new] = ["old", "new"].map(|name| dir.path().join(name));
+        fs::write(&old, vec![0; 5_000]).unwrap();
+        fs::write(&new, vec![0; 300]).unwrap();
         let delete = if cfg!(windows) { "del" } else { "rm" };
         let frees = vec![dir.path().to_path_buf(), old.clone()];
-        let fixed = Fixed { frees, ..shell(&format!("{delete} {}", old.display())) };
+        let fixed = Fixed { frees, ..shell(&format!("{delete} {}", old.display()), false) };
         assert_eq!(run_all(&[fixed], 1_000_000, &Progress::new()).bytes, 5_000);
-        assert_eq!(run_all(&[shell("exit 0")], 7, &Progress::new()).bytes, 7);
+    }
+
+    /// The uninstaller itself may be gone already.
+    #[test]
+    fn a_program_that_is_missing_is_named_in_both_languages() {
+        for interactive in [false, true] {
+            let mut fixed = shell("exit 0", interactive);
+            fixed.program = tempfile::tempdir().unwrap().path().join("gone.exe");
+            let why = run_one(&fixed, &Progress::new()).unwrap_err();
+            assert!(why.de.starts_with("Das Programm") && why.en.starts_with("The program"), "{why:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_due_restart_is_no_failure() {
+        assert!(run_one(&shell("exit 3010", false), &Progress::new()).is_ok());
     }
 }

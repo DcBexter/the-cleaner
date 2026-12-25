@@ -506,7 +506,7 @@ pub fn runs() -> Vec<Run> {
         };
         let entries: Vec<Entry> = ids.iter().filter_map(entry).collect();
         let (bytes, count) = entries.iter().fold((0, 0), |(bytes, count), e| (bytes + e.bytes, count + e.count));
-        Run { run, time, bytes, count, entries, undoable, undone }
+        Run { run, time, bytes, count, entries, undoable, undone, admin: false }
     };
     rows.iter().map(run).collect()
 }

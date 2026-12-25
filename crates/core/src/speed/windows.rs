@@ -590,7 +590,7 @@ mod tests {
         let solve = |id: &str| {
             let offer = super::super::finding(&Context::new(), id).unwrap_or_else(|| panic!("{id} is not offered"));
             let folder = tempfile::tempdir().unwrap();
-            let journal = crate::journal::Journal::new(folder.path().to_path_buf(), true);
+            let journal = crate::journal::Journal::at(folder.path().to_path_buf(), true);
             let report = crate::sweep(&[offer], &journal, &crate::Progress::new());
             assert!(report.open.is_empty(), "{report:?}");
             assert!(super::super::finding(&Context::new(), id).is_none(), "{id} is still offered");

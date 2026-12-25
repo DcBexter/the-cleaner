@@ -4,6 +4,7 @@ use super::reg::Key;
 use super::{Words, command, large};
 use crate::context::Context;
 use crate::finding::{Area, FileSet, Finding, Part, Plan, Risk, Way};
+use crate::sweep::tasks::Com;
 use crate::text::{Text, t};
 use rust_bausteine::files;
 use std::fs;
@@ -13,8 +14,8 @@ use std::sync::{OnceLock, mpsc};
 use std::thread;
 use std::time::Duration;
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CoUninitialize,
-    EOLE_AUTHENTICATION_CAPABILITIES, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
+    CLSCTX_INPROC_SERVER, CoCreateInstance, CoSetProxyBlanket, EOLE_AUTHENTICATION_CAPABILITIES,
+    RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
 };
 use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Variant::VARIANT;
@@ -319,22 +320,19 @@ pub(crate) fn in_time<T: Send + 'static>(ask: impl FnOnce() -> Option<T> + Send 
 
 const PATIENCE_MS: i32 = 1500;
 
-/// Only for a thread that has not used COM before.
 pub(crate) fn ask_wmi(namespace: &str, class: &str, property: &str) -> Option<u64> {
-    // SAFETY: nothing is passed. It is ended below.
-    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().ok()?;
-    let answer = query_wmi(namespace, class, property);
-    // SAFETY: belongs to the start above. Everything created with it is gone, `query_wmi` has returned.
-    unsafe { CoUninitialize() };
-    answer.ok()?
+    let _com = Com::start();
+    // An error holds an object of WMI too. It has to go right here: the end of COM unloads the library it lives in, and
+    // letting go of it afterwards crashes the whole program.
+    query_wmi(namespace, class, property).ok()?
 }
 
 fn query_wmi(namespace: &str, class: &str, property: &str) -> windows::core::Result<Option<u64>> {
     const WIN_NT: u32 = 10;
     let query = BSTR::from(format!("SELECT {property} FROM {class}"));
     let property: Vec<u16> = property.encode_utf16().chain([0]).collect();
-    // SAFETY: COM runs on this thread, see the caller. All texts live during their call, `rows`, `got` and `value` are
-    // valid memory for the results.
+    // SAFETY: COM runs on this thread until the caller has let go of everything from here. All texts live during their
+    // call, `rows`, `got` and `value` are valid memory for the results.
     unsafe {
         let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)?;
         let nothing = BSTR::new();
@@ -410,6 +408,8 @@ mod tests {
         for folder in [&locked, &empty] {
             fs::create_dir(folder).unwrap();
         }
+        let file = tempfile::Builder::new().tempfile_in(&locked).unwrap();
+        file.as_file().set_len(5_000).unwrap();
         assert!(previous_windows(dir.path()).is_none(), "known to be empty");
         let icacls = |right: &str| {
             let limits = crate::run::Limits { timeout: Duration::from_secs(20), max_output: 0 };
@@ -422,8 +422,10 @@ mod tests {
         let found = setup_files(dir.path());
         icacls("/remove:d");
         let found = found.expect("the folder is there");
-        assert_eq!(found.bytes, 0);
-        assert!(found.what.en.ends_with("Windows only tells administrators how large they are"));
+        let unknown = found.what.en.ends_with("Windows only tells administrators how large they are");
+        // An administrator may have the right for backups switched on. It opens every folder, and then the size is known.
+        let known = found.bytes == 5_000 && crate::context::is_elevated();
+        assert!(if unknown { found.bytes == 0 } else { known }, "{} bytes: {}", found.bytes, found.what.en);
     }
 
     #[test]
@@ -433,8 +435,37 @@ mod tests {
         // SAFETY: `memory` is valid memory and `dwLength` holds its size.
         unsafe { GlobalMemoryStatusEx(&mut memory) }.unwrap();
         assert_eq!(kb, Some(memory.ullTotalPhys / 1024));
+    }
+
+    /// Each of these once ended the whole program. It only shows when no other thread uses COM at that moment, so a
+    /// process of its own asks.
+    #[test]
+    fn an_error_of_wmi_is_no_answer_and_no_crash() {
+        let limits = crate::run::Limits { timeout: Duration::from_secs(60), max_output: 1 << 16 };
+        for name in ["no_class", "no_property", "no_namespace"] {
+            let args = ["--ignored", "--exact", &format!("system::os::tests::wmi_alone_{name}")];
+            let out = crate::run::run(&std::env::current_exe().unwrap(), &args, limits, &AtomicBool::new(false));
+            let out = out.unwrap();
+            assert!(out.success() && out.stdout.contains("1 passed"), "{name}: {:?}", out.code);
+        }
+    }
+
+    #[test]
+    #[ignore = "started by the test above, alone"]
+    fn wmi_alone_no_class() {
         assert_eq!(in_time(|| ask_wmi(r"ROOT\CIMV2", "Win32_SurelyNotHere", "X")), None);
-        println!("delivery optimisation: {:?} bytes", delivery_size());
+    }
+
+    #[test]
+    #[ignore = "started by the test above, alone"]
+    fn wmi_alone_no_property() {
+        assert_eq!(in_time(|| ask_wmi(r"ROOT\CIMV2", "Win32_OperatingSystem", "SurelyNotHere")), None);
+    }
+
+    #[test]
+    #[ignore = "started by the test above, alone"]
+    fn wmi_alone_no_namespace() {
+        assert_eq!(in_time(|| ask_wmi(r"ROOT\SurelyNotHere", "Win32_OperatingSystem", "X")), None);
     }
 
     #[test]
