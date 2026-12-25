@@ -3874,6 +3874,66 @@ why = ["Sendet nur Daten an Microsoft. Windows läuft ohne sie gleich gut.", "On
 source = "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization"
 
 [[entry]]
+match = '\Microsoft\Windows\Flighting\FeatureConfig\UsageData*'
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Hält fest, welche neuen Funktionen von Windows benutzt werden", "Records which new features of Windows are used"]
+why = ["Sammelt nur Daten für Microsoft. Windows läuft ohne sie gleich gut.", "Only collects data for Microsoft. Windows runs just as well without it."]
+source = "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization"
+
+[[entry]]
+match = '\Microsoft\Windows\Flighting\FeatureConfig\BootstrapUsageDataReporting'
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Hält fest, welche neuen Funktionen von Windows benutzt werden", "Records which new features of Windows are used"]
+why = ["Sammelt nur Daten für Microsoft. Windows läuft ohne sie gleich gut.", "Only collects data for Microsoft. Windows runs just as well without it."]
+source = "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization"
+
+[[entry]]
+match = '\Microsoft\Windows\Sustainability\SustainabilityTelemetry'
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Sammelt Nutzungsdaten zum Stromsparen", "Collects usage data about saving energy"]
+why = ["Sammelt nur Daten für Microsoft. Windows läuft ohne sie gleich gut.", "Only collects data for Microsoft. Windows runs just as well without it."]
+source = "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization"
+
+[[entry]]
+match = '\Microsoft\Windows\PerformanceTrace\ShowFeedbackToast'
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Bittet um eine Rückmeldung zur Geschwindigkeit von Windows", "Asks for feedback about the speed of Windows"]
+why = ["Ohne sie fragt Windows nicht mehr nach.", "Without it Windows no longer asks."]
+source = "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization"
+
+[[entry]]
+match = '\Microsoft\Windows\Application Experience\MareBackup'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Merkt sich Ihre Programme für die Sicherung von Windows", "Keeps a list of your programs for the backup of Windows"]
+source = "https://learn.microsoft.com/en-us/windows/configuration/windows-backup/"
+
+[[entry]]
+match = '\Microsoft\Windows\Application Experience\StartupAppTask'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Meldet, wenn sehr viele Programme von selbst starten", "Tells you when very many programs start by themselves"]
+source = "https://learn.microsoft.com/en-us/previous-versions/windows-server/it-pro/windows-server-2019/remote/remote-desktop-services/rds-vdi-recommendations-2004"
+
+[[entry]]
+match = '\Microsoft\Windows\DiskFootprint\Diagnostics'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Misst, wie viel Programme auf dem Laufwerk lesen und schreiben", "Measures how much programs read and write on the drive"]
+source = "https://learn.microsoft.com/en-us/previous-versions/windows-server/it-pro/windows-server-2019/remote/remote-desktop-services/rds-vdi-recommendations-2004"
+
+[[entry]]
 match = '\Microsoft\Windows\Feedback\Siuf\*'
 os = "windows"
 kind = "task"
@@ -4129,7 +4189,7 @@ match = '\Microsoft\Windows\Device Information\*'
 os = "windows"
 kind = "task"
 advice = "keep"
-what = ["Stellt fest, welche Updates zum Gerät passen", "Finds out which updates fit the device"]
+what = ["Sendet Angaben zum Gerät an Microsoft, damit passende Updates kommen", "Sends facts about the device to Microsoft, so that fitting updates come"]
 source = "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization"
 
 [[entry]]
@@ -4417,7 +4477,7 @@ match = '\Microsoft\Windows\PerformanceTrace\*'
 os = "windows"
 kind = "task"
 advice = "keep"
-what = ["Meldet sich, wenn Windows langsam war", "Speaks up when Windows was slow"]
+what = ["Zeigt einen Hinweis, wenn jemand die Leistung aufzeichnet", "Shows a notice when somebody records the performance"]
 source = "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization"
 
 [[entry]]
@@ -4610,7 +4670,7 @@ match = '\Microsoft\Windows\Sustainability\*'
 os = "windows"
 kind = "task"
 advice = "keep"
-what = ["Holt Updates, wenn gerade viel sauberer Strom da ist", "Fetches updates when there is much clean power"]
+what = ["Fragt ab, wann viel sauberer Strom da ist", "Asks when there is much clean power"]
 source = "https://learn.microsoft.com/en-us/windows/deployment/update/how-windows-update-works"
 
 [[entry]]

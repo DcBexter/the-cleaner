@@ -1,9 +1,10 @@
 //! What starts at sign-in: the Run keys, the startup folders and the apps from the store. On and off is kept beside
 //! them (`StartupApproved`, `State`), the entries themselves are never touched.
 
-use super::super::rules;
+use super::super::rules::{self, Rule};
 use super::key::{Key, Value, packaged, wide};
-use super::process::{Helpers, Processes, is_below};
+use super::owner::Owner;
+use super::process::{Helpers, Processes, is_below, same};
 use super::{Parts, known_folder, program_of};
 use crate::background::{Item, Kind};
 use crate::finding::{Change, RegData};
@@ -111,15 +112,26 @@ impl Entry {
         if self.file.as_deref().is_some_and(is_host) { Helpers::All } else { Helpers::SameFolder }
     }
 
-    /// Anybody can name an entry or a file after a program that has to stay. Only what lies in a folder for programs
-    /// and was put there by an administrator is the one it says, or an entry that only administrators can make.
-    fn is_sure(&self, parts: &Parts) -> bool {
-        let file = self.file.as_deref().filter(|file| !is_host(file));
-        let named = |file: &Path| {
-            let name = file.file_name().unwrap_or_default().to_string_lossy();
-            rules::find(Kind::Autostart, &[&name]).is_some()
+    /// Is this what `rule` is about? Anybody can name an entry or a file after another program. So the rule has to be
+    /// the one for the file, not only for the name of the entry, and only administrators may change that file. An entry
+    /// that only administrators can make needs none of this.
+    fn is_sure(&self, rule: &Rule, parts: &Parts) -> bool {
+        let of_file = |file: &Path| {
+            let [name, stem] =
+                [file.file_name(), file.file_stem()].map(|name| name.unwrap_or_default().to_string_lossy());
+            rules::find(Kind::Autostart, &[&name, &stem]).is_some_and(|other| std::ptr::eq(other, rule))
         };
-        self.key.starts_with("hklm:") || file.is_some_and(|file| named(file) && parts.by_admins(file))
+        // Windows alone puts apps there, checks their maker before, and does not even let others read its rights.
+        let of_app = |folder: &Path| {
+            let name = folder.file_name().unwrap_or_default().to_string_lossy();
+            let apps = folder
+                .parent()
+                .is_some_and(|apps| parts.programs.iter().any(|programs| same(apps, &programs.join("WindowsApps"))));
+            apps && belongs_to(&name, &self.name) && Owner::named(folder) != Owner::Other
+        };
+        self.key.starts_with("hklm:")
+            || self.file.as_deref().is_some_and(|file| of_file(file) && parts.by_admins(file))
+            || self.folder.as_deref().is_some_and(of_app)
     }
 
     /// The processes that run because of this entry.
@@ -148,13 +160,15 @@ impl Entry {
         let path = self.file.as_deref().or(self.folder.as_deref());
         let about = path.map(|path| parts.files.about(path)).unwrap_or_default();
         let file_name = self.file.as_deref().and_then(Path::file_name).map(|name| name.to_string_lossy());
-        let names = [Some(self.name.as_str()), file_name.as_deref(), self.starts.as_deref()];
+        // The file first: its name is harder to make up than the one of the entry.
+        let names = [file_name.as_deref(), Some(self.name.as_str()), self.starts.as_deref()];
         let names: Vec<&str> = names.into_iter().flatten().collect();
         // A tool of Windows says nothing about what it is used for here, the name of the entry does.
         let described = about.description.filter(|_| !self.file.as_deref().is_some_and(|f| parts.in_windows(f)));
         let title = self.title.clone().or(described).unwrap_or_else(|| self.name.clone());
+        let rule = rules::find(Kind::Autostart, &names);
         let item = Item::new(Kind::Autostart, &self.key, Text::same(title));
-        let mut item = item.known(rules::find(Kind::Autostart, &names), || self.is_sure(parts));
+        let mut item = item.known(rule, || rule.is_some_and(|rule| self.is_sure(rule, parts)));
         item.publisher = about.company.filter(|_| !self.file.as_deref().is_some_and(is_host));
         item.path = path.map(Path::to_owned);
         item.on = self.on;
@@ -272,13 +286,17 @@ fn apps() -> Vec<Entry> {
     out
 }
 
-/// Name and folder of an installed app. A family is `Name_Maker`, its package `Name_1.2.3.4_x64__Maker`.
+/// Is this a package of the family? A family is `Name_Maker`, its package `Name_1.2.3.4_x64__Maker`. Languages and scales
+/// are packages too, they have something between the last two `_`.
+fn belongs_to(package: &str, family: &str) -> bool {
+    let Some((name, maker)) = family.rsplit_once('_') else { return false };
+    package.split('_').next() == Some(name) && package.strip_suffix(maker).is_some_and(|rest| rest.ends_with("__"))
+}
+
+/// Name and folder of an installed app.
 fn app(family: &str, packages: &Key, installed: &[String]) -> Option<(Option<String>, PathBuf)> {
-    let (name, maker) = family.rsplit_once('_')?;
-    // Languages and scales are packages too. They have something between the last two `_`.
-    let end = format!("__{maker}");
-    let of_family = |full: &&String| full.split('_').next() == Some(name) && full.ends_with(&end);
-    installed.iter().filter(of_family).find_map(|full| {
+    let (name, _) = family.rsplit_once('_')?;
+    installed.iter().filter(|full| belongs_to(full, family)).find_map(|full| {
         let package = packages.sub(full)?;
         let folder = PathBuf::from(package.text("PackageRootFolder")?);
         let title = package.text("DisplayName").and_then(|title| packaged(full, &title));
@@ -339,13 +357,39 @@ mod tests {
             assert_eq!((item.advice, &item.locked, &item.what), (Advice::Unknown, &None, &None), "{name} {line}");
             assert!(item.why.is_some(), "says why it is not taken for the real one");
         }
+        // A program that is known itself is not taken for what the entry is called.
+        let line = r#""C:\Program Files\Focusrite\Drivers\Focusrite Notifier.exe" --gpu-launcher=x"#;
+        let item = entry("hkcu:Run:x", "BraveSoftware Update", line, &parts).item(&parts);
+        assert!(item.locked.is_none() && item.what.unwrap().de.contains("Focusrite"));
+        let brave = rules::find(Kind::Autostart, &["BraveSoftware Update"]).unwrap();
         let real = r"%SystemRoot%\System32\SecurityHealthSystray.exe";
+        assert!(!entry("hkcu:Run:x", "BraveSoftware Update", real, &parts).is_sure(brave, &parts));
         for (key, line) in [("hkcu:Run:x", real), ("hklm:Run:x", real)] {
             // Servers do not have it, then only the entry of an administrator counts.
             if key.starts_with("hklm") || program_of(line, &parts).is_some_and(|file| file.is_file()) {
                 let item = entry(key, "x", line, &parts).item(&parts);
                 assert!(item.advice == Advice::Keep && item.locked.is_some(), "{key}");
             }
+        }
+    }
+
+    #[test]
+    fn a_name_alone_explains_nothing_for_sure() {
+        let cx = Context::new();
+        let parts = Parts::new(&cx);
+        let temp = tempfile::tempdir().unwrap();
+        let fake = format!("\"{}\"", temp.path().join("OneDrive.exe").display());
+        let what = |key: &str| entry(key, "x", &fake, &parts).item(&parts).what.unwrap();
+        assert!(what("hkcu:Run:x").de.starts_with("Dem Namen nach: "));
+        assert!(!what("hklm:Run:x").de.starts_with("Dem Namen nach: "), "only administrators can make this entry");
+    }
+
+    #[test]
+    fn a_package_belongs_to_one_family() {
+        let of = |package: &str| belongs_to(package, "Maker.App_abc");
+        assert!(of("Maker.App_1.2_x64__abc"));
+        for other in ["Maker.App_1.2_x64__xabc", "Maker.App_1.2_x64_de_abc", "Maker.Apps_1.2_x64__abc", "abc", ""] {
+            assert!(!of(other), "{other}");
         }
     }
 
@@ -379,7 +423,8 @@ mod tests {
 
     #[test]
     fn the_places_of_startup_are_on_the_list_of_sweep() {
-        for id in ["hkcu:Run:x", "hklm:Run:x", "hklm:Run32:x", "hkcu:StartupFolder:x.lnk", "hklm:StartupFolder:x.lnk"] {
+        let ids = ["hkcu:Run:x", "hklm:Run:x", "hklm:Run32:x", "hkcu:StartupFolder:x.lnk", "hklm:StartupFolder:x.lnk"];
+        for id in ids.into_iter().chain([r"app:Surely.Not_here\Task"]) {
             assert!(registry::allowed(&change(id, false).unwrap()).is_ok(), "{id}");
         }
     }

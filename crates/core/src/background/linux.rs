@@ -10,6 +10,7 @@ use super::{Advice, Item, Kind, not_by_itself, of_the_system, plain_list};
 use crate::context::Context;
 use crate::finding::Change;
 use crate::run::{self, Limits};
+use crate::sweep::units::{Asked, linked, unit_path};
 use crate::text::{Text, t};
 use makers::Makers;
 use serde::Deserialize;
@@ -161,8 +162,7 @@ const ONLY_HELPS: &[&str] = &[
 ];
 
 /// The units worth asking about, and which services run. `systemctl list-unit-files` knows this too, but takes over half
-/// a second, longer than everything else together. So the files are read here: what can be switched has an [Install]
-/// section. Links are other names of a unit, or block one.
+/// a second, longer than everything else together. So the files are read here.
 fn names(user: bool) -> Option<(HashSet<String>, HashSet<String>)> {
     #[derive(Deserialize)]
     struct Loaded {
@@ -177,19 +177,23 @@ fn names(user: bool) -> Option<(HashSet<String>, HashSet<String>)> {
     // Units made from a template (`x@y.service`) have no file of their own.
     let copies = loaded.into_iter().map(|one| one.unit).filter(|name| name.contains('@'));
 
-    let folders = systemctl(user, &["show", "--property=UnitPath"])?;
-    let folders = folders.trim().strip_prefix("UnitPath=")?.split_whitespace();
-    let files = folders.flat_map(|folder| fs::read_dir(folder).into_iter().flatten().flatten());
-    let files = files.filter(|file| file.file_type().is_ok_and(|kind| kind.is_file()));
-    let switchable = files.filter_map(|file| {
+    let switchable = switchable(unit_path(user).ok()?);
+    Some((switchable.into_iter().chain(copies).chain(running.iter().cloned()).collect(), running))
+}
+
+/// What can be switched has an [Install] section. Links are other names of a unit or block one, unless they lead to a
+/// file elsewhere: that is how one switches on a unit without copying it here.
+fn switchable(folders: &[PathBuf]) -> Vec<String> {
+    let files = folders.iter().flat_map(|folder| fs::read_dir(folder).into_iter().flatten().flatten());
+    let wanted = files.filter_map(|file| {
         let name = file.file_name().into_string().ok()?;
         let is_unit = [".service", ".timer", ".socket", ".path"].iter().any(|end| name.ends_with(end));
-        let wanted = is_unit
-            && !name.contains("@.")
-            && String::from_utf8_lossy(&read_entry(&file.path())?).contains("[Install]");
-        wanted.then_some(name)
+        let kind = file.file_type().ok().filter(|_| is_unit && !name.contains("@."))?;
+        let there = kind.is_file() || (kind.is_symlink() && linked(&file.path(), folders).is_some());
+        let text = there.then(|| read_entry(&file.path())).flatten()?;
+        String::from_utf8_lossy(&text).contains("[Install]").then_some(name)
     });
-    Some((switchable.chain(copies).chain(running.iter().cloned()).collect(), running))
+    wanted.collect()
 }
 
 fn runs(id: &str, active: &str, sub: &str) -> bool {
@@ -205,8 +209,15 @@ fn units(user: bool, makers: &Makers, found: &(dyn Fn(Item) + Sync)) -> Vec<Stri
     let mut args = vec!["show", PROPERTIES, "--"];
     args.extend(names.iter().map(String::as_str));
     let Some(text) = systemctl(user, &args) else { return Vec::new() };
+    let asked = Asked::new(&text, user);
     let mut groups = Vec::new();
     for (mut item, file, group) in items_of(&text, user, &running) {
+        // Nothing is offered that `sweep` refuses later.
+        if item.locked.is_none()
+            && let Some(Change::Unit { name, on, .. }) = change(&item.id, !item.on)
+        {
+            item.locked = asked.possible(&name, on).err();
+        }
         item.publisher = makers.of(&file);
         let Some(group) = group else {
             found(item);
@@ -227,7 +238,8 @@ fn items_of(text: &str, user: bool, running: &HashSet<String>) -> Vec<(Item, Pat
     let mut out = Vec::new();
     for (id, unit) in &units {
         let state = field(unit, "UnitFileState");
-        let switchable = matches!(state.as_str(), "enabled" | "disabled");
+        let off = matches!(state.as_str(), "disabled" | "linked");
+        let switchable = off || state == "enabled";
         // The manager of a user contains everything that user runs, and autostart files are listed on their own.
         let container = ["user@", "user-runtime-dir@"].iter().any(|start| id.starts_with(start));
         let shown = field(unit, "LoadState") == "loaded" && (switchable || running.contains(*id));
@@ -258,14 +270,14 @@ fn items_of(text: &str, user: bool, running: &HashSet<String>) -> Vec<(Item, Pat
         item.what = Some(t(&named(&what.de), &named(&what.en)));
         item.path = program.map(PathBuf::from);
         item.program = id.split(['.', '@']).next().map(str::to_lowercase);
-        item.on = !matches!(state.as_str(), "disabled" | "transient" | "");
+        item.on = !off && !matches!(state.as_str(), "transient" | "");
         item.running = running.contains(*id);
         item.admin = !user;
         let early = ["Before", "WantedBy", "RequiredBy"]
             .iter()
             .any(|when| field(unit, when).split_whitespace().any(|target| FOUNDATION.contains(&target)));
         let unknown = rule.is_none() && !user && early;
-        if state == "disabled" && (unknown || item.advice == Advice::Keep) {
+        if off && (unknown || item.advice == Advice::Keep) {
             item.locked = None;
             if !ONLY_HELPS.contains(id) {
                 (item.advice, item.why) = (Advice::Unknown, None);
@@ -282,7 +294,7 @@ fn items_of(text: &str, user: bool, running: &HashSet<String>) -> Vec<(Item, Pat
                 "Starts before the network or the drives. Without it the computer may be out of reach after the restart.",
             ));
         }
-        if state == "disabled" && item.advice == Advice::Off {
+        if off && item.advice == Advice::Off {
             item.locked =
                 Some(t("Ist schon aus, mehr ist nicht nötig.", "Is off already, there is nothing left to do."));
         }
@@ -309,11 +321,11 @@ fn items_of(text: &str, user: bool, running: &HashSet<String>) -> Vec<(Item, Pat
 
 fn lock(state: &str, on: bool, needed_by: &[&str]) -> Option<Text> {
     Some(match state {
-        "enabled" | "disabled" if on && !needed_by.is_empty() => {
+        "enabled" if on && !needed_by.is_empty() => {
             let names = plain_list(needed_by);
             t(&format!("Wird gebraucht von: {names}"), &format!("Is needed by: {names}"))
         }
-        "enabled" | "disabled" => return None,
+        "enabled" | "disabled" | "linked" => return None,
         "enabled-runtime" | "transient" => {
             t("Gibt es nur bis zum nächsten Neustart.", "Exists only until the next restart.")
         }
@@ -793,6 +805,41 @@ mod tests {
         let (timer, _) = one("fstrim.timer");
         assert!(timer.kind == Kind::Task && !timer.running && timer.locked.is_some());
         assert_eq!(change(&cups.id, false), Some(Change::Unit { name: "cups.service".into(), user: false, on: false }));
+    }
+
+    #[test]
+    fn a_unit_that_is_only_linked_does_not_hide() {
+        let dir = tempfile::tempdir().unwrap();
+        let [units, more, away] = ["units", "more", "away"].map(|name| dir.path().join(name));
+        for folder in [&units, &more, &away] {
+            fs::create_dir(folder).unwrap();
+        }
+        // Kept open until the end, then they go with the folder.
+        let file = |folder: &Path, name: &str, text: &str| {
+            let mut file = tempfile::Builder::new().prefix(name).rand_bytes(0).tempfile_in(folder).unwrap();
+            file.write_all(text.as_bytes()).unwrap();
+            file
+        };
+        let text = "[Timer]\nOnCalendar=daily\n[Install]\nWantedBy=timers.target\n";
+        let _files = [
+            file(&units, "own.timer", text),
+            file(&more, "real.timer", text),
+            file(&away, "backup.timer", text),
+            file(&units, "static.service", "[Service]\n"),
+        ];
+        let link = |target: &Path, name: &str| std::os::unix::fs::symlink(target, units.join(name)).unwrap();
+        link(&away.join("backup.timer"), "backup.timer");
+        link(&more.join("real.timer"), "alias.timer");
+        link(Path::new("own.timer"), "second.timer");
+        link(Path::new("/dev/null"), "masked.timer");
+        link(Path::new("/surely/not/here.timer"), "dead.timer");
+        let mut names = switchable(&[units, more]);
+        names.sort();
+        assert_eq!(names, ["backup.timer", "own.timer", "real.timer"]);
+
+        let shown = unit("backup.timer", "Names=backup.timer\nUnitFileState=linked");
+        let (item, ..) = items_of(&shown, false, &HashSet::new()).remove(0);
+        assert!(!item.on && item.locked.is_none(), "its file lies elsewhere, and nothing starts it");
     }
 
     fn unit(id: &str, more: &str) -> String {

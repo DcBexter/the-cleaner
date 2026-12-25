@@ -11,6 +11,7 @@ mod system;
 
 use crate::context::Context;
 use crate::finding::{Area, Finding, Plan, Risk};
+use crate::sweep;
 use crate::text::{Text, t};
 use rules::Rule;
 use serde::Serialize;
@@ -94,10 +95,12 @@ impl Item {
     }
 
     /// Takes over what the list says. What it wants to keep is locked, but only when `is_sure` that this is really what
-    /// it is called: otherwise malware would only need the right name to stay.
+    /// it is called: otherwise malware would only need the right name to stay. Anything else is only explained by its
+    /// name then, and says so.
     fn known(mut self, rule: Option<&Rule>, is_sure: impl FnOnce() -> bool) -> Self {
         let Some(rule) = rule else { return self };
-        if rule.advice == Advice::Keep && !is_sure() {
+        let is_sure = is_sure();
+        if rule.advice == Advice::Keep && !is_sure {
             self.why = Some(t(
                 "Heißt wie ein bekanntes Programm, das besser an bleibt. Hier könnte sich aber jedes Programm so \
                  nennen, deshalb lässt sich nicht sagen, ob es echt ist.",
@@ -107,15 +110,20 @@ impl Item {
             return self;
         }
         self.advice = rule.advice;
-        self.what = Some(rule.what.clone());
+        self.what = Some(match &rule.what {
+            what if is_sure => what.clone(),
+            Text { de, en } => t(&format!("Dem Namen nach: {de}"), &format!("Going by its name: {en}")),
+        });
         self.why = rule.why.clone();
         self.source = Some(rule.source.clone());
         if rule.advice == Advice::Keep {
-            self.locked = Some(rule.why.clone().unwrap_or_else(|| {
-                t(
+            self.locked = Some(rule.why.clone().unwrap_or_else(|| match self.kind {
+                // Windows has hundreds, and what would happen without each of them nobody has written down.
+                Kind::Task => of_the_system(),
+                _ => t(
                     "Wird für den Betrieb oder den Schutz gebraucht.",
                     "Is needed for running or protecting the computer.",
-                )
+                ),
             }));
         }
         self
@@ -152,12 +160,16 @@ pub fn list(cx: &Context, found: &(dyn Fn(Item) + Sync)) {
 /// Entries of `demo` lead nowhere.
 pub(crate) const DEMO: &str = "background:demo:";
 
-/// The change that switches it, for `sweep`. `None` when it is locked or already so.
+/// The change that switches it, for `sweep`. `None` when it is locked or already so. It only happens as long as
+/// everything is as it is now.
 pub fn switch(item: &Item, on: bool) -> Option<Finding> {
     if item.locked.is_some() || item.on == on || item.kind == Kind::Process {
         return None;
     }
-    let changes = if item.id.starts_with(DEMO) { Vec::new() } else { vec![system::change(&item.id, on)?] };
+    let changes = match item.id.starts_with(DEMO) {
+        true => Vec::new(),
+        false => vec![sweep::if_still(system::change(&item.id, on)?, None).ok()?],
+    };
     let what = match (item.kind, on) {
         (Kind::Autostart, true) => t("Startet dann bei jedem Anmelden", "Then starts at every sign-in"),
         (Kind::Task, true) => t("Startet dann nach Zeitplan", "Then starts on schedule"),

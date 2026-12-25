@@ -12,7 +12,8 @@ use super::rules;
 use super::{Advice, Item, Kind, not_by_itself, of_the_system};
 use crate::context::Context;
 use crate::finding::{Change, Start};
-use crate::sweep::registry;
+use crate::sweep;
+use crate::sweep::tasks::Com;
 use crate::text::{Text, t};
 use key::Key;
 use owner::Owner;
@@ -23,7 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{OnceLock, mpsc};
 use std::thread;
 use std::time::Instant;
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
@@ -31,6 +32,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::GUID;
 
+/// Folders of a maker, or shared by many: only the next level names the program.
+const SHARED: &[&str] = &["common files", "google", "microsoft", "package cache", "windowsapps"];
 /// The virus scanners and firewalls that Windows knows of
 const GUARDS: &str = r"HKLM\SOFTWARE\Microsoft\Security Center\Provider";
 
@@ -38,7 +41,8 @@ const GUARDS: &str = r"HKLM\SOFTWARE\Microsoft\Security Center\Provider";
 struct Parts<'a> {
     cx: &'a Context,
     windows: PathBuf,
-    /// The folders for programs of 64 and 32 bits. Without administrator rights nobody writes there.
+    /// The folders for programs of 64 and 32 bits. Without administrator rights nobody puts something there, but setup
+    /// programs may leave their own folder open.
     programs: Vec<PathBuf>,
     /// Folders whose subfolders are programs, longest first
     homes: Vec<PathBuf>,
@@ -71,8 +75,8 @@ impl<'a> Parts<'a> {
         is_below(file, &self.windows)
     }
 
-    /// Lies in a folder for programs, and an administrator put it there. The place alone is not enough, some folders of
-    /// Windows are open to everybody.
+    /// Lies in a folder for programs, and only administrators can have put it there. The place alone is not enough, some
+    /// folders of Windows and of programs are open to everybody.
     fn by_admins(&self, file: &Path) -> bool {
         (self.in_windows(file) || self.programs.iter().any(|programs| is_below(file, programs)))
             && Owner::of_file(file) != Owner::Other
@@ -155,17 +159,20 @@ impl<'a> Parts<'a> {
         let Some(home) = self.homes.iter().find(|home| is_below(folder, home) && !same(folder, home)) else {
             return Some(lower(folder));
         };
-        let mut below = folder.components().skip(home.components().count());
-        let first = below.next()?.as_os_str().to_string_lossy().to_lowercase();
-        // Folders of a maker, or shared by many: the next level names the program.
-        let shared = ["common files", "google", "microsoft", "package cache", "windowsapps"].contains(&first.as_str());
-        let second = below.next().filter(|_| shared).map(|part| part.as_os_str().to_string_lossy().to_lowercase());
-        Some(match second {
-            // Folders of apps carry the version: name_1.2.3_x64__maker
-            Some(second) => second.split_once('_').map_or(second.as_str(), |(name, _)| name).to_owned(),
-            None => first,
-        })
+        let own = own_folder(folder, home)?;
+        let name = own.file_name()?.to_string_lossy().to_lowercase();
+        // Folders of apps carry the version: name_1.2.3_x64__maker
+        let version = name.split_once('_').filter(|_| own.components().count() > 1);
+        Some(version.map_or(name.as_str(), |(name, _)| name).to_owned())
     }
+}
+
+/// The part of `path` behind `home` that belongs to one program.
+fn own_folder(path: &Path, home: &Path) -> Option<PathBuf> {
+    let mut below = path.components().skip(home.components().count());
+    let first = below.next()?;
+    let is_shared = SHARED.iter().any(|shared| first.as_os_str().eq_ignore_ascii_case(shared));
+    Some([first].into_iter().chain(below.next().filter(|_| is_shared)).collect())
 }
 
 fn windows_folder() -> PathBuf {
@@ -199,10 +206,9 @@ fn guards(parts: &Parts) -> Vec<(PathBuf, String)> {
             for file in ["PRODUCTEXE", "REPORTINGEXE"].iter().filter_map(|value| product.text(value)) {
                 let Some(file) = program_of(&file, parts) else { continue };
                 // C:\Program Files\Maker, and the same folder for programs of 32 bits
-                let below = |home: &PathBuf| is_below(&file, home).then_some(home.components().count());
-                let Some(depth) = parts.programs.iter().find_map(below) else { continue };
-                let Some(maker) = file.components().nth(depth) else { continue };
-                out.extend(parts.programs.iter().map(|programs| (programs.join(maker), name.clone())));
+                let home = parts.programs.iter().find(|home| is_below(&file, home));
+                let Some(maker) = home.and_then(|home| own_folder(&file, home)) else { continue };
+                out.extend(parts.programs.iter().map(|programs| (programs.join(&maker), name.clone())));
             }
         }
     }
@@ -215,26 +221,6 @@ fn unsure() -> Text {
         "Die Programmdatei antwortet gerade nicht, oft prüft sie der Virenschutz. Laden Sie die Liste gleich noch einmal.",
         "The program file does not answer right now, often the virus scanner checks it. Load the list again in a moment.",
     )
-}
-
-/// COM for this thread. Goes last, after everything that was created with it.
-struct Com(bool);
-
-impl Com {
-    fn start() -> Self {
-        // SAFETY: nothing is passed. If the thread already runs COM another way that is fine too, then it is not ours
-        // to end.
-        Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
-    }
-}
-
-impl Drop for Com {
-    fn drop(&mut self) {
-        if self.0 {
-            // SAFETY: belongs to the successful start above, on the same thread.
-            unsafe { CoUninitialize() };
-        }
-    }
 }
 
 pub(super) fn list(cx: &Context, found: &(dyn Fn(Item) + Sync)) {
@@ -254,9 +240,9 @@ pub(super) fn list(cx: &Context, found: &(dyn Fn(Item) + Sync)) {
         }
         // Nothing is offered that `sweep` refuses later.
         if item.locked.is_none()
-            && let Some(change @ Change::RegSet { .. }) = change(&item.id, !item.on)
+            && let Some(change) = change(&item.id, !item.on)
         {
-            item.locked = registry::allowed(&change).err();
+            item.locked = sweep::possible(&change).err();
         }
         found(item);
     };
@@ -557,5 +543,9 @@ mod tests {
         parts.guards = vec![(parts.programs[0].join("Maker"), "Guard".into())];
         assert_eq!(parts.guard(&parts.programs[0].join(r"maker\Guard 1\a.exe")), Some("Guard"));
         assert_eq!(parts.guard(Path::new(r"C:\Users\x\Maker\a.exe")), None);
+        // Half of all makers put something into this folder.
+        let of = |file: &str| own_folder(&parts.programs[0].join(file), &parts.programs[0]);
+        assert_eq!(of(r"Common Files\Maker\Platform\a.exe"), Some(PathBuf::from(r"Common Files\Maker")));
+        assert_eq!(of(r"Maker\Platform\a.exe"), Some(PathBuf::from("Maker")));
     }
 }

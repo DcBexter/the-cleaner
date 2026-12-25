@@ -5,9 +5,10 @@ use super::autostart::is_host;
 use super::key::wide;
 use super::owner::Owner;
 use super::process::Usage;
-use super::{Com, Parts, program_of, unsure};
+use super::{Parts, program_of, unsure};
 use crate::background::{Advice, Item, Kind, of_the_system};
 use crate::context::is_elevated;
+use crate::sweep::tasks::{Com, connect};
 use crate::text::Text;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -21,10 +22,9 @@ use windows::Win32::Security::{
     TOKEN_DUPLICATE, TOKEN_QUERY,
 };
 use windows::Win32::Storage::FileSystem::FILE_GENERIC_WRITE;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::TaskScheduler::{
     IExecAction, IRegisteredTask, ITaskService, TASK_ACTION_EXEC, TASK_ACTION_TYPE, TASK_ENUM_HIDDEN,
-    TASK_STATE_RUNNING, TaskScheduler,
+    TASK_STATE_RUNNING,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::System::Variant::VARIANT;
@@ -74,16 +74,6 @@ pub(super) fn report(
             });
         }
     });
-}
-
-fn connect() -> Result<ITaskService> {
-    // SAFETY: COM runs on this thread. Empty values mean this computer and this user.
-    unsafe {
-        let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
-        let none = VARIANT::default();
-        service.Connect(&none, &none, &none, &none)?;
-        Ok(service)
-    }
 }
 
 fn now_running(service: &ITaskService) -> Result<Vec<Running>> {

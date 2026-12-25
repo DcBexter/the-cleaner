@@ -1,6 +1,7 @@
 //! Who owns a file or a task. A program without administrator rights cannot make them the owner of anything, so this
 //! tells what it cannot have put there itself, whatever name it gave it.
 
+use crate::sweep::rights;
 use std::path::Path;
 use windows::Win32::Foundation::{ERROR_SUCCESS, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT};
@@ -12,7 +13,7 @@ pub(super) enum Owner {
     /// The installer of Windows itself. Setup programs of others are only administrators.
     Windows,
     Admins,
-    /// A user, or it cannot be told
+    /// A user, or others may change it, or it cannot be told
     Other,
 }
 
@@ -26,7 +27,17 @@ impl Owner {
         }
     }
 
+    /// Some setup programs let everybody write into their folder. Then the owner says nothing: a file keeps him when
+    /// somebody else fills it with something new. Windows itself leaves none of its files open.
     pub(super) fn of_file(file: &Path) -> Self {
+        match Self::named(file) {
+            Self::Admins if !rights::only_admins(file).unwrap_or(false) => Self::Other,
+            owner => owner,
+        }
+    }
+
+    /// The owner alone, whoever else may write there.
+    pub(super) fn named(file: &Path) -> Self {
         let name = HSTRING::from(file);
         let mut owner = PSID::default();
         let mut descriptor = PSECURITY_DESCRIPTOR::default();
@@ -62,14 +73,41 @@ impl Owner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::is_elevated;
+    use crate::run::{Limits, run};
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
 
     #[test]
     fn a_file_of_windows_is_told_from_one_of_the_user() {
         assert_eq!(Owner::of_file(Path::new(r"C:\Windows\System32\cmd.exe")), Owner::Windows);
         assert_eq!(Owner::of_file(Path::new(r"C:\Surely not here")), Owner::Other);
+        // With administrator rights Windows decides whether a new file belongs to the user or to all administrators.
         let own = tempfile::tempdir().unwrap();
-        // On the runners the tests have administrator rights, then their files belong to the administrators.
-        assert_eq!(Owner::of_file(own.path()) == Owner::Admins, crate::context::is_elevated());
+        let owner = Owner::of_file(own.path());
+        assert!(owner == Owner::Other || (owner == Owner::Admins && is_elevated()), "{owner:?}");
+    }
+
+    /// As in the folders of some games. Only administrators can give a file away, so this needs a runner of GitHub.
+    #[test]
+    fn a_file_of_administrators_that_everybody_may_write_proves_nothing() {
+        if !is_elevated() {
+            return;
+        }
+        let folder = rights::test_dir();
+        let file = tempfile::NamedTempFile::new_in(folder.path()).unwrap().into_temp_path();
+        let icacls = |args: &[&str]| {
+            let limits = Limits { timeout: Duration::from_secs(60), max_output: 64 * 1024 };
+            let args = [&[file.to_str().unwrap()], args].concat();
+            let out =
+                run(Path::new(r"C:\Windows\System32\icacls.exe"), &args, limits, &AtomicBool::new(false)).unwrap();
+            assert!(out.success(), "{}", out.stdout);
+        };
+        icacls(&["/setowner", "*S-1-5-32-544"]);
+        icacls(&["/inheritance:r", "/grant", "*S-1-5-32-544:F"]);
+        assert_eq!(Owner::of_file(&file), Owner::Admins);
+        icacls(&["/grant", "*S-1-5-32-545:M"]);
+        assert_eq!((Owner::named(&file), Owner::of_file(&file)), (Owner::Admins, Owner::Other));
     }
 
     #[test]

@@ -316,6 +316,46 @@ mod linux {
         fs::remove_file(folder.join(&name)).unwrap();
         fs::remove_file(folder.join(&also)).unwrap();
         call("/usr/bin/systemctl", &[scope, "daemon-reload"]);
+        linked_unit(folder, user);
+    }
+
+    /// Its file lies elsewhere. Then `systemctl disable` also takes out the link by which systemd knows the unit.
+    fn linked_unit(folder: &Path, user: bool) {
+        let stem = unique().to_lowercase().replace(' ', "-");
+        let [name, service] = ["timer", "service"].map(|ending| format!("{stem}.{ending}"));
+        let scope = if user { "--user" } else { "--system" };
+        // Not in /tmp: systemd forgets links to there.
+        let away = std::env::home_dir().unwrap().join(&stem);
+        fs::create_dir(&away).unwrap();
+        fs::write(away.join(&service), "[Service]\nExecStart=/opt/surely-not-here/x\n").unwrap();
+        fs::write(away.join(&name), "[Timer]\nOnCalendar=yearly\n[Install]\nWantedBy=timers.target\n").unwrap();
+        for file in [&service, &name] {
+            call("/usr/bin/systemctl", &[scope, "link", away.join(file).to_str().unwrap()]);
+        }
+        let state = || links(folder, &stem);
+        assert_eq!(state().len(), 2);
+        let listed = || {
+            let found = std::sync::Mutex::new(None);
+            crate::background::list(&context::Context::new(), &|item| {
+                if item.id.ends_with(&format!(":{name}")) {
+                    *found.lock().unwrap() = Some((item.on, item.locked));
+                }
+            });
+            found.into_inner().unwrap()
+        };
+        assert_eq!(listed(), Some((false, None)), "linked, but off");
+        there_and_back(Change::Unit { name: name.clone(), user, on: true }, state);
+        call("/usr/bin/systemctl", &[scope, "enable", &name]);
+        assert_eq!((state().len(), listed()), (3, Some((true, None))));
+        there_and_back(Change::Unit { name: name.clone(), user, on: false }, state);
+        // Switched off for good, and on again without the history.
+        crate::sweep::units::switch(&name, user, false).unwrap();
+        assert_eq!((state().len(), listed()), (2, Some((false, None))));
+        crate::sweep::units::switch(&name, user, true).unwrap();
+        assert_eq!((state().len(), listed()), (3, Some((true, None))));
+        call("/usr/bin/systemctl", &[scope, "disable", &name, &service]);
+        fs::remove_dir_all(&away).unwrap();
+        call("/usr/bin/systemctl", &[scope, "daemon-reload"]);
     }
 
     /// Packages switch the units of users on for all of them, where only root can remove the links.

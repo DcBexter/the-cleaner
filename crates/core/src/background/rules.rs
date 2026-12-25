@@ -135,6 +135,27 @@ mod tests {
         }
     }
 
+    /// What Windows itself says these tasks are for: telemetry. That is nothing a computer needs.
+    #[cfg(windows)]
+    #[test]
+    fn tasks_that_only_collect_are_not_called_needed() {
+        for name in [
+            r"Sustainability\SustainabilityTelemetry",
+            r"Flighting\FeatureConfig\UsageDataReporting",
+            r"Flighting\FeatureConfig\UsageDataFlushing",
+            r"Flighting\FeatureConfig\BootstrapUsageDataReporting",
+            r"PerformanceTrace\ShowFeedbackToast",
+            r"Feedback\Siuf\DmClient",
+        ] {
+            let rule = find(Kind::Task, &[&format!(r"\Microsoft\Windows\{name}")]).unwrap();
+            assert_eq!(rule.advice, Advice::Optional, "{name}");
+        }
+        for name in [r"Sustainability\PowerGridForecastTask", r"Flighting\FeatureConfig\ReconcileFeatures"] {
+            let rule = find(Kind::Task, &[&format!(r"\Microsoft\Windows\{name}")]).unwrap();
+            assert_eq!(rule.advice, Advice::Keep, "{name}");
+        }
+    }
+
     #[test]
     fn a_whole_name_is_stronger_than_a_pattern_and_case_does_not_matter() {
         let (kind, name) = if cfg!(windows) { (Kind::Service, "sYsMain") } else { (Kind::Service, "Cron.service") };

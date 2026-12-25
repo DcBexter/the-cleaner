@@ -7,8 +7,7 @@ pub(super) use win::{definition, is_on, may_switch, remove, restore, switch};
 
 /// COM for a thread, for everybody who needs it.
 #[cfg(windows)]
-#[allow(unused_imports, reason = "background and orphans talk to COM as well")]
-pub(crate) use win::Com;
+pub(crate) use win::{Com, connect};
 
 /// Tasks of Windows itself that may be switched off: they only collect and send. Everything else below
 /// `\Microsoft\Windows\` stays. `*` as in [`crate::finding::wildcard`].
@@ -19,6 +18,10 @@ const OPTIONAL: &[&str] = &[
     r"\Microsoft\Windows\Autochk\Proxy",
     r"\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector",
     r"\Microsoft\Windows\Feedback\Siuf\*",
+    r"\Microsoft\Windows\Flighting\FeatureConfig\BootstrapUsageDataReporting",
+    r"\Microsoft\Windows\Flighting\FeatureConfig\UsageData*",
+    r"\Microsoft\Windows\PerformanceTrace\ShowFeedbackToast",
+    r"\Microsoft\Windows\Sustainability\SustainabilityTelemetry",
     r"\Microsoft\Windows\Windows Error Reporting\QueueReporting",
     r"\Microsoft\Windows\Power Efficiency Diagnostics\AnalyzeSystem",
     r"\Microsoft\Windows\Maintenance\WinSAT",
@@ -116,7 +119,7 @@ mod win {
         }
     }
 
-    fn connect() -> windows::core::Result<ITaskService> {
+    pub(crate) fn connect() -> windows::core::Result<ITaskService> {
         // SAFETY: COM runs on this thread. Empty values mean this computer and this user.
         unsafe {
             let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
@@ -146,7 +149,18 @@ mod win {
     }
 
     pub(crate) fn may_switch(path: &str) -> Result<(), Text> {
-        check(path, false)
+        // SAFETY: `task` is a task of the scheduler, valid during the call.
+        let owner = |task: &IRegisteredTask| unsafe { task.GetSecurityDescriptor(1) }.map_err(|e| failed(&e));
+        check(path, false).or_else(|why| match with(path, |task| Ok(is_of_a_user(&owner(task)?.to_string())))? {
+            Some(true) => Ok(()),
+            _ => Err(why),
+        })
+    }
+
+    /// Windows makes its tasks as an administrator or as itself. One that a user made has nothing to do with it, even
+    /// when it hides between them. `owner` is the short form, `O:` and an account.
+    fn is_of_a_user(owner: &str) -> bool {
+        ["O:S-1-5-21-", "O:S-1-12-1-"].iter().any(|user| owner.starts_with(user))
     }
 
     fn check(path: &str, remove: bool) -> Result<(), Text> {
@@ -163,7 +177,7 @@ mod win {
     }
 
     pub(crate) fn switch(path: &str, on: bool) -> Result<(), Text> {
-        check(path, false)?;
+        may_switch(path)?;
         // SAFETY: as above.
         with(path, |task| unsafe { task.SetEnabled(on.into()) }.map_err(|e| failed(&e)))?.ok_or_else(|| no_such(path))
     }
@@ -295,6 +309,14 @@ mod win {
         fn rights_from_the_folder_are_left_out() {
             let all = "O:BAG:SYD:AI(A;;FA;;;BA)(A;ID;0x1f019f;;;BA)(A;OICIID;FA;;;SY)(A;;FR;;;SY)";
             assert_eq!(own_rights(all), "O:BAG:SYD:AI(A;;FA;;;BA)(A;;FR;;;SY)");
+        }
+
+        #[test]
+        fn a_task_of_a_user_is_not_part_of_windows() {
+            assert!(is_of_a_user("O:S-1-5-21-1-2-3-1001") && is_of_a_user("O:S-1-12-1-1-2-3-4"));
+            for ours in ["O:BA", "O:SY", "O:LA", "O:S-1-5-80-1-2-3-4-5", ""] {
+                assert!(!is_of_a_user(ours), "{ours}");
+            }
         }
 
         /// Only reads. This task is part of every Windows.

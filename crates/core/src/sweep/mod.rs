@@ -15,11 +15,10 @@ mod services;
 #[cfg(test)]
 mod system_tests;
 pub(crate) mod tasks;
-mod units;
+pub(crate) mod units;
 
 #[cfg(test)]
 pub(crate) use changes::Before;
-#[allow(unused_imports, reason = "for orphans and background, which have to make their changes with it")]
 pub(crate) use changes::if_still;
 pub(crate) use changes::{Backup, undo};
 pub use changes::{possible, possible_trace};

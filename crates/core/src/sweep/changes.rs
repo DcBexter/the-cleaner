@@ -84,7 +84,6 @@ fn goes_unread(change: &Change) -> bool {
 
 /// The change under the condition that everything is still as it is now, and that `missing` is still missing. An error
 /// when it is not allowed anyway.
-#[allow(dead_code, reason = "the areas orphans and background make their changes with it")]
 pub(crate) fn if_still(change: Change, missing: Option<PathBuf>) -> Result<Change, Text> {
     let before = look(&change)?.ok_or_else(|| t("Hier ist nichts mehr zu tun", "There is nothing left to do here"))?;
     Ok(Change::IfStill { seen: state(&change, before), change: Box::new(change), missing })
