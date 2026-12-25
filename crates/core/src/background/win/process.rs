@@ -272,32 +272,32 @@ impl Files {
     }
 }
 
-fn about(file: &Path) -> About {
+/// The version information of a program file
+fn version(file: &Path) -> Option<Vec<u32>> {
     let name = wide(&file.to_string_lossy());
     // SAFETY: `name` ends with zero and lives during the call.
     let size = unsafe { GetFileVersionInfoSizeW(PCWSTR(name.as_ptr()), None) };
     // u32, so the texts in it are aligned
     let mut block = vec![0u32; (size as usize).div_ceil(4)];
-    // SAFETY: `block` has at least `size` bytes.
-    if size == 0
-        || unsafe { GetFileVersionInfoW(PCWSTR(name.as_ptr()), None, size, block.as_mut_ptr().cast()) }.is_err()
-    {
-        return About::default();
+    if size == 0 {
+        return None;
     }
+    // SAFETY: `block` has at least `size` bytes.
+    unsafe { GetFileVersionInfoW(PCWSTR(name.as_ptr()), None, size, block.as_mut_ptr().cast()) }.ok()?;
+    Some(block)
+}
+
+fn about(file: &Path) -> About {
+    let Some(block) = version(file) else { return About::default() };
     // First the language the file names itself, then the usual ones.
     let own = query(&block, r"\VarFileInfo\Translation")
-        .filter(|(_, len)| *len >= 4)
-        // SAFETY: Windows says there are at least 4 bytes, two numbers of 16 bits.
-        .map(|(at, _)| unsafe { at.cast::<[u16; 2]>().read_unaligned() })
+        .and_then(|units| units.first_chunk())
         .map(|[language, page]| format!("{language:04x}{page:04x}"));
     let languages: Vec<String> =
         own.into_iter().chain(["040904b0", "040904e4", "000004b0"].map(str::to_owned)).collect();
     let read = |field: &str| {
         languages.iter().find_map(|language| {
-            let (at, len) = query(&block, &format!(r"\StringFileInfo\{language}\{field}"))?;
-            // SAFETY: Windows says there are `len` characters, inside of `block`.
-            let units = unsafe { std::slice::from_raw_parts(at.cast::<u16>(), len as usize) };
-            let text = String::from_utf16_lossy(units);
+            let text = String::from_utf16_lossy(query(&block, &format!(r"\StringFileInfo\{language}\{field}"))?);
             let text = text.split('\0').next().unwrap_or_default().trim();
             (!text.is_empty()).then(|| text.to_owned())
         })
@@ -307,19 +307,44 @@ fn about(file: &Path) -> About {
     About { description: read("FileDescription"), company }
 }
 
-/// Finds a part of the version information. The pointer is inside of `block`.
-fn query(block: &[u32], what: &str) -> Option<(*const c_void, u32)> {
+/// Finds a part of the version information. Any program can write anything into its own, so the place and the length that
+/// Windows reads from there count only as far as they are inside of `block`.
+fn query<'a>(block: &'a [u32], what: &str) -> Option<&'a [u16]> {
     let what = wide(what);
     let mut at: *mut c_void = null_mut();
     let mut len = 0;
     // SAFETY: `block` comes from GetFileVersionInfoW, `what` ends with zero, the others are valid memory for results.
     let found = unsafe { VerQueryValueW(block.as_ptr().cast(), PCWSTR(what.as_ptr()), &mut at, &mut len) };
-    (found.as_bool() && !at.is_null() && len > 0).then_some((at.cast_const(), len))
+    // SAFETY: two units of 16 bits fill one of 32, and every value of them is valid.
+    let (_, units, _) = unsafe { block.align_to::<u16>() };
+    let start = (at as usize).checked_sub(units.as_ptr() as usize)? / size_of::<u16>();
+    let rest = units.get(start..)?;
+    let part = &rest[..rest.len().min(len as usize)];
+    (found.as_bool() && !part.is_empty()).then_some(part)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_cannot_make_us_read_beyond_its_version_information() {
+        let file = Path::new(r"C:\Windows\System32\cmd.exe");
+        assert_eq!(about(file).company.as_deref(), Some("Microsoft Corporation"));
+
+        let mut block = version(file).unwrap();
+        // SAFETY: two units of 16 bits fill one of 32, and every value of them is valid.
+        let (_, units, _) = unsafe { block.align_to_mut::<u16>() };
+        let key: Vec<u16> = "CompanyName\0".encode_utf16().collect();
+        let at = units.windows(key.len()).position(|part| part == key).unwrap();
+        // The length of the entry and of its text stand before its name.
+        units[at - 3..at - 1].fill(u16::MAX);
+        let end = block.as_ptr_range().end as usize;
+        for language in ["040904b0", "040704b0", "000004b0"] {
+            let text = query(&block, &format!(r"\StringFileInfo\{language}\CompanyName"));
+            assert!(text.is_none_or(|text| text.as_ptr_range().end as usize <= end));
+        }
+    }
 
     fn process(pid: u32, parent: u32, created: i64, path: &str) -> Process {
         let path = PathBuf::from(path);
