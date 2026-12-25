@@ -7,6 +7,7 @@
 mod changes;
 mod command;
 pub(crate) mod files;
+mod leveldb;
 pub(crate) mod lock;
 pub(crate) mod registry;
 #[allow(dead_code, reason = "comes from kern-aenderungen, who also uses the rest")]
@@ -17,6 +18,7 @@ mod tasks;
 mod units;
 
 pub(crate) use changes::{Before, undo};
+pub(crate) use leveldb::varint;
 
 use crate::context;
 use crate::finding::{Area, Change, Done, Finding, Open, Plan, Report};
@@ -24,6 +26,7 @@ use crate::journal::{self, Entry, Journal};
 use crate::progress::Progress;
 use crate::text::{Text, t};
 use std::fmt::Display;
+use std::path::{Component, Path, PathBuf};
 
 /// What came of one finding: what is gone and, when not everything worked, the reason.
 #[derive(Default)]
@@ -112,10 +115,15 @@ fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, pr
     }
 }
 
-/// The path for the log: the first folder or the first change.
+/// The path for the log: the first folder or the first change. Browsers call folders like the site whose data is in them
+/// (`https_example.com_0`, `https+++example.com`). The log must not name it, so it ends above them.
 fn first_path(finding: &Finding) -> String {
+    let above = |folder: &Path| {
+        let named = |part: &Component| part.as_os_str().to_string_lossy().starts_with("http");
+        folder.components().take_while(|part| !named(part)).collect::<PathBuf>().display().to_string()
+    };
     match &finding.plan {
-        Plan::Files(sets) => sets.first().map(|set| set.folder.display().to_string()),
+        Plan::Files(sets) => sets.first().map(|set| above(&set.folder)),
         Plan::Command(list) => list.first().map(|fixed| fixed.program.display().to_string()),
         Plan::Rows(list) => list.first().map(|rows| rows.db.display().to_string()),
         Plan::Changes(list) => list.first().map(|change| match change {
@@ -137,7 +145,7 @@ fn failed(error: &impl Display) -> Text {
 /// A test file that is a month old, otherwise the distance for temp folders would protect it. Here, because
 /// `tests/guard.rs` lets nobody else write.
 #[cfg(test)]
-pub(crate) fn old_fixture(path: &std::path::Path, bytes: &[u8]) {
+pub(crate) fn old_fixture(path: &Path, bytes: &[u8]) {
     use std::time::{Duration, SystemTime};
     std::fs::create_dir_all(path.parent().expect("a folder")).expect("test folder");
     std::fs::write(path, bytes).expect("test file");

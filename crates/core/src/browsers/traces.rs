@@ -2,11 +2,12 @@
 //! the database whose number the user sees.
 
 use super::profiles::below;
-use crate::finding::{Bookmarks, Count, Except, Fields, FileSet, Rows, Stay, Step, Way};
+use crate::finding::{Bookmarks, Count, Except, Fields, FileSet, Rows, Stay, Step, Store, Way};
+use crate::sweep;
 use std::path::Path;
 
 fn rows(profile: &Path, name: &str, count: Count, steps: Vec<Step>) -> Rows {
-    Rows { db: below(profile, name), count, steps, fields: None, files: Vec::new() }
+    Rows { db: below(profile, name), count, steps, fields: Vec::new(), files: Vec::new() }
 }
 
 /// A database that only goes along
@@ -35,7 +36,11 @@ macro_rules! empty {
 /// The names of 360 are from the Winapp2 list.
 const VISITED_FILES: &[&str] = &[
     // Fingerprints of all visited pages, for colouring links
-    "Visited Links",
+    "Visited Links*",
+    // Lists for the address bar from before 2013 and 2023
+    "Archived History*",
+    "History Index *",
+    "History Provider Cache*",
     "BrowsingTopics*",
     "Conversions*",
     "InterestGroups*",
@@ -48,16 +53,24 @@ const VISITED_FILES: &[&str] = &[
     // Sites that want to hear how fast they load
     "declarative_performance_observer.db*",
     "previews_opt_out.db*",
+    // On which pages an extension did something:
+    // <https://github.com/chromium/chromium/blob/main/chrome/browser/extensions/activity_log/activity_log.cc>
+    "Extension Activity*",
+    "ExtensionActivity*",
+    // Edge: which servers a page loads from, and how often. Yandex: how long a page was open. 360.
+    "load_statistics.db*",
+    "Tab Lifetime*",
     "360History*",
 ];
 /// The same in `Network`: servers and what they offer. An aborted write leaves a `*.tmp` with the same content.
 /// <https://github.com/chromium/chromium/blob/main/chrome/browser/net/profile_network_context_service.cc>
 const VISITED_NETWORK: &[&str] =
     &["Network Persistent State*", "SCT Auditing Pending Reports*", "Trust Tokens*", "*.tmp"];
-/// The same as folders: tries of new functions per site, how sites behave in the background, hints for loading, shops.
-/// The last three are from Edge and 360 (Winapp2 list).
-const VISITED_FOLDERS: &[&str] = &[
+/// The same as folders: tries of new functions per site, how sites behave in the background and how often they may do
+/// something there, hints for loading, shops. The last three are from Edge and 360 (Winapp2 list).
+pub(super) const VISITED_FOLDERS: &[&str] = &[
     "PersistentOriginTrials",
+    "BudgetDatabase",
     "Site Characteristics Database",
     "optimization_guide_hint_cache_store",
     "chrome_cart_db",
@@ -154,7 +167,9 @@ pub(crate) fn chromium_history(data: &Path, profile: &Path) -> Vec<Rows> {
         Step::Run("icon_mapping", "DELETE FROM favicon_bitmaps WHERE icon_id NOT IN (SELECT id FROM favicons)"),
     ];
     let mut history = rows(profile, "History", Count::Of(&[("urls", "SELECT COUNT(*) FROM urls")]), main.to_vec());
-    history.fields = Some(Fields { file: profile.join("Preferences"), branches: VISITED_SETTINGS });
+    // Edge keeps a copy of its settings
+    let settings = ["Preferences", "Preferences.bak"].map(|name| profile.join(name));
+    history.fields = settings.map(|file| Fields { file, branches: VISITED_SETTINGS }).into();
     history.files = vec![
         named(profile, VISITED_FILES),
         named(&profile.join("Network"), VISITED_NETWORK),
@@ -210,11 +225,16 @@ pub(crate) fn chromium_history(data: &Path, profile: &Path) -> Vec<Rows> {
 }
 
 /// <https://github.com/chromium/chromium/blob/main/components/history/core/browser/download_database.cc>. The last
-/// downloads are also in `DownloadMetadata`, for the check for malware.
+/// downloads are also in `DownloadMetadata`, for the check for malware, and in `shared_proto_db`, for going on with them:
+/// <https://github.com/chromium/chromium/blob/main/components/download/database/in_progress/download_db_impl.cc>
 pub(crate) fn chromium_downloads(profile: &Path) -> Vec<Rows> {
     let steps = empty!["downloads_url_chains", "downloads_slices", "edge_downloads", "downloads"];
     let count = Count::Of(&[("downloads", "SELECT COUNT(*) FROM downloads")]);
-    vec![Rows { files: vec![named(profile, &["DownloadMetadata"])], ..rows(profile, "History", count, steps.to_vec()) }]
+    let running = vec![Step::Entries(Store::Downloads, Vec::new())];
+    vec![
+        Rows { files: vec![named(profile, &["DownloadMetadata"])], ..rows(profile, "History", count, steps.to_vec()) },
+        rows(profile, "shared_proto_db", Count::Of(&[]), running),
+    ]
 }
 
 /// `Network/Cookies`, before version 96 `Cookies`. `top_frame_site_key` is the site a cookie is limited to. Keys that bind
@@ -235,6 +255,45 @@ pub(crate) fn chromium_cookies(profile: &Path, keep: &[String]) -> Vec<Rows> {
         list[0].files.push(named(&profile.join("Network"), &["Device Bound Sessions*"]));
     }
     list.into()
+}
+
+/// What sites have stored. `folders` are those in `IndexedDB`. `QuotaManager` keeps account of all of them, and of the
+/// folders in `WebStorage` for pages inside of other pages. With `IsBucketsBootstrapped` taken back Chromium looks at the
+/// next start what is really there. <https://github.com/chromium/chromium/blob/main/storage/browser/quota/quota_database.cc>
+pub(crate) fn chromium_sites(profile: &Path, keep: &[String], mut folders: Vec<FileSet>) -> Vec<Rows> {
+    let owners = |table, column| {
+        Step::Except(Except { table, column, partition: None, only: "", keep: Stay::Owners(keep.to_vec()) })
+    };
+    let all = |folder| FileSet { whole: true, ..FileSet::all(folder, Way::ForGood) };
+    let store = |name, count, store| rows(profile, name, count, vec![Step::Entries(store, keep.to_vec())]);
+
+    // One that cannot be read says so when it is counted
+    let quota = below(profile, "WebStorage/QuotaManager");
+    let buckets = sweep::rows::buckets(&quota, keep).unwrap_or_default();
+    folders.extend(buckets.iter().map(|bucket| all(profile.join("WebStorage").join(bucket.to_string()))));
+    let steps = vec![
+        owners("buckets", "storage_key"),
+        Step::Run("meta", "UPDATE meta SET value = 0 WHERE key = 'IsBucketsBootstrapped'"),
+    ];
+    let quota = Rows { files: folders, ..rows(profile, "WebStorage/QuotaManager", Count::Files, steps) };
+
+    let mut systems = store("File System/Origins", Count::Files, Store::Files);
+    let names = sweep::rows::file_folders(&systems.db, keep).unwrap_or_default();
+    systems.files = names.iter().map(|name| all(profile.join("File System").join(name))).collect();
+
+    // The successor of `Local Storage`, one of them is there:
+    // <https://github.com/chromium/chromium/blob/main/components/services/storage/dom_storage/sqlite/local_storage_sqlite.cc>
+    let of_nobody = Step::Run("map_entries", "DELETE FROM map_entries WHERE map_id NOT IN (SELECT row_id FROM maps)");
+    let texts = rows(profile, "LocalStorage", Count::Steps, vec![owners("maps", "storage_key"), of_nobody]);
+    let list = vec![
+        quota,
+        systems,
+        texts,
+        store("Local Storage/leveldb", Count::Steps, Store::Texts),
+        store("Service Worker/Database", Count::Steps, Store::Workers),
+        store("Platform Notifications", Count::Steps, Store::Messages),
+    ];
+    list.into_iter().filter(|rows| !rows.files.is_empty() || sweep::rows::exists(&rows.db)).collect()
 }
 
 /// Only what was typed. `addresses`, `credit_cards` and their relatives are what the user has saved, they stay.
@@ -338,8 +397,9 @@ pub(crate) fn firefox_history(profile: &Path) -> Vec<Rows> {
     const COUNT: Count = Count::Of(&[("moz_historyvisits", "SELECT COUNT(DISTINCT place_id) FROM moz_historyvisits")]);
     let mut history = rows(profile, "places.sqlite", COUNT, steps);
     // The meaning of visited pages for the search with AI (`PlacesSemanticHistoryDatabase.sys.mjs`), and which servers
-    // also answer elsewhere (`AlternateServices.cpp`)
-    history.files = vec![named(profile, &["places_semantic.sqlite*", "AlternateServices.*"])];
+    // also answer elsewhere (`AlternateServices.cpp`). Damaged databases are put aside under a new name.
+    let files = ["places_semantic.sqlite*", "AlternateServices.*", "*.sqlite.corrupt*"];
+    history.files = vec![named(profile, &files)];
     vec![
         history,
         side(profile, "favicons.sqlite", &icons),
@@ -391,7 +451,8 @@ pub(crate) fn firefox_cookies(profile: &Path, keep: &[String]) -> Vec<Rows> {
         only: "",
         keep: Stay::Sites(keep.to_vec()),
     });
-    vec![rows(profile, "cookies.sqlite", Count::Steps, vec![step])]
+    let cookies = rows(profile, "cookies.sqlite", Count::Steps, vec![step]);
+    vec![Rows { files: vec![named(profile, &["cookies.sqlite.bak*"])], ..cookies }]
 }
 
 /// <https://github.com/mozilla-firefox/firefox/blob/main/toolkit/components/satchel/FormHistory.sys.mjs>. Saved
@@ -399,7 +460,16 @@ pub(crate) fn firefox_cookies(profile: &Path, keep: &[String]) -> Vec<Rows> {
 pub(crate) fn firefox_forms(profile: &Path) -> Vec<Rows> {
     const COUNT: Count = Count::Of(&[("moz_formhistory", "SELECT COUNT(*) FROM moz_formhistory")]);
     let steps = empty!["moz_history_to_sources", "moz_sources", "moz_formhistory"];
-    vec![rows(profile, "formhistory.sqlite", COUNT, steps.to_vec())]
+    let forms = rows(profile, "formhistory.sqlite", COUNT, steps.to_vec());
+    vec![Rows { files: vec![named(profile, &["formhistory.sqlite.corrupt*"])], ..forms }]
+}
+
+/// The short texts of the sites before version 68, still in use by Pale Moon, SeaMonkey and Basilisk.
+/// <https://github.com/mozilla-firefox/firefox/blob/main/dom/storage/StorageDBThread.cpp>
+pub(crate) fn firefox_texts(profile: &Path, keep: &[String]) -> Rows {
+    let keep = Stay::Owners(keep.to_vec());
+    let step = Except { table: "webappsstore2", column: "originKey", partition: None, only: "", keep };
+    rows(profile, "webappsstore.sqlite", Count::Files, vec![Step::Except(step)])
 }
 
 /// Folders in Firefox's storage of the sites. It keeps account of their size in `storage.sqlite` and believes it as long as

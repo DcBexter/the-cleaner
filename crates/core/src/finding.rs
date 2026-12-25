@@ -168,7 +168,7 @@ pub enum Change {
     Unit { name: String, user: bool, on: bool },
 }
 
-/// One SQLite file of a browser and what goes from it. They are traces, so there is never a copy: one transaction with
+/// One database of a browser and what goes from it: an SQLite file, or a LevelDB folder with [`Step::Entries`]. They are traces, so there is never a copy: one transaction with
 /// `secure_delete`, then the WAL is emptied and the file shrinks. The search counts with the same [`Count`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Rows {
@@ -176,8 +176,8 @@ pub(crate) struct Rows {
     pub count: Count,
     /// All in one transaction, in this order
     pub steps: Vec<Step>,
-    /// A settings file beside it that tells the same in some of its fields. They are emptied after the rows.
-    pub fields: Option<Fields>,
+    /// Settings files beside it that tell the same in some of their fields. They are emptied after the rows.
+    pub fields: Vec<Fields>,
     /// Files that tell the same, such as "Visited Links", or that the database keeps account of. They go last, and only
     /// when the database could be changed.
     pub files: Vec<FileSet>,
@@ -196,9 +196,9 @@ pub(crate) struct Fields {
 pub(crate) enum Count {
     /// Several queries are added up: what they need, and a `SELECT COUNT…`
     Of(&'static [(&'static str, &'static str)]),
-    /// The rows that all [`Step::Except`] take
+    /// What all [`Step::Except`] and [`Step::Entries`] take
     Steps,
-    /// The number of [`Rows::files`]: the database only has to know about them
+    /// The same and the number of [`Rows::files`]: the database keeps account of them. Without one they go all the same.
     Files,
 }
 
@@ -207,6 +207,23 @@ pub(crate) enum Step {
     /// A fixed statement: what it needs, and the SQL
     Run(&'static str, &'static str),
     Except(Except),
+    /// The entries of a LevelDB that belong to web sites, except these sites
+    Entries(Store, Vec<String>),
+}
+
+/// The LevelDB folders of Chromium, by what is in them
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Store {
+    /// Short texts, `Local Storage`
+    Texts,
+    /// `Service Worker/Database`
+    Workers,
+    /// `Platform Notifications`
+    Messages,
+    /// Which folder in `File System` belongs to whom
+    Files,
+    /// `shared_proto_db`: downloads with their addresses, among the state of many other parts
+    Downloads,
 }
 
 /// Deletes the rows of a table except those `keep` protects by the text in `column`
@@ -224,6 +241,9 @@ pub(crate) struct Except {
 pub(crate) enum Stay {
     /// The cookie belongs to one of these sites
     Sites(Vec<String>),
+    /// The same for data of a site, where Chromium writes the site together with the one it is limited to
+    /// (`https://chat.org/^0https://example.com`), or Firefox writes the host backwards. What is not from the web stays.
+    Owners(Vec<String>),
     /// The page is bookmarked. The bookmarks are read right before deleting.
     Bookmarked(Bookmarks),
     /// Something is bookmarked on this host

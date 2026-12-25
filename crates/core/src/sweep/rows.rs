@@ -1,4 +1,5 @@
-//! Deletes rows from the SQLite files of the browsers: history, cookies, form data, download list. `sweep` has checked
+//! Deletes rows from the databases of the browsers: history, cookies, form data, download list, data of sites. `sweep` has
+//! checked
 //! that the browser is closed. There is never a copy (see `finding::Rows`): SQLite itself protects against damage.
 //!
 //! What was deleted must not be readable in the file any more. So there are three steps: one transaction that overwrites
@@ -6,10 +7,11 @@
 //! emptying the WAL.
 // Area browser.
 
-use super::{Outcome, rights};
+use super::{Outcome, leveldb, rights};
 use crate::browsers::sites::{Sites, host_of};
+use crate::browsers::stores;
 use crate::context;
-use crate::finding::{Bookmarks, Count, Except, Fields, FileSet, Rows, Stay, Step};
+use crate::finding::{Bookmarks, Count, Except, Fields, FileSet, Rows, Stay, Step, Store};
 use crate::progress::Progress;
 use crate::text::{Text, t};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
@@ -51,7 +53,7 @@ impl Trouble {
         }
     }
 
-    fn of_file(error: &io::Error) -> Self {
+    pub(super) fn of_file(error: &io::Error) -> Self {
         // Windows: another program has the file open and lets nobody else in (32), or has locked a part of it (33)
         let held = cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33));
         match error.kind() {
@@ -98,11 +100,6 @@ fn elevated() -> bool {
     !cfg!(test) && context::is_elevated()
 }
 
-/// Why nothing here will ever be changed by us as long as we run like this
-pub(crate) fn barred(db: &Path) -> Option<Trouble> {
-    foreign(db, elevated()).then_some(Trouble::Foreign)
-}
-
 /// Every database on its own: when one does not work, the others still go, and the reason is in the outcome.
 pub(super) fn clean(list: &[Rows], progress: &Progress) -> Outcome {
     let mut total = Outcome::default();
@@ -136,10 +133,15 @@ fn clean_one(rows: &Rows, progress: &Progress, total: &mut Outcome, touched: &mu
     total.count += count;
     *touched |= changed;
     // The rows are gone for good already. If this does not work, the file only stays large and may hold old remains.
-    let shrunk = shrink(&rows.db);
+    let shrunk = if rows.db.is_file() { shrink(&rows.db) } else { Ok(()) };
     total.bytes += size.saturating_sub(size_of(&rows.db));
-    let emptied = rows.fields.as_ref().map_or(Ok(false), empty);
-    *touched |= *emptied.as_ref().unwrap_or(&false);
+    let mut emptied = Ok(());
+    for fields in &rows.fields {
+        match empty(fields) {
+            Ok(changed) => *touched |= changed,
+            Err(why) => emptied = Err(why),
+        }
+    }
     let sets: Vec<FileSet> = rows.files.iter().filter(|set| set.folder.is_dir()).cloned().collect();
     let files = super::files::clean(&sets, progress);
     total.bytes += files.bytes;
@@ -160,13 +162,24 @@ fn clean_one(rows: &Rows, progress: &Progress, total: &mut Outcome, touched: &mu
 
 /// What the search announces: the same count as in [`apply`].
 pub(crate) fn count(rows: &Rows) -> Result<u64, Trouble> {
+    if !there(rows) {
+        return Ok(0);
+    }
+    if let Some((store, keep)) = entries_of(rows) {
+        // One that only goes along needs no counting
+        let silent = matches!(rows.count, Count::Of(_));
+        return if silent { Ok(0) } else { Ok(stores::split(store, keep, entries(&rows.db)?.entries).1) };
+    }
     ask(&rows.db, |conn| count_in(conn, rows))
 }
 
 /// Nothing to count, but is there still something that says which pages were visited? Then an earlier run did not get to
 /// the end, or the browser itself left it there.
 pub(crate) fn remains(rows: &Rows) -> bool {
-    let named = rows.fields.as_ref().is_some_and(|fields| {
+    if let Some((store, keep)) = entries_of(rows) {
+        return entries(&rows.db).is_ok_and(|all| stores::split(store, keep, all.entries).1 > 0);
+    }
+    let named = rows.fields.iter().any(|fields| {
         fs::read_to_string(&fields.file).is_ok_and(|text| {
             fields.branches.iter().any(|(path, names)| {
                 // Pages of the browser itself (`chrome://`) are in there from the first start on
@@ -191,6 +204,7 @@ pub(crate) fn remains(rows: &Rows) -> bool {
                         _ => false,
                     },
                     Step::Except(except) => has(conn, except.table)? && !gone(conn, except)?.is_empty(),
+                    Step::Entries(..) => false,
                 };
                 if left {
                     return Ok(true);
@@ -199,6 +213,49 @@ pub(crate) fn remains(rows: &Rows) -> bool {
             Ok(false)
         })
         .unwrap_or(false)
+}
+
+/// Without a database there is nothing to keep account of the files, then they go alone.
+fn there(rows: &Rows) -> bool {
+    !matches!(rows.count, Count::Files) || exists(&rows.db)
+}
+
+pub(crate) fn exists(db: &Path) -> bool {
+    db.is_file() || leveldb::exists(db)
+}
+
+fn entries_of(rows: &Rows) -> Option<(Store, &[String])> {
+    rows.steps.iter().find_map(|step| match step {
+        Step::Entries(store, keep) => Some((*store, keep.as_slice())),
+        _ => None,
+    })
+}
+
+/// Everything in a LevelDB folder, read without changing it
+fn entries(folder: &Path) -> Result<leveldb::Content, Trouble> {
+    if foreign(folder, elevated()) {
+        return Err(Trouble::Foreign);
+    }
+    leveldb::read(folder)
+}
+
+/// The folders in `File System` that belong to sites outside of `keep`
+pub(crate) fn file_folders(db: &Path, keep: &[String]) -> Result<Vec<String>, Trouble> {
+    if leveldb::exists(db) { Ok(stores::folders(keep, &entries(db)?.entries)) } else { Ok(Vec::new()) }
+}
+
+/// The numbers in `QuotaManager` that belong to sites outside of `keep`. Folders in `WebStorage` are called like that.
+pub(crate) fn buckets(db: &Path, keep: &[String]) -> Result<Vec<i64>, Trouble> {
+    if !db.is_file() {
+        return Ok(Vec::new());
+    }
+    ask(db, |conn| -> rusqlite::Result<Vec<i64>> {
+        let mut query = conn.prepare("SELECT storage_key, id FROM buckets")?;
+        let mut sites = Sites::new(keep);
+        let all: Vec<(String, i64)> =
+            query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
+        Ok(all.into_iter().filter(|(owner, _)| sites.goes(owner)).map(|(_, id)| id).collect())
+    })
 }
 
 /// Asks a database without changing it.
@@ -263,8 +320,12 @@ fn beside(db: &Path, ending: &str) -> PathBuf {
     name.into()
 }
 
-/// The database with its WAL.
+/// The database with its WAL, or all files of a folder.
 fn size_of(db: &Path) -> u64 {
+    if db.is_dir() {
+        let files = fs::read_dir(db).into_iter().flatten().flatten();
+        return files.filter_map(|file| file.metadata().ok()).map(|m| m.len()).sum();
+    }
     [db.to_path_buf(), beside(db, "-wal")].iter().filter_map(|file| fs::metadata(file).ok()).map(|m| m.len()).sum()
 }
 
@@ -285,6 +346,24 @@ fn apply(rows: &Rows, progress: &Progress) -> Result<(u64, bool), Text> {
     if foreign(&rows.db, elevated()) {
         return Err(Trouble::Foreign.text());
     }
+    if !there(rows) {
+        return Ok((0, false));
+    }
+    let cancelled = || t("Abgebrochen", "Cancelled");
+    if let Some((store, keep)) = entries_of(rows) {
+        let all = entries(&rows.db).map_err(unchanged)?;
+        let stale = all.stale;
+        let (left, gone) = stores::split(store, keep, all.entries);
+        if progress.cancelled() {
+            return Err(cancelled());
+        }
+        // Also when only the text of something deleted earlier is left
+        if gone > 0 || stale {
+            leveldb::write(&rows.db, &left).map_err(unchanged)?;
+        }
+        let told = if matches!(rows.count, Count::Of(_)) { 0 } else { gone };
+        return Ok((told, gone > 0));
+    }
     if !ordinary(&rows.db) {
         return Err(t("Die Datei fehlt oder ist keine gewöhnliche Datei.", "The file is missing or not a plain file."));
     }
@@ -293,7 +372,6 @@ fn apply(rows: &Rows, progress: &Progress) -> Result<(u64, bool), Text> {
     if sound != "ok" {
         return Err(Trouble::Damaged.text());
     }
-    let cancelled = || t("Abgebrochen", "Cancelled");
     // Dropped without `commit` a transaction takes everything back, also after an error or a crash.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(unchanged)?;
     let before = count_in(&tx, rows).map_err(unchanged)?;
@@ -410,7 +488,7 @@ fn count_in(conn: &Connection, rows: &Rows) -> Result<u64, Trouble> {
                 }
             }
         }
-        Count::Steps => {
+        Count::Steps | Count::Files => {
             for step in &rows.steps {
                 if let Step::Except(except) = step
                     && has(conn, except.table)?
@@ -419,7 +497,6 @@ fn count_in(conn: &Connection, rows: &Rows) -> Result<u64, Trouble> {
                 }
             }
         }
-        Count::Files => {}
     }
     Ok(total)
 }
@@ -446,11 +523,13 @@ fn take(conn: &Connection, step: &Step) -> Result<(), Text> {
                     Stay::Bookmarked(_) | Stay::BookmarkedHost(_) => {
                         t("Die Lesezeichen lassen sich nicht lesen.", "The bookmarks cannot be read.")
                     }
-                    Stay::Sites(_) => why.text(),
+                    Stay::Sites(_) | Stay::Owners(_) => why.text(),
                 })?;
                 delete(conn, except.table, &gone).map_err(unchanged)?;
             }
         }
+        // Only in a LevelDB, see `apply`
+        Step::Entries(..) => {}
     }
     Ok(())
 }
@@ -461,6 +540,10 @@ fn gone(conn: &Connection, except: &Except) -> Result<Vec<i64>, Trouble> {
         Stay::Sites(sites) => {
             let mut sites = Sites::new(sites);
             select(conn, except, |host, partition| !sites.keep(host, partition))?
+        }
+        Stay::Owners(sites) => {
+            let mut sites = Sites::new(sites);
+            select(conn, except, |owner, _| sites.goes(owner))?
         }
         Stay::Bookmarked(bookmarks) => {
             let pages = pages(bookmarks)?;
@@ -490,8 +573,11 @@ fn select(conn: &Connection, except: &Except, mut gone: impl FnMut(&str, &str) -
     let mut rows = query.query([])?;
     let mut ids = Vec::new();
     while let Some(row) = rows.next()? {
-        // Something that is no text has no host and no address, nobody can want to keep it
-        let text = |index| row.get_ref(index).ok().and_then(|value| value.as_str().ok()).unwrap_or_default();
+        // Something that is no text has no host and no address, nobody can want to keep it. Some write texts as bytes.
+        let text = |index| {
+            let bytes = row.get_ref(index).ok().and_then(|value| value.as_bytes().ok());
+            bytes.and_then(|bytes| str::from_utf8(bytes).ok()).unwrap_or_default()
+        };
         if gone(text(1), text(2)) {
             ids.push(row.get(0)?);
         }
@@ -678,6 +764,8 @@ mod tests {
             "Site Characteristics Database/000003.log",
             "heavy_ad_intervention_opt_out.db",
             "InterestGroups",
+            "load_statistics.db",
+            "BudgetDatabase/000003.log",
         ] {
             old_fixture(&folder.join(file), SECRET.as_bytes());
         }
@@ -686,7 +774,8 @@ mod tests {
         let preferences = format!(
             r#"{{"z":0.1000000000000000055,"big":12345678901234567890123,"login_detection":{{"oauth_signed_in_origins":["https://{SECRET}.example"]}},"profile":{{"name":"Größe \u00e4","content_settings":{{"exceptions":{{"notifications":{{{kept}}},"media_engagement":{{{secret}}},"site_engagement":{{{secret}}}}}}}}}}}"#
         );
-        fs::write(folder.join("Preferences"), preferences).unwrap();
+        fs::write(folder.join("Preferences"), &preferences).unwrap();
+        fs::write(folder.join("Preferences.bak"), preferences).unwrap();
     }
 
     #[test]
@@ -695,11 +784,12 @@ mod tests {
             let (_dir, folder) = folder();
             chromium_profile(&folder, wal);
             chromium_side_notes(&folder, wal);
-            assert_eq!(holding(&folder, SECRET).len(), 13, "{:?}", holding(&folder, SECRET));
+            assert_eq!(holding(&folder, SECRET).len(), 16, "{:?}", holding(&folder, SECRET));
             assert_eq!(both(&history(&folder)), 500);
             assert_eq!(holding(&folder, SECRET), [""; 0], "still readable, wal: {wal}");
             assert_eq!(number(&folder.join("Web Data"), "SELECT SUM(id) FROM keywords"), 9, "only the noted one goes");
             let left = fs::read_to_string(folder.join("Preferences")).unwrap();
+            assert_eq!(left, fs::read_to_string(folder.join("Preferences.bak")).unwrap());
             assert_eq!(
                 left,
                 format!(
@@ -716,7 +806,7 @@ mod tests {
         for text in ["", "{ half", "[1]", r#"{"profile":3}"#, r#"{"profile":{"content_settings":{"exceptions":{}}}}"#] {
             let file = folder.join("Preferences");
             fs::write(&file, text).unwrap();
-            let fields = traces::chromium_history(&folder, &folder).swap_remove(0).fields.unwrap();
+            let fields = traces::chromium_history(&folder, &folder).swap_remove(0).fields.swap_remove(0);
             assert_eq!(empty(&fields), Ok(false), "{text}");
             assert_eq!(fs::read_to_string(&file).unwrap(), text);
         }
@@ -1198,6 +1288,58 @@ mod tests {
         assert!(outcome.bytes >= 7 && !copies.join("morgue").join("1.final").exists());
         assert_eq!(number(&folder.join("storage.sqlite"), "SELECT valid FROM cache"), 0);
         assert_eq!(number(&folder.join("storage.sqlite"), "SELECT COUNT(*) FROM origin"), 1, "Firefox compares them");
+    }
+
+    /// The new `Local Storage`: owners are bytes there, not text. And what Pale Moon still has.
+    #[test]
+    fn texts_of_sites_go_from_sqlite_without_those_of_extensions() {
+        let (_dir, folder) = folder();
+        create(
+            &folder.join("LocalStorage"),
+            true,
+            &format!(
+                "CREATE TABLE maps(row_id INTEGER PRIMARY KEY AUTOINCREMENT, storage_key BLOB NOT NULL);
+                 CREATE TABLE map_entries(map_id INTEGER NOT NULL, key BLOB NOT NULL, value BLOB NOT NULL, PRIMARY KEY(map_id, key)) WITHOUT ROWID;
+                 INSERT INTO maps VALUES (1, CAST('https://{SECRET}.example/' AS BLOB)), (2, CAST('chrome-extension://abc/' AS BLOB)),
+                    (3, CAST('https://chat.org/^0https://{KEPT}.example' AS BLOB));
+                 INSERT INTO map_entries VALUES (1, 'a', '{SECRET}'), (2, 'a', '{KEPT}'), (3, 'a', '{KEPT}');"
+            ),
+        );
+        let keep = [format!("{KEPT}.example")];
+        let list = traces::chromium_sites(&folder, &keep, Vec::new());
+        assert_eq!(list.len(), 1, "only what is there");
+        assert_eq!(both(&list), 1);
+        assert_eq!(holding(&folder, SECRET), [""; 0]);
+        assert_eq!(number(&folder.join("LocalStorage"), "SELECT SUM(map_id) FROM map_entries"), 5);
+
+        let backwards = |host: &str| host.chars().rev().collect::<String>();
+        let old = format!(
+            "CREATE TABLE webappsstore2(originAttributes TEXT, originKey TEXT, scope TEXT, key TEXT, value TEXT);
+             INSERT INTO webappsstore2 VALUES ('', '{}.:https:443', '', 'a', '{SECRET}'), ('', '{}.:http:80', '', 'a', 'b');",
+            backwards("a.example"),
+            backwards(&format!("www.{KEPT}.example"))
+        );
+        create(&folder.join("webappsstore.sqlite"), false, &old);
+        assert_eq!(both(&[traces::firefox_texts(&folder, &keep)]), 1);
+        assert_eq!(holding(&folder, SECRET), [""; 0]);
+    }
+
+    /// Downloads leave their address in a database that belongs to many parts of the browser.
+    #[test]
+    fn a_download_list_goes_also_from_the_shared_database() {
+        let (_dir, folder) = folder();
+        create(&folder.join("History"), false, "CREATE TABLE downloads(id INTEGER);");
+        let store = folder.join("shared_proto_db");
+        fs::create_dir(&store).unwrap();
+        fs::write(store.join("CURRENT"), "MANIFEST-000001\n").unwrap();
+        let entry = |key: &str, value: &str| (key.as_bytes().to_vec(), value.as_bytes().to_vec());
+        let all: leveldb::Entries = [entry("21_download,1", SECRET), entry("37_config", KEPT)].into();
+        leveldb::write(&store, &all).unwrap();
+        let list = traces::chromium_downloads(&folder);
+        assert!(!remains(&list[0]) && remains(&list[1]));
+        assert_eq!(clean(&list, &Progress::new()).open, None);
+        assert!(!remains(&list[1]));
+        assert_eq!((holding(&folder, SECRET).len(), holding(&folder, KEPT).len()), (0, 1));
     }
 
     #[test]

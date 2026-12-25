@@ -9,22 +9,25 @@
 //! - `moved`: folders for the data that somebody has put elsewhere
 //! - `traces`: what the databases call their tables
 //! - `sites`: whose cookies stay
+//! - `stores`: whose entries are in the LevelDB folders of Chromium
 
 mod list;
 mod moved;
 mod profiles;
 pub(crate) mod sites;
+pub(crate) mod stores;
 pub(crate) mod traces;
 
 use crate::context::{self, Context};
-use crate::finding::{Area, FileSet, Finding, Part, Plan, Risk, Rows, Way};
+use crate::finding::{Area, FileSet, Finding, Plan, Risk, Rows, Way};
 use crate::rules::par_map;
 use crate::sweep::{self, lock, rows::Trouble};
 use crate::text::{Text, t};
 use list::Engine;
-pub(crate) use list::answers_for;
+pub(crate) use list::{answers_for, takes};
 use profiles::{Install, Profile, below};
 pub use sites::site;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -105,7 +108,16 @@ const CHROMIUM: &[(Kind, At, &[&str])] = &[
             "JumpListIconsOld",
             "JumpListIconsMostVisited",
             "JumpListIconsRecentClosed",
+            "JumpListIconsRecentWorkspacesV2",
+            "Jump List Icons",
+            "Jump List IconsOld",
             "Search Logos",
+            // What the browser fetches in the background, models and the like:
+            // <https://github.com/chromium/chromium/tree/main/components/download/public/background_service>
+            "Download Service",
+            // Yandex, Maxthon (Winapp2 list)
+            "Service Value Store",
+            "Thumbnail",
         ],
     ),
     // What a site keeps for one tab, needed only to restore it. Newer versions have a file for it, `SessionStorage`.
@@ -120,13 +132,39 @@ const CHROMIUM: &[(Kind, At, &[&str])] = &[
     (Kind::Updates, At::Install, &["component_crx_cache", "extensions_crx_cache", "Webstore Downloads"]),
     // <https://github.com/chromium/chromium/blob/main/chrome/browser/metrics/chrome_metrics_service_client.cc>, the last one
     // is from Edge (Winapp2 list)
-    (Kind::Metrics, At::Install, &["BrowserMetrics", "DeferredBrowserMetrics", "Local Traces", "EdgeHubAppUsage"]),
-    // How well videos and calls ran: <https://github.com/chromium/chromium/blob/main/chrome/browser/profiles/profile_impl.cc>
+    (
+        Kind::Metrics,
+        At::Install,
+        &[
+            "BrowserMetrics",
+            "DeferredBrowserMetrics",
+            "Local Traces",
+            "Stability",
+            "EdgeHubAppUsage",
+            "Nurturing",
+            "Log Files",
+        ],
+    ),
+    // How well videos and calls ran: <https://github.com/chromium/chromium/blob/main/chrome/browser/profiles/profile_impl.cc>,
+    // how often a function was used and its tip shown:
+    // <https://github.com/chromium/chromium/tree/main/components/feature_engagement>
     (
         Kind::Metrics,
         At::Profile,
-        &["VideoDecodeStats", "WebrtcVideoStats", "WebRTC Logs", "WebRtcTextLogs", "webrtc_event_logs", "Logs"],
+        &[
+            "VideoDecodeStats",
+            "WebrtcVideoStats",
+            "WebRTC Logs",
+            "WebRtcTextLogs",
+            "webrtc_event_logs",
+            "Logs",
+            "Feature Engagement Tracker",
+            "EdgeHubAppUsage",
+            "Nurturing",
+        ],
     ),
+    // Opera has its reports here (Winapp2 list)
+    (Kind::Crashes, At::Profile, &["Crash Reports"]),
     // <https://chromium.googlesource.com/crashpad/crashpad/+/refs/heads/main/client/crash_report_database.h>
     (
         Kind::Crashes,
@@ -149,11 +187,7 @@ const CACHES: &[&str] =
 const FIREFOX: &[(Kind, At, &[&str])] = &[
     // `cache2` holds pages, `startupCache` and `shader-cache` compiled code, `thumbnails` small pictures of visited pages.
     // <https://github.com/mozilla-firefox/firefox/blob/main/netwerk/cache2/CacheFileIOManager.cpp>
-    (
-        Kind::Cache,
-        At::Cache,
-        &["cache2", "startupCache", "shader-cache", "thumbnails", "jumpListCache", "OfflineCache"],
-    ),
+    (Kind::Cache, At::Cache, &["cache2", "startupCache", "shader-cache", "thumbnails", "chrome_debugger_profile"]),
     // <https://github.com/mozilla-firefox/firefox/blob/main/browser/components/sessionstore/SessionFile.sys.mjs>
     (Kind::Sessions, At::Profile, &["sessionstore-backups"]),
     // `TelemetryStorage.sys.mjs` in <https://github.com/mozilla-firefox/firefox/tree/main/toolkit/components/telemetry>
@@ -170,8 +204,28 @@ const CHROMIUM_FILES: &[Files] = &[
     // <https://github.com/chromium/chromium/blob/main/components/sessions/core/session_constants.cc>
     (Kind::Sessions, At::Profile, "Sessions", &["Session_*", "Tabs_*", "Apps_*"]),
     (Kind::Sessions, At::Profile, "Sessions_Encrypted", &["Session_*", "Tabs_*", "Apps_*"]),
-    (Kind::Sessions, At::Profile, "", &["SessionStorage*"]),
-    (Kind::Metrics, At::Install, "", &["*.pma", "*_shutdown_ms.txt", "chrome_debug.log", "debug.log"]),
+    // The last one is from 360 (Winapp2 list)
+    (Kind::Sessions, At::Profile, "", &["SessionStorage*", "UnClosed Pages"]),
+    // Edge, Opera, Cốc Cốc (Winapp2 list)
+    (Kind::Cache, At::Profile, "", &["HubApps Icons", "suggestions_cache.json"]),
+    (Kind::Cache, At::Profile, "Sidebar", &["Ad Icons"]),
+    (Kind::Metrics, At::Install, "", &["*.pma", "*_shutdown_ms.txt", "chrome_debug.log", "debug.log", "Breadcrumbs"]),
+    (Kind::Metrics, At::Install, "Edge Cloud Config", &["CloudConfigLog"]),
+    // Notes of Edge and Yandex. Never `*.log`: that is where a LevelDB keeps its latest data.
+    (
+        Kind::Metrics,
+        At::Profile,
+        "",
+        &[
+            "*_diagnostic.log",
+            "Bookmarks Log*",
+            "Passman Logs*",
+            "Session Log*",
+            "Tabs Log*",
+            "WebApp Logs*",
+            "Ya Autofill Logs*",
+        ],
+    ),
 ];
 const FIREFOX_FILES: &[Files] = &[
     // The spelling before version 56 is still the one of Pale Moon and SeaMonkey. Open tabs of the other devices come back
@@ -191,10 +245,13 @@ const FIREFOX_FILES: &[Files] = &[
 ];
 
 /// What sites keep themselves to work without the internet, a folder per site. The scripts of the sites lie beside it
-/// (`ScriptCache`) and stay: without them the entry in `Database` is broken, and with that the notifications of the site.
+/// (`ScriptCache`) and go with the data of the site: without them its entry in `Database` would be broken.
 /// <https://github.com/chromium/chromium/blob/main/content/browser/cache_storage/cache_storage_manager.cc>
 const OFFLINE: &str = "Service Worker/CacheStorage";
-const OFFLINE_EMBEDDED: &str = "WebStorage";
+
+/// Folders the databases below keep account of, or that hold the data of sites. Nobody else may take them.
+const RESERVED: &[&str] =
+    &["IndexedDB", "WebStorage", "File System", "Service Worker", "Local Storage", "Platform Notifications", "storage"];
 
 /// One finding to be, before anything is counted or measured
 struct Job {
@@ -235,17 +292,12 @@ impl Browsers {
     }
 
     /// The folders this module answers for. Other rules that find the same by its layout do not know which browser has to
-    /// be closed first, so `scan` leaves these folders to us. A profile itself is not among them, there is more in it.
-    pub(crate) fn folders(&self) -> impl Iterator<Item = &Path> {
-        let of = |job: &Job| {
-            let install = &self.installs[job.install];
-            let above = std::iter::once(&install.data).chain(install.profiles.iter().map(|profile| &profile.data));
-            above.cloned().collect::<Vec<_>>()
-        };
-        self.jobs.iter().flat_map(move |job| {
-            let above = of(job);
-            job.sets.iter().map(|set| set.folder.as_path()).filter(move |folder| !above.iter().any(|dir| dir == folder))
-        })
+    /// be closed first, so `scan` leaves these to us. Of a profile itself only single files are among them.
+    pub(crate) fn sets(&self) -> impl Iterator<Item = FileSet> {
+        let profiles = self.installs.iter().flat_map(|install| &install.profiles);
+        let folders = RESERVED.iter().chain(traces::VISITED_FOLDERS);
+        let reserved = profiles.flat_map(move |p| folders.clone().map(|name| all(below(&p.data, name))));
+        self.jobs.iter().flat_map(|job| job.sets.iter().cloned()).chain(reserved)
     }
 
     /// Finds the traces and caches of all browsers. The cookies of the sites in `keep` stay.
@@ -285,6 +337,23 @@ fn sets<'a>(
         let place = |root: &&Path| if folder.is_empty() { root.to_path_buf() } else { below(root, folder) };
         sets.extend(roots(*at).iter().map(|root| FileSet { only: only.clone(), deep: false, ..all(place(root)) }));
     }
+    if kind == Kind::Cache {
+        // Every browser has some of its own, they all call them that
+        let others = roots(At::Cache).into_iter().flat_map(|root| subfolders(cx, root));
+        let known: Vec<PathBuf> = sets.iter().map(|set: &FileSet| set.folder.clone()).collect();
+        let is_cache = |folder: &PathBuf| {
+            let name = folder.file_name().unwrap_or_default().to_string_lossy();
+            name.to_lowercase().contains("cache")
+                && !traces::VISITED_FOLDERS.contains(&&*name)
+                && !known.contains(folder)
+        };
+        // The folder above the profiles can be one itself, as with Opera
+        let is_shared = |folder: &PathBuf| {
+            let name = folder.strip_prefix(&install.data).ok().and_then(Path::to_str).unwrap_or_default();
+            folders.iter().any(|(_, at, names)| *at == At::Install && names.contains(&name))
+        };
+        sets.extend(others.filter(|folder| is_cache(folder) && !is_shared(folder)).map(all));
+    }
     for profile in profiles {
         match kind {
             Kind::Cache if chromium => sets.extend(embedded(cx, &profile.data)),
@@ -298,7 +367,9 @@ fn sets<'a>(
             _ => {}
         }
     }
-    sets.retain(|set| set.folder.is_dir());
+    // With Opera the folder above the profiles is one itself
+    let mut seen = HashSet::new();
+    sets.retain(|set| set.folder.is_dir() && seen.insert((set.folder.clone(), set.only.clone())));
     sets
 }
 
@@ -318,12 +389,11 @@ fn embedded(cx: &Context, profile: &Path) -> Vec<FileSet> {
     partitions.flat_map(|partition| CACHES.iter().map(move |name| all(partition.join(name)))).collect()
 }
 
-/// The offline copies of web sites, a set per site. Extensions use the same place for their own data, and that is never
-/// touched. The index of every folder names the owner; without a readable index the folder stays.
+/// The offline copies of web sites, a set per site. Those of embedded pages lie in `WebStorage` and go with the data of the
+/// sites. Extensions use the same place for their own data, and that is never touched. The index of every folder names the
+/// owner; without a readable index the folder stays.
 fn offline(cx: &Context, profile: &Path) -> Vec<FileSet> {
-    let mut folders = subfolders(cx, &below(profile, OFFLINE));
-    let embedded = subfolders(cx, &profile.join(OFFLINE_EMBEDDED));
-    folders.extend(embedded.into_iter().map(|bucket| bucket.join("CacheStorage")));
+    let folders = subfolders(cx, &below(profile, OFFLINE));
     let of_a_site = |folder: &PathBuf| {
         fs::read(folder.join("index.txt")).is_ok_and(|index| {
             let names = |what: &[u8]| index.windows(what.len()).any(|part| part == what);
@@ -340,20 +410,18 @@ fn firefox_sites(cx: &Context, profile: &Path) -> Vec<String> {
     names.filter(|name| name.starts_with("http")).map(str::to_owned).collect()
 }
 
-/// What sites have stored for good, without those in `keep`. A set per folder. Chromium keeps the short texts of all sites
-/// (`Local Storage`) in one file together with those of the extensions, so that one stays.
-fn stored(cx: &Context, install: &Install, profile: &Profile, keep: &Keep) -> Vec<FileSet> {
+/// What sites have stored for good, without those in `keep`.
+fn stored(cx: &Context, install: &Install, profile: &Profile, keep: &Keep) -> Vec<Rows> {
     let mut kept = sites::Sites::new(&keep.sites);
     if install.browser.engine == Engine::Chromium {
-        // `https_example.com_0.indexeddb.leveldb`: scheme, host and port
-        let folder = profile.data.join("IndexedDB");
+        // `https_example.com_0.indexeddb.leveldb`, or only `https_example.com_0`:
+        // <https://github.com/chromium/chromium/blob/main/content/browser/indexed_db/file_path_util.cc>
         let mut goes = |path: &PathBuf| {
             let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-            let site = name.strip_prefix("https_").or_else(|| name.strip_prefix("http_"));
-            let host = site.and_then(|rest| rest.split(".indexeddb.").next()?.rsplit_once('_'));
-            host.is_some_and(|(host, _)| !kept.keep(host, ""))
+            kept.goes(name.split(".indexeddb.").next().unwrap_or_default())
         };
-        return subfolders(cx, &folder).into_iter().filter(|path| goes(path)).map(whole).collect();
+        let folders = subfolders(cx, &profile.data.join("IndexedDB")).into_iter().filter(|path| goes(path));
+        return traces::chromium_sites(&profile.data, &keep.sites, folders.map(whole).collect());
     }
     // `https+++example.com+8080^partitionKey=…`
     let mut goes = |name: &String| {
@@ -363,7 +431,8 @@ fn stored(cx: &Context, install: &Install, profile: &Profile, keep: &Keep) -> Ve
     };
     let folder = below(&profile.data, "storage/default");
     let names = firefox_sites(cx, &profile.data).into_iter().filter(|name| goes(name));
-    names.flat_map(|name| ["idb", "ls"].map(|part| whole(folder.join(&name).join(part)))).collect()
+    let sets = names.flat_map(|name| ["idb", "ls", "fs"].map(|part| whole(folder.join(&name).join(part)))).collect();
+    vec![traces::firefox_storage(&profile.data, sets), traces::firefox_texts(&profile.data, &keep.sites)]
 }
 
 fn whole(folder: PathBuf) -> FileSet {
@@ -383,10 +452,15 @@ fn build(cx: &Context, job: &Job, install: &Install, profile: Option<&Profile>, 
         (Kind::Cookies, false) => traces::firefox_cookies(&profile.data, &keep.sites),
         (Kind::Forms, true) => traces::chromium_forms(&profile.data),
         (Kind::Forms, false) => traces::firefox_forms(&profile.data),
-        (Kind::Sites, _) => return files(kind, install, Some(profile), stored(cx, install, profile, keep), keep),
+        (Kind::Sites, _) => return data(cx, kind, install, profile, keep, stored(cx, install, profile, keep)),
+        // Firefox keeps account of what lies in its storage
+        (Kind::Offline, false) => {
+            let list = vec![traces::firefox_storage(&profile.data, job.sets.clone())];
+            return data(cx, kind, install, profile, keep, list);
+        }
         _ => return files(kind, install, Some(profile), job.sets.clone(), keep),
     };
-    rows(cx, kind, install, profile, keep, list.into_iter().filter(|rows| rows.db.is_file()).collect())
+    rows(cx, kind, install, profile, keep, list.into_iter().filter(|rows| sweep::rows::exists(&rows.db)).collect())
 }
 
 /// The user is told about the first database, the others go along. One that cannot be read is there all the same, with the
@@ -404,20 +478,16 @@ fn rows(
         Ok(0) => {
             // Never at the other kinds: a page the user has not looked at for years is no download that was left over
             let telling = kind == Kind::History || kind == Kind::Cookies && keep.sites.is_empty();
-            if !telling || !list.iter().any(sweep::rows::remains) {
+            // The browser does not show these, and has them all the same
+            let hidden = |rows: &Rows| rows.db.ends_with("shared_proto_db");
+            if !list.iter().any(|rows| (telling || hidden(rows)) && sweep::rows::remains(rows)) {
                 return None;
             }
             (0, Some(t("Nur noch Reste von früher.", "Only remains from before.")))
         }
         Ok(count) => (count, None),
         Err(why) => {
-            let running = install.browser.programs.iter().any(|name| context::is_running(cx.running(), name))
-                || install.locks(Some(profile)).iter().any(|file| lock::held(file));
-            let why = if running && why != Trouble::Foreign {
-                t("Der Browser läuft gerade.", "The browser is running right now.")
-            } else {
-                why.text()
-            };
+            let why = reason(cx, install, profile, why);
             (0, Some(t(&format!("Anzahl unbekannt: {}", why.de), &format!("Number unknown: {}", why.en))))
         }
     };
@@ -428,27 +498,56 @@ fn rows(
     Some(finding.measured(0, count, Vec::new()))
 }
 
+fn reason(cx: &Context, install: &Install, profile: &Profile, why: Trouble) -> Text {
+    let running = install.browser.programs.iter().any(|name| context::is_running(cx.running(), name))
+        || install.locks(Some(profile)).iter().any(|file| lock::held(file));
+    if running && why != Trouble::Foreign {
+        return t("Der Browser läuft gerade.", "The browser is running right now.");
+    }
+    why.text()
+}
+
+/// Folders together with the databases that keep account of them. Its folders are called like the sites, so there are no
+/// examples.
+fn data(
+    cx: &Context,
+    kind: Kind,
+    install: &Install,
+    profile: &Profile,
+    keep: &Keep,
+    mut list: Vec<Rows>,
+) -> Option<Finding> {
+    let (mut bytes, mut count, mut trouble) = (0, 0, None);
+    for rows in &mut list {
+        let found = sweep::files::measure_all(std::mem::take(&mut rows.files));
+        rows.files = found.sets;
+        bytes += found.bytes;
+        count += found.count;
+        match sweep::rows::count(rows) {
+            Ok(number) => count += number,
+            Err(why) => _ = trouble.get_or_insert(why),
+        }
+    }
+    if count == 0 && trouble.is_none() {
+        return None;
+    }
+    let mut finding = make(kind, install, Some(profile), keep, Plan::Rows(list));
+    if let Some(why) = trouble.map(|why| reason(cx, install, profile, why)) {
+        finding.what = t(
+            &format!("{} Nicht alles lässt sich zählen: {}", finding.what.de, why.de),
+            &format!("{} Not everything can be counted: {}", finding.what.en, why.en),
+        );
+    }
+    Some(finding.measured(bytes, count, Vec::new()))
+}
+
 fn files(kind: Kind, install: &Install, profile: Option<&Profile>, sets: Vec<FileSet>, keep: &Keep) -> Option<Finding> {
     let found = sweep::files::measure_all(sets);
     if found.count == 0 {
         return None;
     }
-    // Firefox keeps account of what lies in its storage
-    let storage = profile.filter(|_| matches!(kind, Kind::Offline | Kind::Sites));
-    let plan = match storage.filter(|profile| profile.data.join("storage.sqlite").is_file()) {
-        Some(profile) => Plan::Rows(vec![traces::firefox_storage(&profile.data, found.sets)]),
-        None => Plan::Files(found.sets),
-    };
-    let barred = match &plan {
-        Plan::Rows(list) => sweep::rows::barred(&list[0].db),
-        _ => None,
-    };
-    let mut finding = make(kind, install, profile, keep, plan);
-    if let Some(why) = barred.map(Trouble::text) {
-        finding.what = t(&format!("{} {}", finding.what.de, why.de), &format!("{} {}", finding.what.en, why.en));
-    }
-    // Folders of sites would name them
-    let parts: Vec<Part> = if finding.area == Area::Traces { Vec::new() } else { found.parts };
+    let finding = make(kind, install, profile, keep, Plan::Files(found.sets));
+    let parts = if finding.area == Area::Traces { Vec::new() } else { found.parts };
     Some(finding.measured(found.bytes, found.count, parts))
 }
 
@@ -601,17 +700,10 @@ fn texts(kind: Kind, chromium: bool, keeps_sites: bool) -> (Area, Risk, Text, Te
                 "Was Webseiten auf diesem Computer abgelegt haben, etwa Nachrichten, Entwürfe und Spielstände.",
                 "What websites have stored on this computer, such as messages, drafts and saved games.",
             ),
-            if chromium {
-                t(
-                    "Was nicht auch im Internet liegt, ist verloren. Kleine Einstellungen der Seiten bleiben.",
-                    "What is not on the internet as well is lost. Small settings of the sites stay.",
-                )
-            } else {
-                t(
-                    "Was nicht auch im Internet liegt, ist verloren. Manche Seiten verlangen eine neue Anmeldung.",
-                    "What is not on the internet as well is lost. Some sites ask you to sign in again.",
-                )
-            },
+            t(
+                "Was nicht auch im Internet liegt, ist verloren, auch bei installierten Web-Apps. Manche Seiten verlangen eine neue Anmeldung und schicken Benachrichtigungen erst wieder nach dem nächsten Besuch. Ihre Skripte im Hintergrund löscht der Browser beim nächsten Start.",
+                "What is not on the internet as well is lost, also in installed web apps. Some sites ask you to sign in again and send notifications only after the next visit. The browser deletes their background scripts at its next start.",
+            ),
         ),
         Kind::Updates => (
             Area::Programs,
@@ -778,13 +870,10 @@ mod tests {
         old_fixture(&copies.join("extension").join("index.txt"), b"\x12\x20chrome-extension://abcdef/ https://a.org");
         old_fixture(&copies.join("extension").join("1").join("x_0"), b"notes");
         old_fixture(&copies.join("unknown").join("1").join("x_0"), b"who knows");
-        let embedded = profile.join("WebStorage").join("7").join("CacheStorage");
-        old_fixture(&embedded.join("index.txt"), b"\x1a\x20https://chat.org/^0https://example.com");
-
         let found = computer.search(&[]);
         assert_eq!(found.len(), 1);
         let folders: Vec<_> = found[0].1.plan_files().unwrap().iter().map(|set| set.folder.clone()).collect();
-        assert_eq!(folders, [copies.join("site"), embedded]);
+        assert_eq!(folders, [copies.join("site")]);
         assert_eq!((found[0].1.risk, found[0].1.ticked), (Risk::Costs, false));
     }
 
@@ -871,11 +960,15 @@ mod tests {
                     "Default/adblock_cache",
                     "Default/Code Cache/js",
                     "Default/Storage/ext/abc/def/GPUCache",
+                    "Default/Some Browser's Own Cache",
                 ][..],
             ),
             ("Default:sessions", &["Default/Session Storage"]),
-            ("crashes", &["Crashpad/reports", "Crashpad/pending"]),
-            ("metrics", &["BrowserMetrics", "DeferredBrowserMetrics", "Default/VideoDecodeStats"]),
+            ("crashes", &["Crashpad/reports", "Crashpad/pending", "Default/Crash Reports"]),
+            (
+                "metrics",
+                &["BrowserMetrics", "Stability", "Default/VideoDecodeStats", "Default/Feature Engagement Tracker"],
+            ),
             ("shaders", &["GrShaderCache"]),
             ("updates", &["component_crx_cache", "extensions_crx_cache"]),
         ] {
@@ -889,7 +982,7 @@ mod tests {
         old_fixture(&data.join("CrashpadMetrics-active.pma"), b"1");
         let found = computer.search(&[]);
         assert_eq!(found.len(), 6, "{:?}", ids(&found));
-        assert_eq!(found.iter().find(|(id, _)| id.ends_with(":metrics")).unwrap().1.count, 4);
+        assert_eq!(found.iter().find(|(id, _)| id.ends_with(":metrics")).unwrap().1.count, 5);
 
         let computer = Computer::new();
         let profile = computer.firefox.0.join("ab.default");
@@ -947,14 +1040,29 @@ mod tests {
         };
         let touchy = |count| Some((count, Risk::Touchy, false, 0));
         assert_eq!(count(&[], "Default:sites"), touchy(3), "never those of extensions");
-        assert_eq!(count(&["example.com"], "Default:sites"), touchy(2));
+        // Pages inside of other pages: only `QuotaManager` knows whose folder this is
+        for bucket in ["5", "6", "7", "8"] {
+            old_fixture(&below(&profile, "WebStorage").join(bucket).join("IndexedDB/indexeddb.leveldb/1.log"), b"1");
+        }
+        database(
+            &profile.join("WebStorage").join("QuotaManager"),
+            "CREATE TABLE buckets(id INTEGER PRIMARY KEY, storage_key TEXT);
+             INSERT INTO buckets VALUES (5, 'https://chat.org/^0https://other.org'), (6, 'chrome-extension://abc/'),
+                (7, 'https://chat.org/^0https://example.com');",
+        );
+        assert_eq!(count(&[], "Default:sites"), touchy(3 + 2 + 2), "two folders and their two entries");
+        assert_eq!(count(&["example.com"], "Default:sites"), touchy(2 + 1 + 1));
         assert_eq!(count(&[], "ab.default:sites"), touchy(6));
         assert_eq!(
             count(&["example.com"], "ab.default:sites"),
             touchy(2),
             "also what others keep inside of a kept site"
         );
-        assert_eq!(count(&[], "ab.default:offline"), Some((3, Risk::Costs, false, 3)));
+        assert_eq!(
+            count(&[], "ab.default:offline"),
+            Some((3, Risk::Costs, false, 0)),
+            "the examples would name the sites"
+        );
         let found = computer.search(&[]);
         let offline = &found.iter().find(|(id, _)| id.ends_with("ab.default:offline")).unwrap().1;
         assert!(matches!(&offline.plan, Plan::Rows(list) if list[0].db.ends_with("storage.sqlite")), "Firefox is told");
@@ -1035,6 +1143,47 @@ mod tests {
         old_fixture(&firefox.join("bookmarkbackups").join("x"), b"x");
         let found = computer.search(&[]);
         assert!(found.is_empty(), "{:?}", ids(&found));
+    }
+
+    /// The log says how much went, never from which site: a folder is called like it.
+    #[test]
+    fn the_log_does_not_name_the_site() {
+        let computer = Computer::new();
+        let profile = computer.chrome.0.join("Default");
+        old_fixture(&profile.join("Preferences"), b"{}");
+        old_fixture(&profile.join("IndexedDB/https_geheim.example_0.indexeddb.leveldb/1.ldb"), b"1");
+        let firefox = computer.firefox.0.join("ab.default");
+        old_fixture(&firefox.join("prefs.js"), b"");
+        for part in ["idb", "cache"] {
+            old_fixture(&below(&firefox, "storage/default/https+++geheim.example").join(part).join("x"), b"1");
+        }
+        let found: Vec<Finding> = computer.search(&[]).into_iter().map(|(_, finding)| finding).collect();
+        assert_eq!(found.len(), 3);
+        let folder = computer.home.join("log");
+        let report = sweep::sweep(&found, &crate::journal::Journal::new(folder.clone(), true), &crate::Progress::new());
+        assert_eq!((report.done.len(), &report.open[..]), (3, &[][..]));
+        let log = fs::read_to_string(folder.join("history.jsonl")).unwrap();
+        assert!(log.lines().count() == 3 && !log.contains("geheim"), "{log}");
+    }
+
+    /// Carries out findings on a real profile that was made for it, to look at what is left. Only in a folder for tests:
+    /// `CLEANER_HOME=<folder with Local/Microsoft/Edge/User Data> CLEANER_FINDINGS=sites,history CLEANER_KEEP=a.org`
+    #[test]
+    #[ignore = "by hand, with a profile somebody has thrown away"]
+    fn clean_a_profile_made_for_it() {
+        let home = fs::canonicalize(std::env::var("CLEANER_HOME").unwrap()).unwrap();
+        assert!(home.to_string_lossy().to_lowercase().contains("temp"), "only in a folder for tests");
+        let var = |name: &str| std::env::var(name).unwrap_or_default();
+        let no = PathBuf::new;
+        let computer =
+            Computer { _dir: tempfile::tempdir().unwrap(), home, chrome: (no(), no()), firefox: (no(), no()) };
+        let (kinds, keep) = (var("CLEANER_FINDINGS"), var("CLEANER_KEEP"));
+        let mut found: Vec<Finding> = computer.search_with(&[], &[&keep]).into_iter().map(|(_, f)| f).collect();
+        found.retain(|finding| kinds.split(',').any(|kind| finding.id.ends_with(&format!(":{kind}"))));
+        found.iter_mut().for_each(|finding| finding.busy.clear());
+        found.iter().for_each(|f| println!("{} {} {} {}", f.id, f.bytes, f.count, f.what.de));
+        let journal = crate::journal::Journal::new(computer.home.join("log"), true);
+        println!("{:#?}", sweep::sweep(&found, &journal, &crate::Progress::new()));
     }
 
     /// `cargo test --release -p cleaner-core how_long -- --ignored --nocapture`. Only reads, and names nothing.

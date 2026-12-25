@@ -97,12 +97,21 @@ pub(super) fn installs(cx: &Context) -> Vec<Install> {
         install.profiles.retain(|p| seen.insert(fs::canonicalize(&p.data).unwrap_or_else(|_| p.data.clone())));
     }
     found.retain(|(_, _, install)| !install.profiles.is_empty());
-    // The kind alone, as long as that is clear
-    let kinds: Vec<_> = found.iter().map(|(kind, _, install)| (install.browser.id, *kind)).collect();
+    tell_apart(found)
+}
+
+/// The kind alone, as long as that is clear, otherwise with its name. A Flatpak that has moved its folder has two places
+/// under one name, those are told apart by the folder.
+fn tell_apart(found: Vec<Found>) -> Vec<Install> {
+    let all: Vec<_> = found.iter().map(|(kind, name, install)| (install.browser.id, *kind, name.clone())).collect();
     let tell = |(kind, name, mut install): Found| {
-        let twins = kinds.iter().filter(|other| **other == (install.browser.id, kind)).count();
+        let id = install.browser.id;
+        let twins = all.iter().filter(|other| (other.0, other.1) == (id, kind)).count();
+        let namesakes = all.iter().filter(|other| **other == (id, kind, name.clone())).count();
+        let place = install.tag.split_once('-').map_or(name.as_str(), |(_, place)| place);
+        let name = if namesakes > 1 { place } else { &name };
         install.variant = match kind {
-            Some("") => Some(name),
+            Some("") => Some(name.to_owned()),
             _ if twins > 1 => Some(format!("{} {name}", kind.unwrap_or_default()).trim().to_owned()),
             kind => kind.map(str::to_owned),
         };
@@ -384,6 +393,26 @@ mod tests {
                 install.variant
             );
         }
+    }
+
+    /// On every system, the places of a Flatpak above only exist on Linux.
+    #[test]
+    fn two_folders_of_one_flatpak_are_told_apart() {
+        let place = |kind, tag: &str| -> Found {
+            let (data, profiles) = (PathBuf::new(), Vec::new());
+            (
+                kind,
+                "org.x".to_owned(),
+                Install { browser: &BROWSERS[0], tag: tag.into(), variant: None, data, profiles },
+            )
+        };
+        let names = |found| tell_apart(found).into_iter().map(|install| install.variant).collect::<Vec<_>>();
+        let (old, new) = (place(Some("Flatpak"), "flatpak-org.x/.old"), place(Some("Flatpak"), "flatpak-org.x/new"));
+        let expected =
+            [Some("Flatpak org.x/.old"), Some("Flatpak org.x/new"), None].map(|name| name.map(str::to_owned));
+        let config = (None, String::new(), place(None, "config").2);
+        assert_eq!(names(vec![old, new, config]), expected);
+        assert_eq!(names(vec![place(Some("Flatpak"), "flatpak-org.x/.old")]), [Some("Flatpak".to_owned())]);
     }
 
     #[test]

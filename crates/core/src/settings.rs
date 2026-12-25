@@ -51,9 +51,23 @@ impl Settings {
         Some(settings::folder("The Cleaner", "the-cleaner")?.join("settings.json"))
     }
 
-    /// The settings, or the defaults when there are none yet.
+    /// The settings, or the defaults when there are none yet. A damaged file is put aside, and that stays an error until
+    /// somebody saves again: the list of kept sites was in there, and an empty one would mean that all cookies go.
     pub fn load(file: &Path) -> Result<Self, Problem> {
-        Ok(settings::load(file)?.unwrap_or_default())
+        if let Some(settings) = settings::load(file)? {
+            return Ok(settings);
+        }
+        // `settings.damaged.json`, `settings.damaged-2.json` …
+        let kept = |path: &PathBuf| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+            name.strip_prefix(&*stem).is_some_and(|rest| rest.starts_with(".damaged"))
+        };
+        let beside = file.parent().and_then(|folder| std::fs::read_dir(folder).ok()).into_iter().flatten().flatten();
+        match beside.map(|entry| entry.path()).find(kept) {
+            Some(kept) => Err(Problem::Damaged { kept }),
+            None => Ok(Self::default()),
+        }
     }
 
     pub fn save(&self, file: &Path) -> io::Result<()> {
@@ -94,6 +108,19 @@ mod tests {
     struct Window {
         #[serde(default)]
         dark: bool,
+    }
+
+    /// The first call puts the damaged file aside. The second one must not take that for "no settings yet".
+    #[test]
+    fn a_damaged_file_stays_a_problem_until_somebody_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        crate::journal::write_fixture(&file, r#"{"keep_sites":["example.com""#);
+        for _ in 0..3 {
+            assert!(matches!(Settings::load(&file), Err(Problem::Damaged { .. })));
+        }
+        Settings::default().save(&file).unwrap();
+        assert!(Settings::load(&file).is_ok());
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! below. A place that does not exist costs one question to the system, so rare browsers are in here as well. The winapp2
 //! rules for all of them are switched off, see [`answers_for`].
 
+use crate::finding::wildcard;
 use Engine::{Chromium, Firefox};
 use Spot::*;
 
@@ -95,9 +96,19 @@ const ALSO: &[&str] =
     &["Mozilla Firefox", "Yandex", "Coc Coc", "FlashPeak SlimJet", "Mullvad", "IceCat", "QQBrowser", "UC"];
 
 /// The rules winapp2 has for every browser: the same names each time, behind the name of the browser. Not offered here, on
-/// purpose: passwords, bookmarks and their backups, saved addresses, extensions and their cookies, apps, synchronisation,
-/// permissions, protection (certificates, Safe Browsing, HSTS), licences for videos, and lists the browser fetches again
-/// right away (autoplay, privacy sandbox). The counters in the registry hold a few bytes and no trace.
+/// purpose:
+/// - Passwords, bookmarks and their backups, saved addresses, extensions and what they keep (also `Extension State`), apps,
+///   synchronisation, permissions, protection (certificates, Safe Browsing, HSTS), licences for videos.
+/// - `Ya Autofill Data` of Yandex: nobody describes what is in it, and it may be saved addresses and cards.
+/// - What the user has chosen: watched prices and parcels (`commerce_subscription_db`, `parcel_tracking_db`), groups of tabs
+///   shared with others (`DataSharing`), sites that may send messages (`GCM Store`, `EdgePushStorage`), and the start page of
+///   Yandex (`Tablo`, `Wallpapers`).
+/// - `shared_proto_db`: many parts of the browser keep their state in it, so only the downloads go from it.
+/// - Parts of living databases (`*-journal`, `*.log`, `*.ldb`, `CURRENT`, `LOCK`): without them the browser loses data.
+/// - Copies of damaged files that may hold the passwords (`logins.json.corrupt`). Those of databases go.
+/// - What comes back right away (`OriginTrials`, `Optimization*`, `Avatars`, `Module Info Cache`, lists for autoplay).
+///
+/// A test compares all other places with the ones this module knows.
 const TOPICS: &[&str] = &[
     "Autocomplete History",
     "Autofill Data",
@@ -137,6 +148,36 @@ pub(crate) fn answers_for(entry: &str) -> bool {
             ALSO.contains(&name) || BROWSERS.iter().any(|browser| browser.name.eq_ignore_ascii_case(name))
         })
     })
+}
+
+/// Topics that also have places outside of the data of the browser: reports beside it, notes of the setup, pictures, tabs.
+const ELSEWHERE: &[&str] =
+    &["Bookmark Favicons", "Caches", "Telemetry", "Web Browsing Session", "Web Browsing Session Backups"];
+
+/// Does this module answer for this folder or key of a winapp2 entry? If not, it stays with winapp2, so nothing gets lost.
+pub(crate) fn takes(entry: &str, path: &str) -> bool {
+    let topic = entry.trim_end_matches('*').trim_end();
+    answers_for(entry) && (!ELSEWHERE.iter().any(|end| topic.ends_with(&format!(" {end}"))) || inside(path))
+}
+
+/// Is this place in the data of one of our browsers, or above it? Written as winapp2 writes it, with `*`.
+fn inside(path: &str) -> bool {
+    let path = path.to_lowercase();
+    let parts: Vec<&str> = path.split('\\').collect();
+    let meets = |root: String| {
+        let root = root.to_lowercase().replace('/', "\\");
+        parts.iter().zip(root.split('\\')).all(|(part, name)| wildcard(part, name))
+    };
+    parts.contains(&"user data")
+        || BROWSERS.iter().flat_map(|browser| browser.spots).any(|spot| match spot {
+            Local(path) => meets(format!("%LocalAppData%/{path}")),
+            Roaming(path) => ["", "Local"].iter().any(|kind| meets(format!("%{kind}AppData%/{path}"))),
+            StoreLocal(package, path) => meets(format!("%LocalAppData%/Packages/{package}/LocalCache/Local/{path}")),
+            StoreRoaming(package, path) => ["Roaming", "Local"]
+                .iter()
+                .any(|kind| meets(format!("%LocalAppData%/Packages/{package}/LocalCache/{kind}/{path}"))),
+            _ => false,
+        })
 }
 
 pub(super) const BROWSERS: &[Browser] = &[
@@ -696,6 +737,7 @@ pub(super) const BROWSERS: &[Browser] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     #[test]
     fn winapp2_leaves_our_browsers_to_us_and_nothing_else() {
@@ -715,5 +757,80 @@ mod tests {
         {
             assert!(!answers_for(other), "{other}");
         }
+    }
+
+    /// Every place winapp2 has for our browsers: it stays with winapp2, or this module knows it, or it is among what stays on
+    /// purpose. A new one in the list makes this fail.
+    #[test]
+    fn no_place_of_winapp2_gets_lost() {
+        // The reasons are at `TOPICS`
+        const ON_PURPOSE: &str = "commerce_subscription_db,parcel_tracking_db,DataSharing,GCM Store,EdgePushStorage,\
+            EdgePushStorageWithWinRt,Extension State,SmartScreen,YandexStore,Coccoc Notifications,newtab,Tablo*,Wallpapers,\
+            OriginTrials,Optimization*,optimization*,Avatars,Module Info Cache,update_info.rss,Update State.json,\
+            Last Browser,Last Version,times.json,LOG,LOG.old,LOCK,CURRENT,MANIFEST-*,*.ldb,*.log,*-journal,\
+            ServerCertificate,cert9.db,ClientAuthRememberList.txt,SiteSecurityServiceState*,security_state,\
+            notificationstore,notificationstore.json,serviceworker.txt,parent.lock,session*.json*,*.corrupt";
+        const NEVER: &str = "Autofill Data,Autofill Data & Search Engine Preferences,Autoplay Preferences,\
+            Bookmark Backups,Default App Handlers,DRM Data,Extension Cookies,Pinned Tabs,Privacy Sandbox,\
+            Progressive Web Apps,Saved Usernames & Passwords,Security & Threat Detection,Sync Data,Website Permissions";
+        let sources = [include_str!("mod.rs"), include_str!("traces.rs")].concat();
+        let known: Vec<&str> = sources.split('"').flat_map(|text| text.split('/')).collect();
+        let fine = |name: &str| {
+            // Whatever is called like a cache is found by that
+            name.to_lowercase().contains("cache")
+                || ON_PURPOSE.split(',').any(|known| known == name)
+                || known.iter().any(|known| wildcard(name, known) || wildcard(known, name) && known.len() > 2)
+        };
+        let list = include_str!("../../../../rules/winapp2/winapp2.ini");
+        let (mut entry, mut elsewhere, mut ours, mut names) = ("", 0, 0, BTreeMap::new());
+        for line in list.lines().map(str::trim) {
+            if let Some(name) = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+                entry = name;
+            }
+            let Some((_, value)) = line.split_once('=').filter(|(key, _)| key.contains("Key")) else { continue };
+            let mut value = value.split('|');
+            let (path, files) = (value.next().unwrap_or_default(), value.next().unwrap_or_default());
+            let topic = TOPICS.iter().filter(|topic| entry.ends_with(&format!(" {topic} *")));
+            let topic = topic.max_by_key(|topic| topic.len()).filter(|_| answers_for(entry));
+            if !topic.is_some_and(|topic| !NEVER.split(',').any(|never| never == *topic)) {
+                assert_eq!(takes(entry, path), topic.is_some());
+                continue;
+            }
+            if !takes(entry, path) {
+                elsewhere += 1;
+                continue;
+            }
+            ours += 1;
+            let parts: Vec<&str> = path.split('\\').collect();
+            let is_root = |part: &&str| ["User Data", "Profiles", "ChromiumViewer"].contains(part);
+            let root = parts.iter().position(is_root).or(parts.iter().position(|part| part.starts_with("Opera ")));
+            let is_profile = |part: &&&str| {
+                ["*", "Default", "_side_profiles", "Opera Stable", "Opera GX*", "Opera*"].contains(*part)
+            };
+            // The first folder below the profile, or files right in it
+            match parts.iter().skip(root.map_or(parts.len(), |at| at + 1)).find(|part| !is_profile(part)) {
+                Some(folder) => _ = names.entry(*folder).or_insert(entry),
+                None => {
+                    files.split(';').filter(|name| *name != "*").for_each(|name| _ = names.entry(name).or_insert(entry))
+                }
+            }
+        }
+        names.retain(|name, _| !fine(name));
+        assert!(names.is_empty(), "{names:?}");
+        assert!(elsewhere > 200 && ours > 3000, "{elsewhere} {ours}");
+        // Beside the data, so they stay with winapp2
+        for path in [
+            r"%LocalAppData%\BraveSoftware\CrashReports",
+            r"%ProgramFiles%\Google\Chrome*\Application\SetupMetrics",
+            r"%AppData%\360safe\SoftMgr\Cache",
+            r"HKCU\Software\Google\Chrome\StabilityMetrics",
+        ] {
+            assert!(!takes("Brave Telemetry *", path), "{path}");
+        }
+        assert!(!takes("Sleipnir Caches *", r"%AppData%\Fenrir Inc\Sleipnir5\setting\client\thumbnail"));
+        for path in [r"%LocalAppData%\Google\Chrome*\User Data\*\Logs", r"%LocalAppData%\Google\Chrome*"] {
+            assert!(takes("Google Chrome Telemetry *", path), "{path}");
+        }
+        assert!(takes("Google Chrome Pinned Tabs *", r"HKCU\Software\Google\Chrome\PreferenceMACs\Default"));
     }
 }

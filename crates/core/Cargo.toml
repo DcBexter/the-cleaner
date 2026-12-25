@@ -18,6 +18,8 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 # the code, Renovate keeps it fresh. idna is in the tree already: browsers store "xn--…", people type "müller.de".
 psl = "2"
 idna = "1"
+# Unpacks the blocks of the LevelDB folders Chromium keeps the data of websites in
+snap = "1"
 # The recycle bin for single files. Already in the tree through `files`, which only offers whole folders.
 trash = "5.4.2"
 # Our own rules are TOML files. Small, no runtime dependencies.

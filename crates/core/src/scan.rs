@@ -3,13 +3,13 @@
 
 use crate::browsers::Browsers;
 use crate::context::Context;
-use crate::finding::{Area, Finding};
+use crate::finding::{Area, FileSet, Finding};
 use crate::progress::Progress;
 use crate::{browsers, dev, orphans, rules, system};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::thread;
 
@@ -57,21 +57,35 @@ struct Claim {
     folder: PathBuf,
     /// With everything below it
     deep: bool,
+    /// Only files with these names, empty means all
+    only: Vec<String>,
 }
 
 impl Claim {
-    fn new(folder: &Path, deep: bool) -> Self {
+    fn new(set: &FileSet) -> Self {
         // On Windows case does not matter
         let folder =
-            if cfg!(windows) { PathBuf::from(folder.to_string_lossy().to_lowercase()) } else { folder.to_path_buf() };
-        Self { folder, deep }
+            if cfg!(windows) { PathBuf::from(set.folder.to_string_lossy().to_lowercase()) } else { set.folder.clone() };
+        Self { folder, deep: set.deep, only: set.only.clone() }
     }
 
+    /// Could the same file belong to both?
     fn meets(&self, other: &Self) -> bool {
-        self.folder == other.folder
+        let near = self.folder == other.folder
             || self.deep && other.folder.starts_with(&self.folder)
-            || other.deep && self.folder.starts_with(&other.folder)
+            || other.deep && self.folder.starts_with(&other.folder);
+        let all = self.only.is_empty() || other.only.is_empty();
+        near && (all || self.only.iter().any(|a| other.only.iter().any(|b| !apart(a, b))))
     }
+}
+
+/// Can no name fit both patterns? `*.log` and `*.pma` are apart, `a*` and `*b` are not.
+fn apart(a: &str, b: &str) -> bool {
+    let (a, b) = (a.to_lowercase(), b.to_lowercase());
+    let wild = ['*', '?'];
+    let (start, other) = (a.split(wild).next().unwrap_or_default(), b.split(wild).next().unwrap_or_default());
+    let (end, last) = (a.rsplit(wild).next().unwrap_or_default(), b.rsplit(wild).next().unwrap_or_default());
+    !(start.starts_with(other) || other.starts_with(start)) || !(end.ends_with(last) || last.ends_with(end))
 }
 
 impl Claims {
@@ -81,7 +95,7 @@ impl Claims {
             return false;
         }
         let sets = finding.plan_files().into_iter().flatten();
-        let folders: Vec<Claim> = sets.map(|set| Claim::new(&set.folder, set.deep)).collect();
+        let folders: Vec<Claim> = sets.map(Claim::new).collect();
         // The browsers share out their folders among themselves, single files in one folder can belong to several findings
         let is_browser = finding.id.starts_with("browser:");
         let reserved: &[Claim] = if is_browser { &[] } else { &self.browsers };
@@ -135,7 +149,7 @@ fn scan_with(sources: &[Source], cx: &Context, wanted: &Wanted, progress: &Progr
     // Looked for once, by whoever needs them first. The others go on searching in the meantime.
     let browsers = LazyLock::new(|| Browsers::new(cx));
     let claims = LazyLock::new(|| {
-        let browsers = browsers.folders().map(|folder| Claim::new(folder, true)).collect();
+        let browsers = browsers.sets().map(|set| Claim::new(&set)).collect();
         Mutex::new(Claims { browsers, ..Claims::default() })
     });
     let emit = |finding: Finding| {
@@ -170,7 +184,7 @@ fn scan_with(sources: &[Source], cx: &Context, wanted: &Wanted, progress: &Progr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::finding::{FileSet, Way};
+    use crate::finding::Way;
     use crate::text::{Text, t};
 
     fn files_at(id: &str, folder: &str) -> Finding {
@@ -209,12 +223,31 @@ mod tests {
 
     #[test]
     fn folders_of_browsers_are_left_to_their_own_module() {
-        let ours = Claim::new(Path::new("/x/chrome/cache"), true);
+        let ours = Claim::new(&FileSet::all("/x/chrome/cache".into(), Way::Bin));
         let mut claims = Claims { browsers: vec![ours], ..Claims::default() };
         assert!(!claims.take(&files_at("generic:chromium:chrome", "/x/chrome/cache")));
         assert!(!claims.take(&files_at("generic:cache:chrome", "/x/chrome")), "also a folder above");
         assert!(claims.take(&files_at("winapp2:Chrome Logs", "/x/chrome/logs")), "the rest is free");
         assert!(claims.take(&files_at("browser:chrome:config:Default:cache", "/x/chrome/cache")));
+    }
+
+    #[test]
+    fn single_files_of_a_folder_are_shared_out_by_name() {
+        let some = |id: &str, only: &str| {
+            let set = FileSet { only: vec![only.into()], deep: false, ..FileSet::all("/x/chrome".into(), Way::Bin) };
+            Finding { plan: crate::finding::Plan::Files(vec![set]), ..files_at(id, "/x") }
+        };
+        let ours = Claim::new(&some("", "*.pma").plan_files().unwrap()[0]);
+        // Whoever is quicker: both are there, unless they could mean the same file
+        for swap in [false, true] {
+            let mut claims = Claims { browsers: vec![ours.clone()], ..Claims::default() };
+            let mut both = [some("browser:chrome:config:metrics", "*.pma"), some("winapp2:x", "*.log")];
+            both[..].rotate_left(usize::from(swap));
+            assert!(both.iter().all(|finding| claims.take(finding)));
+            assert!(!claims.take(&some("winapp2:y", "BrowserMetrics*")));
+        }
+        assert!(apart("*.log", "*.pma") && apart("a*", "b*") && apart("a.txt", "b.txt") && apart("a.txt", "*.log"));
+        assert!(!apart("a*", "*b") && !apart("*.LOG", "x.log") && !apart("*", "x"));
     }
 
     /// `first` is slow and `second` quick. Both want the same folder.

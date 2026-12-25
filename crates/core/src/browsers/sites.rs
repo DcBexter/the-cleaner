@@ -75,11 +75,36 @@ impl Sites {
         kept
     }
 
+    /// Does what this owner has stored go? Not what belongs to extensions, or to a kept site.
+    pub(crate) fn goes(&mut self, owner: &str) -> bool {
+        of_the_web(owner).is_some_and(|(host, partition)| !self.keep(&host, &partition))
+    }
+
     /// Does this cookie stay? Yes when it belongs to a kept site, wherever it is embedded. Also yes when another site has
     /// set it inside of a kept one (`partition`): it exists only there, and the kept site may need it for its login.
     pub(crate) fn keep(&mut self, host: &str, partition: &str) -> bool {
         self.has(host) || partition_host(partition).is_some_and(|host| self.has(&host))
     }
+}
+
+/// Host and partition of the ways browsers write the owner of stored data. `None` for everything that is no web site.
+/// - `https://chat.org/^0https://example.com`: <https://github.com/chromium/chromium/blob/main/third_party/blink/common/storage_key/storage_key.cc>
+/// - `https_example.com_0`: <https://github.com/chromium/chromium/blob/main/storage/common/database/database_identifier.cc>
+/// - `gro.elpmaxe.www.:https:443`: `webappsstore.sqlite` of Firefox before version 68, still the one of Pale Moon
+fn of_the_web(owner: &str) -> Option<(String, String)> {
+    let web = |scheme: &str| scheme == "https" || scheme == "http";
+    if let Some((scheme, _)) = owner.split_once("://") {
+        let mut parts = owner.split('^');
+        let host = parts.next().unwrap_or_default().to_owned();
+        let partition = parts.find_map(|part| part.strip_prefix('0')).unwrap_or_default().to_owned();
+        return web(scheme).then_some((host, partition));
+    }
+    if let Some((backwards, rest)) = owner.split_once(".:") {
+        return web(rest.split(':').next()?).then(|| (backwards.chars().rev().collect(), String::new()));
+    }
+    let (scheme, rest) = owner.split_once('_')?;
+    let (host, _port) = rest.rsplit_once('_')?;
+    web(scheme).then(|| (host.to_owned(), String::new()))
 }
 
 /// The site a cookie is partitioned by. Chromium writes `https://example.com` (`top_frame_site_key`), Firefox writes
@@ -154,6 +179,30 @@ mod tests {
         assert_eq!(misread(&list), ["exmaple", "http:example.com", "com"]);
         assert_eq!(site("https://www.Example.com/login").as_deref(), Some("example.com"));
         assert_eq!(site("example"), None);
+    }
+
+    #[test]
+    fn stored_data_goes_by_its_owner_and_never_from_extensions() {
+        let mut sites = Sites::new(&["example.com".to_owned()]);
+        for owner in
+            ["https://other.org/", "http_localhost_3000", "gro.rehto.:http:80", "https://a.org/^0https://b.org"]
+        {
+            assert!(sites.goes(owner), "{owner}");
+        }
+        for owner in [
+            "https://www.example.com",
+            "https_example.com_0",
+            "moc.elpmaxe.www.:https:443",
+            "https://chat.org/^0https://example.com",
+            "https://example.com/^0https://other.org^31",
+            "chrome-extension://abc/",
+            "chrome-extension_abc_0",
+            "file__0",
+            "devtools://devtools/",
+            "",
+        ] {
+            assert!(!sites.goes(owner), "{owner}");
+        }
     }
 
     #[test]

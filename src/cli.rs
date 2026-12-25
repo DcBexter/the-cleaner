@@ -181,28 +181,32 @@ fn print_report(report: &Report, json: bool, german: bool) -> Result<(), String>
 fn run(args: Args) -> Result<(), String> {
     let cx = Context::new();
     let german = german(&cx);
-    // Kaputte oder fehlende Einstellungen halten nichts auf, es gelten die Vorgaben.
+    // Damaged or missing settings hold nothing up, the defaults apply.
     let (settings, unread) = match Settings::file().map(|file| Settings::load(&file)) {
         Some(Err(_)) => (Settings::default(), true),
         loaded => (loaded.and_then(Result::ok).unwrap_or_default(), false),
     };
+    // The list of sites to keep is among what could not be read. Both commands leave these findings out and say so.
+    let search = || {
+        let mut all = find_all(&cx, &settings);
+        if unread {
+            all.retain(|finding| !browsers::spares_sites(finding));
+            let why = t(
+                "Die Einstellungen waren nicht lesbar. Cookies und Daten von Webseiten bleiben deshalb stehen, bis wieder Einstellungen gespeichert sind.",
+                "The settings could not be read. Cookies and data of websites therefore stay until settings are saved again.",
+            );
+            eprintln!("{}", why.get(german));
+        }
+        all
+    };
     match args.command {
         Command::Help => println!("{HELP}"),
         Command::Scan => {
-            let findings = find_all(&cx, &settings);
+            let findings = search();
             print_scan(&cx, &findings, args.json, german)?;
         }
         Command::Clean { dry_run, yes, only } => {
-            let mut all = find_all(&cx, &settings);
-            // The list of sites to keep is among what could not be read
-            if unread {
-                all.retain(|finding| !browsers::spares_sites(finding));
-                let why = t(
-                    "Die Einstellungen sind nicht lesbar. Cookies und Daten von Webseiten bleiben deshalb stehen.",
-                    "The settings cannot be read. Cookies and data of websites therefore stay.",
-                );
-                eprintln!("{}", why.get(german));
-            }
+            let all = search();
             let chosen: Vec<Finding> = match &only {
                 Some(id) => {
                     let picked: Vec<Finding> = all.into_iter().filter(|f| &f.id == id).collect();
