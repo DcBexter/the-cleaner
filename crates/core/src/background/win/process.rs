@@ -1,6 +1,7 @@
 //! All processes with their use, from one question to the kernel, and what a program file says about itself.
 
-use super::key::{packaged, wide};
+use super::texts::packaged;
+use crate::key::wide;
 use crate::sweep::tasks::Com;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;

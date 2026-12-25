@@ -2,12 +2,12 @@
 
 use super::super::rules;
 use super::autostart::is_host;
-use super::key::wide;
 use super::owner::Owner;
 use super::process::Usage;
 use super::{Parts, program_of, unsure};
 use crate::background::{Advice, Item, Kind, of_the_system};
 use crate::context::is_elevated;
+use crate::key::wide;
 use crate::sweep::tasks::{Com, connect};
 use crate::text::Text;
 use std::collections::HashMap;

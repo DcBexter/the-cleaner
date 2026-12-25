@@ -2,16 +2,18 @@
 //! them (`StartupApproved`, `State`), the entries themselves are never touched.
 
 use super::super::rules::{self, Rule};
-use super::key::{Key, Value, packaged, wide};
 use super::owner::Owner;
 use super::process::{Helpers, Processes, is_below, same};
+use super::texts::{name_of, packaged};
 use super::{Parts, known_folder, program_of};
 use crate::background::{Item, Kind};
 use crate::finding::{Change, RegData};
+use crate::key::{Key, wide};
 use crate::sweep::registry;
 use crate::text::{Text, t};
 use std::path::{Path, PathBuf};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ};
+use windows::Win32::System::Registry::{REG_EXPAND_SZ, REG_SZ};
 use windows::Win32::UI::Shell::{FOLDERID_CommonStartup, FOLDERID_Startup, IShellLinkW, ShellLink};
 use windows::core::{GUID, Interface, PCWSTR};
 
@@ -62,9 +64,14 @@ pub(super) fn all(parts: &Parts) -> Vec<Entry> {
         let approved = Key::open(&approved_key(hive, place));
         let values = |name: &str| {
             let key = Key::open(&format!(r"{hive}\{view}\{CURRENT}\{name}"));
-            key.into_iter().flat_map(|key| key.values())
+            let values = key.map(|key| key.raw_values()).unwrap_or_default();
+            // Broken letters are no reason to leave a line out, that would only help who wants to hide.
+            let texts = values.into_iter().filter(|(_, data)| [REG_SZ.0, REG_EXPAND_SZ.0].contains(&data.kind));
+            texts.map(|(name, data)| {
+                (name_of(&name), registry::text_of(&data).split('\0').next().unwrap_or("").to_owned())
+            })
         };
-        for Value { name, exact, text: line } in values("Run") {
+        for ((name, exact), line) in values("Run") {
             let on = is_approved(approved.as_ref(), &name);
             let mut entry = Entry::of_line(format!("{}:{place}:{name}", hive.to_lowercase()), name, &line, on, parts);
             entry.locked = (!exact).then(|| {
@@ -77,7 +84,7 @@ pub(super) fn all(parts: &Parts) -> Vec<Entry> {
             });
             out.push(entry);
         }
-        for Value { name, text: line, .. } in values("RunOnce") {
+        for ((name, _), line) in values("RunOnce") {
             // `!` in front only says when Windows deletes the entry.
             let title = name.trim_start_matches(['!', '*']).to_owned();
             let key = format!("once:{}:{place}:{name}", hive.to_lowercase());
@@ -200,7 +207,7 @@ fn approved_key(hive: &str, place: &str) -> String {
 
 /// Windows counts in the first byte: odd is off. No value means that nobody ever switched it off.
 fn is_approved(key: Option<&Key>, name: &str) -> bool {
-    key.and_then(|key| key.bytes(name)).and_then(|data| data.first().copied()).is_none_or(|state| state % 2 == 0)
+    key.and_then(|key| key.value(name)).and_then(|value| value.data.first().copied()).is_none_or(|state| state % 2 == 0)
 }
 
 fn startup_folder(hive: &str, id: &GUID, parts: &Parts) -> Vec<Entry> {
@@ -259,11 +266,11 @@ fn apps() -> Vec<Entry> {
     let mut out = Vec::new();
     let Some(families) = Key::open(&format!(r"{APPS}\SystemAppData")) else { return out };
     let packages = Key::open(&format!(r"{APPS}\Repository\Packages"));
-    let installed = packages.as_ref().map(Key::keys).unwrap_or_default();
-    for family in families.keys() {
-        let Some(tasks) = families.sub(&family) else { continue };
-        for task in tasks.keys() {
-            let Some(state) = tasks.sub(&task).and_then(|task| task.number("State")) else { continue };
+    let installed = packages.as_ref().map(Key::names).unwrap_or_default();
+    for family in families.names() {
+        let Some(tasks) = families.child(&family) else { continue };
+        for task in tasks.names() {
+            let Some(state) = tasks.child(&task).and_then(|task| task.number("State")) else { continue };
             // Without its folder the app is gone, only its state is left.
             let Some((title, folder)) = packages.as_ref().and_then(|all| app(&family, all, &installed)) else {
                 continue;
@@ -297,7 +304,7 @@ fn belongs_to(package: &str, family: &str) -> bool {
 fn app(family: &str, packages: &Key, installed: &[String]) -> Option<(Option<String>, PathBuf)> {
     let (name, _) = family.rsplit_once('_')?;
     installed.iter().filter(|full| belongs_to(full, family)).find_map(|full| {
-        let package = packages.sub(full)?;
+        let package = packages.child(full)?;
         let folder = PathBuf::from(package.text("PackageRootFolder")?);
         let title = package.text("DisplayName").and_then(|title| packaged(full, &title));
         // Better a plain name than none: Maker.App

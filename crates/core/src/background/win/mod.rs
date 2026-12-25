@@ -2,20 +2,20 @@
 //! counted once: with its service, else with its autostart entry or its task, else as a process of its own.
 
 mod autostart;
-mod key;
 mod owner;
 mod process;
 mod service;
 mod task;
+mod texts;
 
 use super::rules;
 use super::{Advice, Item, Kind, not_by_itself, of_the_system};
 use crate::context::Context;
 use crate::finding::{Change, Start};
+use crate::key::Key;
 use crate::sweep;
 use crate::sweep::tasks::Com;
 use crate::text::{Text, t};
-use key::Key;
 use owner::Owner;
 use process::{About, Files, Helpers, PATIENCE, Process, Processes, Usage, is_below, is_file, same};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -137,7 +137,7 @@ impl<'a> Parts<'a> {
     fn resolved(&self, text: &str) -> Option<String> {
         let Some(place) = text.strip_prefix('@') else { return Some(text.to_owned()) };
         if place.starts_with('{') {
-            return key::kept(text);
+            return texts::kept(text);
         }
         let (file, number) = place.split_once(",-")?;
         let file = self.expand(file.trim());
@@ -147,7 +147,7 @@ impl<'a> Parts<'a> {
             self.windows.join("System32").join(file)
         };
         let known = self.in_windows(&file) || self.programs.iter().any(|programs| is_below(&file, programs));
-        known.then(|| key::kept(&format!("@{},-{number}", file.display())))?
+        known.then(|| texts::kept(&format!("@{},-{number}", file.display())))?
     }
 
     /// The program that lives in this folder. The same for its service, autostart and process.
@@ -201,7 +201,7 @@ fn guards(parts: &Parts) -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
     for kind in ["Av", "Fw"] {
         let Some(all) = Key::open(&format!(r"{GUARDS}\{kind}")) else { continue };
-        for product in all.keys().iter().filter_map(|name| all.sub(name)) {
+        for product in all.names().iter().filter_map(|name| all.child(name)) {
             let Some(name) = product.text("DISPLAYNAME") else { continue };
             for file in ["PRODUCTEXE", "REPORTINGEXE"].iter().filter_map(|value| product.text(value)) {
                 let Some(file) = program_of(&file, parts) else { continue };

@@ -2,9 +2,9 @@
 //! manager keeps it. Asking the manager for every single one would take ten times as long.
 
 use super::super::rules::{self, Rule};
-use super::key::Key;
 use super::{Parts, program_of};
 use crate::background::{Advice, Item, Kind, of_the_system, plain_list};
+use crate::key::Key;
 use crate::text::{Text, t};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -58,11 +58,11 @@ pub(super) fn all(parts: &Parts) -> Vec<Service> {
     let Some(keys) = Key::open(SERVICES) else { return Vec::new() };
     let mut out: BTreeMap<String, Service> = BTreeMap::new();
     for (name, title, running, pid) in running_state() {
-        let Some(key) = keys.sub(&name) else { continue };
+        let Some(key) = keys.child(&name) else { continue };
         let copy = key.number("Type").unwrap_or(0) & COPY != 0;
         let plain = |text: &str| text.rsplit_once('_').map_or(text, |(plain, _)| plain).to_owned();
         let (name, title) = if copy { (plain(&name), plain(&title)) } else { (name, title) };
-        let Some(key) = keys.sub(&name) else { continue };
+        let Some(key) = keys.child(&name) else { continue };
         let service = out.entry(name.to_lowercase()).or_insert_with(|| read(name, title, &key, parts));
         service.running |= running;
         service.pids.extend((pid != 0).then_some(pid));
@@ -75,7 +75,7 @@ fn read(name: String, title: String, key: &Key, parts: &Parts) -> Service {
     let mut file = program_of(&image, parts);
     // Services of other makers may sit in the host of Windows too, then their own file is the one that counts.
     if file.as_deref().and_then(|f| f.file_name()).is_some_and(|name| name.eq_ignore_ascii_case("svchost.exe"))
-        && let Some(own) = key.sub("Parameters").and_then(|parameters| parameters.text("ServiceDll"))
+        && let Some(own) = key.child("Parameters").and_then(|parameters| parameters.text("ServiceDll"))
         && let Some(own) = program_of(&format!("\"{own}\""), parts).filter(|own| !parts.in_windows(own))
     {
         file = Some(own);
@@ -86,7 +86,7 @@ fn read(name: String, title: String, key: &Key, parts: &Parts) -> Service {
         start: key.number("Start").unwrap_or(DISABLED),
         protected: key.number("LaunchProtected").unwrap_or(0) != 0,
         description: key.text("Description"),
-        needs: key.texts("DependOnService").unwrap_or_default(),
+        needs: key.lines("DependOnService"),
         file,
         running: false,
         pids: Vec::new(),

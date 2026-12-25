@@ -13,7 +13,7 @@ mod missing;
 pub(crate) mod registry;
 pub(crate) mod rights;
 pub(crate) mod rows;
-mod services;
+pub(crate) mod services;
 #[cfg(test)]
 mod system_tests;
 pub(crate) mod tasks;
@@ -21,17 +21,19 @@ pub(crate) mod units;
 
 #[cfg(test)]
 pub(crate) use changes::Before;
-pub(crate) use changes::if_still;
-pub(crate) use changes::{Backup, undo};
+#[allow(unused_imports, reason = "for orphans and background, which have to make their changes with it")]
+pub(crate) use changes::{Backup, drop_moved, if_still, if_still_with, is_of_a_user, needs_admin, undo};
 pub use changes::{possible, possible_trace};
 pub(crate) use leveldb::varint;
 
 use crate::context;
 use crate::finding::{Area, Done, Finding, Open, Plan, Report};
 use crate::journal::{self, Entry, Journal};
+use crate::places;
 use crate::progress::Progress;
 use crate::text::{Text, t};
 use changes::Keeper;
+use std::collections::HashSet;
 use std::fmt::Display;
 use std::io;
 use std::mem;
@@ -59,22 +61,26 @@ impl Outcome {
 pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Report {
     let mut report = Report { run: journal.begin(), ..Report::default() };
     let mut backups = 0;
+    // The search may have been hours ago.
+    places::forget();
     let (mut lines, mut written) = (Vec::new(), Instant::now());
+    let mut processes = None;
     for finding in findings {
+        progress.start(&finding.id);
         let cancelled = progress.cancelled();
         let outcome = if cancelled {
             Outcome::stuck(t("Abgebrochen, nichts mehr angefasst", "Cancelled, nothing more touched"))
         } else if finding.admin && !context::is_elevated() {
             Outcome::stuck(t("Braucht Adminrechte", "Needs administrator rights"))
-        } else if let Some(program) = running(finding) {
-            Outcome::stuck(t(&format!("{program} läuft noch"), &format!("{program} is still running")))
+        } else if let Some(why) = running(finding, &mut processes) {
+            Outcome::stuck(why)
         } else if finding.locks.iter().any(|file| lock::held(file)) {
             Outcome::stuck(t("Der Browser läuft noch", "The browser is still running"))
         } else {
             apply(finding, journal, report.run, &mut backups, progress)
         };
         let Outcome { bytes, count, open } = outcome;
-        progress.advance(bytes);
+        progress.advance(bytes, count);
         if count > 0 || bytes > 0 {
             report.done.push(Done { id: finding.id.clone(), bytes, count });
         }
@@ -111,13 +117,29 @@ fn left_over() -> Text {
     t("Nicht alles ließ sich löschen", "Not everything could be deleted")
 }
 
-/// The first program that has to be closed and is not. Asked right before the work, not at the search.
-fn running(finding: &Finding) -> Option<&str> {
+/// For so long the list of processes serves the next findings too: it takes some milliseconds, and hundreds of small
+/// findings may follow each other.
+const FRESH: Duration = Duration::from_millis(50);
+
+/// Why this finding has to wait: a program it belongs to is open. Asked right before the work, not at the search.
+fn running(finding: &Finding, processes: &mut Option<(Instant, HashSet<String>)>) -> Option<Text> {
     if finding.busy.is_empty() {
         return None;
     }
-    let now = context::running_now();
-    finding.busy.iter().find(|program| context::is_running(&now, program)).map(String::as_str)
+    if processes.as_ref().is_none_or(|(asked, _)| asked.elapsed() > FRESH) {
+        *processes = Some((Instant::now(), context::running_now()));
+    }
+    let (_, now) = processes.as_ref()?;
+    in_use(&finding.busy, now)
+}
+
+fn in_use(busy: &[String], now: &HashSet<String>) -> Option<Text> {
+    // This program itself is always there. So nobody told us, and that does not mean that nothing runs.
+    if now.is_empty() {
+        return Some(t("Laufende Programme ließen sich nicht prüfen", "Could not check which programs are running"));
+    }
+    let program = busy.iter().find(|program| context::is_running(now, program))?;
+    Some(t(&format!("{program} läuft noch"), &format!("{program} is still running")))
 }
 
 fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, progress: &Progress) -> Outcome {
@@ -215,6 +237,14 @@ pub(crate) fn old_fixture(path: &Path, bytes: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn when_nobody_knows_what_runs_the_finding_waits() {
+        let busy = ["chrome".to_owned()];
+        assert!(in_use(&busy, &HashSet::new()).is_some());
+        assert!(in_use(&busy, &HashSet::from(["chrome".to_owned()])).is_some());
+        assert_eq!(in_use(&busy, &HashSet::from(["other".to_owned()])), None);
+    }
 
     /// Nothing is offered that is refused later. When this fails, `background.toml` is wrong.
     #[test]

@@ -28,7 +28,7 @@ pub struct Wanted {
     pub areas: Vec<Area>,
     /// Sites whose cookies stay. Empty means all cookies go.
     pub keep: browsers::Keep,
-    /// "Do not suggest again": these IDs are never reported.
+    /// "Do not suggest again": findings and parts of findings with these IDs are never reported.
     pub ignored: BTreeSet<String>,
 }
 
@@ -136,13 +136,14 @@ impl Queue {
     }
 }
 
-/// Searches for everything that is wanted. Returns when all sources are done or cancelled. A source that crashes keeps
-/// what it has reported, and the others go on.
+/// Searches for everything that is wanted. Returns when all sources are done; when cancelled they stop reading and
+/// measuring and have nothing more to report. A source that crashes keeps what it has reported, and the others go on.
 pub fn scan(cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(Finding) + Sync)) {
     scan_with(SOURCES, cx, wanted, progress, found);
 }
 
 fn scan_with(sources: &[Source], cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(Finding) + Sync)) {
+    cx.watch(progress);
     if progress.cancelled() {
         return;
     }
@@ -153,14 +154,17 @@ fn scan_with(sources: &[Source], cx: &Context, wanted: &Wanted, progress: &Progr
         Mutex::new(Claims { browsers, ..Claims::default() })
     });
     let emit = |finding: Finding| {
-        if !wanted.has(finding.area) || wanted.ignored.contains(&finding.id) || progress.cancelled() {
+        if !wanted.has(finding.area) || progress.cancelled() {
+            return;
+        }
+        // Also what is not wanted keeps its folders. Otherwise a later source would offer them under another name.
+        if !claims.lock().unwrap_or_else(PoisonError::into_inner).take(&finding) {
             return;
         }
         if wanted.keep.lost && browsers::spares_sites(&finding) {
             return;
         }
-        let fresh = claims.lock().unwrap_or_else(PoisonError::into_inner).take(&finding);
-        if fresh {
+        if let Some(finding) = finding.without(cx, &wanted.ignored) {
             found(finding);
         }
     };
@@ -225,6 +229,14 @@ mod tests {
     }
 
     #[test]
+    fn whoever_cancels_the_search_reaches_the_sources() {
+        let (cx, progress) = (Context::default(), Progress::new());
+        progress.cancel();
+        scan(&cx, &Wanted::all(), &progress, &|_| panic!("it was cancelled"));
+        assert!(cx.stop().load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
     fn folders_of_browsers_are_left_to_their_own_module() {
         let ours = Claim::new(&FileSet::all("/x/chrome/cache".into(), Way::Bin));
         let mut claims = Claims { browsers: vec![ours], ..Claims::default() };
@@ -276,6 +288,20 @@ mod tests {
         let found = Mutex::new(Vec::new());
         scan_with(sources, &cx, wanted, &Progress::new(), &|finding| found.lock().unwrap().push(finding.id));
         found.into_inner().unwrap()
+    }
+
+    /// Whoever does not want a finding any more keeps its folder, whatever another source calls it.
+    #[test]
+    fn what_is_ignored_does_not_come_back_under_another_name() {
+        fn ours(_: &Context, found: &(dyn Fn(Finding) + Sync)) {
+            found(files_at("own:logs", "/x/logs"));
+        }
+        fn others(_: &Context, found: &(dyn Fn(Finding) + Sync)) {
+            found(files_at("winapp2:X *#logs", "/x/logs"));
+            found(files_at("winapp2:X *#cache", "/x/cache"));
+        }
+        let wanted = Wanted { ignored: ["own:logs".to_owned()].into(), ..Wanted::all() };
+        assert_eq!(ids(&[ours, others], &wanted), ["winapp2:X *#cache"]);
     }
 
     #[test]
