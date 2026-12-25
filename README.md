@@ -22,7 +22,7 @@ Für alle, die Platz und Ordnung wollen, ohne etwas kaputt zu machen: The Cleane
 - **Verwaistes:** Einträge in Registry, Autostart, Diensten und PATH, deren Programm es nicht mehr gibt.
 - **Hintergrund:** Was läuft, was es verbraucht und ob man es braucht. Abschalten lässt sich zurücknehmen.
 - **Programme:** Entfernen samt Resten, auch mitgelieferte Apps.
-- **Für Entwickler:** Alte Build-Ordner, Paket-Caches, doppelte Werkzeug-Fassungen und Docker- und WSL-Abbilder, die nach dem Löschen groß bleiben.
+- **Für Entwickler:** Alte Build-Ordner, liegen gebliebene Git-Worktrees, Paket-Caches, doppelte Werkzeug-Fassungen und Docker- und WSL-Abbilder, die nach dem Löschen groß bleiben.
 - **Tempo-Check:** Nennt nur, was den Computer wirklich bremst. Einen Wunderknopf für mehr Arbeitsspeicher gibt es nicht.
 - **Protokoll:** Was wurde wann und warum gelöscht? Auf Wunsch abschaltbar.
 - **Terminal:** Alles geht auch ohne Fenster, etwa auf einem Server über SSH: [Befehle und JSON](docs/terminal.md).

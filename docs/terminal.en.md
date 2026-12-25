@@ -60,7 +60,7 @@ With `--json` every command answers with one JSON document on the standard outpu
 
 ```json
 {
-  "bytes": 174316445696,
+  "bytes": 174535581696,
   "findings": [
     {
       "admin": false,

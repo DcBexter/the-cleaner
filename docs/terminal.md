@@ -60,7 +60,7 @@ Mit `--json` antwortet jeder Befehl mit einem JSON-Dokument auf der Standardausg
 
 ```json
 {
-  "bytes": 174316445696,
+  "bytes": 174535581696,
   "findings": [
     {
       "admin": false,
