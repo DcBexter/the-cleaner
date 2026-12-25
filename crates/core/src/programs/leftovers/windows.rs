@@ -358,9 +358,9 @@ impl Spot {
     }
 }
 
-/// `None` for folders of Windows, of Microsoft or of many programs. `names` are those of the program itself. The second
-/// folder only counts when it surely is one of several programs: with the maker in front, or when it repeats the name in
-/// front ("IObit\IObit Unlocker"). "Tool\bin" is no program.
+/// `None` for folders of Windows, of Microsoft or of many programs. The second folder only counts when it surely is one of
+/// several programs: with the maker in front, or when it repeats the name in front ("Kestrel\Kestrel Player"). "Tool\bin"
+/// is no program.
 fn spot(folder: &Path, place: &Path, maker: &str) -> Option<Spot> {
     let mut way = parts_below(folder, place)?;
     let first = bare(way.first()?);
