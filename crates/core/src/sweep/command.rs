@@ -1,6 +1,6 @@
 //! Runs the fixed commands of a finding through `run`. Once started, none of them is ever ended.
 
-use super::{Outcome, failed, missing, registry, rights};
+use super::{Outcome, missing, registry, rights};
 use crate::context;
 use crate::finding::{Fixed, Gone};
 use crate::progress::Progress;
@@ -58,7 +58,7 @@ fn is_gone(gone: &Gone) -> bool {
 
 fn run_one(fixed: &Fixed, progress: &Progress) -> Result<(), Text> {
     // A program that others can swap must not get our rights.
-    if context::is_elevated() && !rights::only_admins(&fixed.program).map_err(|e| failed(&e))? {
+    if context::is_elevated() && !rights::only_admins(&fixed.program).map_err(|e| RunError::Spawn(e).text())? {
         return Err(if fixed.interactive {
             t(
                 "Dieses Programm können auch andere ändern. Bitte The Cleaner dafür ohne Adminrechte starten",
