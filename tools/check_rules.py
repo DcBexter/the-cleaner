@@ -25,7 +25,7 @@ from pathlib import Path
 AREAS = {"programs", "system", "developer", "traces"}
 RISKS = {"safe", "costs", "touchy"}
 ADVICE = {"keep", "optional", "off"}
-KINDS = {"service", "task", "autostart", "timer"}
+KINDS = {"service", "task", "autostart", "timer", "process"}
 OSES = {"windows", "linux"}
 
 # table name -> (required fields, at least one of these places or fields)

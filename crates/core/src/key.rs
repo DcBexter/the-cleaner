@@ -5,8 +5,8 @@ use windows::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, WIN32_ERROR,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
-    RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ,
+    REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -80,13 +80,21 @@ impl Key {
         }
     }
 
-    /// All values with their names, the default one with an empty name. One that is too large to be a path is left out.
+    /// All values with their names, the default one with an empty name.
     pub fn values(&self) -> Vec<(String, RegData)> {
+        let named = |(name, data): (Vec<u16>, RegData)| Some((String::from_utf16(&name).ok()?, data));
+        self.raw_values().into_iter().filter_map(named).collect()
+    }
+
+    /// The same with the names as they are written. A program can use one that is no text, no other call finds that
+    /// again, and it could hide its entry like this.
+    pub fn raw_values(&self) -> Vec<(Vec<u16>, RegData)> {
         let mut out = Vec::new();
         // A name has at most 16,383 characters.
         let mut name = vec![0u16; 16_384];
-        let mut data = vec![0u8; 64 * 1024];
-        for index in 0.. {
+        let mut data = vec![0u8; 4096];
+        let mut index = 0;
+        loop {
             let (mut name_len, mut data_len, mut kind) = (name.len() as u32, data.len() as u32, 0);
             // SAFETY: every pointer has the length that stands in its counter.
             let rc = unsafe {
@@ -101,17 +109,21 @@ impl Key {
                     Some(&mut data_len),
                 )
             };
-            if rc == ERROR_MORE_DATA {
+            if rc == ERROR_MORE_DATA && data.len() < 1 << 24 {
+                data.resize((data_len as usize).max(data.len() * 2), 0);
                 continue;
             }
-            if rc != ERROR_SUCCESS {
-                break;
-            }
-            if let Ok(title) = String::from_utf16(&name[..name_len as usize]) {
-                out.push((title, RegData { kind, data: data[..data_len as usize].to_vec() }));
+            index += 1;
+            match rc {
+                ERROR_SUCCESS => {
+                    let data = RegData { kind, data: data[..data_len as usize].to_vec() };
+                    out.push((name[..name_len as usize].to_vec(), data));
+                }
+                // Too large even for that. The others are still worth it.
+                ERROR_MORE_DATA => {}
+                _ => return out,
             }
         }
-        out
     }
 
     /// The names and texts of all values that are texts.
@@ -162,6 +174,13 @@ impl Key {
         text_of(&self.value(name)?).filter(|text| !text.trim().is_empty())
     }
 
+    /// The lines of a value that holds several texts.
+    pub fn lines(&self, name: &str) -> Vec<String> {
+        let Some(value) = self.value(name).filter(|value| value.kind == REG_MULTI_SZ.0) else { return Vec::new() };
+        let units: Vec<u16> = value.data.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+        units.split(|unit| *unit == 0).filter(|line| !line.is_empty()).map(String::from_utf16_lossy).collect()
+    }
+
     pub fn number(&self, name: &str) -> Option<u32> {
         let RegData { kind, data } = self.value(name)?;
         (kind == REG_DWORD.0).then(|| Some(u32::from_le_bytes(data.try_into().ok()?)))?
@@ -199,7 +218,8 @@ pub fn with_text(value: &RegData, text: &str) -> RegData {
     RegData { kind: value.kind, data: wide(text).into_iter().flat_map(u16::to_le_bytes).collect() }
 }
 
-fn wide(text: &str) -> Vec<u16> {
+/// For calls that want UTF-16 with a zero at the end.
+pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
@@ -221,6 +241,9 @@ mod tests {
         assert!(windows.try_child("Surely Not Here").is_ok_and(|key| key.is_none()));
         assert!(windows.value("Surely Not Here").is_none());
         assert!(Key::open(r"HKCU\Surely Not Here").is_none());
+        let service = Key::open(r"HKLM\SYSTEM\CurrentControlSet\Services\Dhcp").unwrap();
+        assert!(service.lines("DependOnService").iter().any(|name| name.eq_ignore_ascii_case("afd")));
+        assert!(service.lines("ImagePath").is_empty(), "a single text");
     }
 
     #[test]

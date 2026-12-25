@@ -121,7 +121,6 @@ fn goes_unread(change: &Change) -> bool {
 
 /// The change under the condition that everything is still as it is now, and that all of `missing` are still missing. An
 /// error when it is not allowed anyway.
-#[allow(dead_code, reason = "the areas orphans and background make their changes with it")]
 pub(crate) fn if_still(change: Change, missing: impl IntoIterator<Item = PathBuf>) -> Result<Change, Text> {
     if_still_with(change, missing, Vec::new())
 }

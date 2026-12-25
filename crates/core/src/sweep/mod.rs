@@ -17,7 +17,7 @@ pub(crate) mod services;
 #[cfg(test)]
 mod system_tests;
 pub(crate) mod tasks;
-mod units;
+pub(crate) mod units;
 
 #[cfg(test)]
 pub(crate) use changes::Before;

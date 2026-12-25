@@ -12,6 +12,8 @@ pub mod dev;
 pub mod elevate;
 pub mod finding;
 pub mod journal;
+#[cfg(windows)]
+mod key;
 pub mod libraries;
 pub mod orphans;
 pub mod places;

@@ -1,7 +1,7 @@
 //! Invented sample data for every view: `--demo` in window and terminal, pictures for the README, tests of the
 //! interfaces. Nothing here comes from a real computer, and nothing here ever deletes: the plans are empty.
 
-use crate::background::{Advice, Item, Kind};
+use crate::background::{Advice, DEMO, Item, Kind};
 use crate::finding::{Area, Done, Finding, Open, Part, Plan, Report, Risk};
 use crate::journal::{Entry, Run};
 use crate::programs::{self, Program};
@@ -368,11 +368,12 @@ pub fn background() -> Vec<Item> {
             Unknown => (Text::default(), None),
         };
         Item {
-            id: format!("background:{}:{en}", format!("{kind:?}").to_lowercase()),
+            id: format!("{DEMO}{}:{en}", format!("{kind:?}").to_lowercase()),
             kind,
             title: t(de, en),
             publisher: (!publisher.is_empty()).then(|| publisher.to_owned()),
             path: Some(path(&format!("Programs/{}.exe", en.replace([':', '(', ')'], "")))),
+            program: Some(en.split([' ', ':']).next().unwrap_or(en).to_lowercase()),
             on: kind != Process && !flags.contains("off"),
             running: cpu > 0,
             cpu: Duration::from_secs(cpu),
