@@ -23,6 +23,7 @@ enum Command {
     History,
     Undo(u64),
     Help,
+    Version,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -38,6 +39,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         match arg.as_str() {
             "--json" => json = true,
             "-h" | "--help" => return Ok(Args { json, command: Command::Help }),
+            "-V" | "--version" => return Ok(Args { json, command: Command::Version }),
             _ => words.push(arg),
         }
     }
@@ -170,6 +172,7 @@ fn run(args: Args) -> Result<(), String> {
     let settings = Settings::file().and_then(|file| Settings::load(&file).ok()).unwrap_or_default();
     match args.command {
         Command::Help => println!("{HELP}"),
+        Command::Version => println!("the-cleaner-cli {}", env!("CARGO_PKG_VERSION")),
         Command::Scan => {
             let findings = find_all(&cx, &settings);
             print_scan(&findings, args.json, german)?;
@@ -227,6 +230,7 @@ fn print_history(runs: &[Run], json: bool) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    cleaner_core::libraries::only_from_the_system();
     let words: Vec<String> = std::env::args().skip(1).collect();
     // Der Helfer mit Adminrechten ist dasselbe Programm, siehe cleaner_core::elevate.
     if let [first, rest @ ..] = words.as_slice()
