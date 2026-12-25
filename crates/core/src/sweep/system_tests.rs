@@ -235,7 +235,7 @@ mod linux {
 
     fn call(program: &str, args: &[&str]) {
         let out = Command::new(program).args(args).output().unwrap();
-        assert!(out.status.success(), "{program} {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{program}: {}", String::from_utf8_lossy(&out.stderr));
     }
 
     /// Runs one of these tests again as root. The runners allow that without a password.
