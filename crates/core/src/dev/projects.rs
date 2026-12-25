@@ -429,7 +429,7 @@ fn search(cx: &Context, starts: &Starts, send: mpsc::Sender<Project>) -> Option<
     };
     for group in [&starts.first, &starts.then] {
         thread::scope(|scope| group.iter().for_each(|start| drop(scope.spawn(|| walk(start)))));
-        hunt.settle();
+        hunt.settle(!late.load(Relaxed));
     }
     let sorted = |list: Mutex<Vec<PathBuf>>| {
         let mut list = list.into_inner().unwrap_or_else(|e| e.into_inner());
@@ -632,8 +632,9 @@ impl<'a> Hunt<'a> {
         parts
     }
 
-    /// After a walk: everything that belongs together becomes one project and goes out for measuring.
-    fn settle(&self) {
+    /// After a walk: everything that belongs together becomes one project and goes out for measuring. `whole` when the
+    /// walk came to its end. Otherwise nobody saw all sources, and none of the projects counts as quiet.
+    fn settle(&self, whole: bool) {
         let marked = std::mem::take(&mut *lock(&self.marked));
         let mut parts = std::mem::take(&mut *lock(&self.parts));
         for folder in std::mem::take(&mut *lock(&self.scattered)) {
@@ -644,7 +645,8 @@ impl<'a> Hunt<'a> {
             parts.extend(self.part(folder, rule).map(|part| (around, part)));
         }
         // The same folder may have been found from two projects, or one inside of another.
-        parts.sort_by_cached_key(|(_, part)| key(&part.folder));
+        // What lies in a folder has to come right behind it, before `target-2` comes behind `target`.
+        parts.sort_by_cached_key(|(_, part)| key(&part.folder).replace('/', "\0"));
         parts.dedup_by(|(_, inner), (_, outer)| is_in(&key(&inner.folder), &key(&outer.folder)));
 
         let (repositories, led) = (lock(&self.repositories), lock(&self.led));
@@ -670,6 +672,9 @@ impl<'a> Hunt<'a> {
                 let around = root.parent().filter(|_| !matches!(home, Home::Repository(_)));
                 home = around.map_or(Home::None, |above| homes.of(above));
             }
+        }
+        if !whole {
+            projects.values_mut().for_each(|project| project.changed = 0);
         }
         self.name(&mut projects);
         projects.into_values().for_each(|project| drop(lock(&self.send).send(project)));
@@ -882,13 +887,13 @@ mod tests {
         Context::fake(&[("HOME", empty), ("USERPROFILE", empty), ("CARGO_HOME", ""), ("CARGO_TARGET_DIR", "")], &[])
     }
 
-    /// Searches a made up drive. Per folder in the findings: risk, ticked.
+    /// Searches a made up drive. Per folder in the findings, in lower case: risk, ticked.
     fn hunt(root: &Path, now: i64, used: &Used) -> Found {
         let mut found = BTreeMap::new();
         for finding in search_in(root, &fake(root), now, used).0 {
             for set in finding.plan_files().unwrap() {
                 assert!(set.whole && set.way == Way::ForGood && set.built.is_some());
-                let name = key(&set.folder).strip_prefix(&format!("{}/", key(root))).unwrap().to_owned();
+                let name = key(&set.folder).strip_prefix(&format!("{}/", key(root))).unwrap().to_lowercase();
                 assert!(found.insert(name, (finding.risk, finding.ticked)).is_none(), "twice");
             }
         }
@@ -1012,10 +1017,7 @@ mod tests {
             ("jj/release", (Risk::Safe, false)),
         ];
         let found = hunt(&root, month(), &Used::default());
-        assert_eq!(
-            found.into_iter().map(|(name, state)| (name.to_lowercase(), state)).collect::<Found>(),
-            all(expected)
-        );
+        assert_eq!(found, all(expected));
     }
 
     #[test]
@@ -1097,16 +1099,34 @@ mod tests {
     }
 
     #[test]
+    fn a_search_that_was_cut_off_ticks_nothing_and_nothing_counts_twice() {
+        let (_dir, root) = folder();
+        let (cx, starts) = (fake(&root), Starts::default());
+        for (whole, changed) in [(true, 1000), (false, 0)] {
+            let (send, receive) = mpsc::channel();
+            let hunt = Hunt::new(&cx, &starts, send);
+            let part = |name: &str| {
+                let part =
+                    Part { folder: root.join(name), rule: rust().unwrap(), untracked: true, maybe_program: false };
+                (root.join("app"), part)
+            };
+            lock(&hunt.parts).extend(["app/target", "app/target-2", "app/target/x/target"].map(part));
+            lock(&hunt.changes[0]).insert(root.join("app"), 1000);
+            hunt.settle(whole);
+            drop(hunt);
+            let projects: Vec<Project> = receive.iter().collect();
+            assert_eq!((projects.len(), projects[0].parts.len(), projects[0].changed), (1, 2, changed));
+        }
+    }
+
+    #[test]
     fn a_folder_with_two_names_is_found_once() {
         let (_dir, root) = folder();
         make(&root, &["un/ProjectSettings/ProjectVersion.txt", "un/A.csproj", "un/obj/project.assets.json"]);
         let found = hunt(&root, month(), &Used::default());
         // Unity writes `Obj`, .NET `obj`. For Windows that is the same folder, and the first rule takes it.
         let expected = (Risk::Safe, true);
-        assert_eq!(
-            found.into_iter().map(|(name, state)| (name.to_lowercase(), state)).collect::<Found>(),
-            all([("un/obj", expected)])
-        );
+        assert_eq!(found, all([("un/obj", expected)]));
     }
 
     #[test]

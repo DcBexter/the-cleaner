@@ -1014,7 +1014,8 @@ mod tests {
             plant(&root, &format!("bazelisk/downloads/sha256/{sum}/bin/bazel"), "x");
         }
         let old = installed(&cx, tool("bazelisk"), &Texts::default());
-        assert_eq!(old[0].also, [root.join("bazelisk/downloads/sha256/aa11")]);
+        let old = old.iter().find(|item| item.number[0] == 7).unwrap();
+        assert_eq!(old.also, [root.join("bazelisk/downloads/sha256/aa11")]);
         assert_eq!(left(&cx, "bazelisk", &[]).0, ["bazel-7.4.0-linux-x86_64"]);
         // Julia: `release` moves on by itself, `1.9` was asked for once.
         let end = "x64.linux.gnu";

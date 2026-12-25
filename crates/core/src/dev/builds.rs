@@ -149,8 +149,14 @@ fn measure(part: &Part, now: i64) -> Option<Measured<'_>> {
     if part.maybe_program {
         risk = Risk::Touchy;
         notes.push(t(
-            &format!("Bei {place} deutet nichts auf eigene Entwicklung hin (kein Git, kein Editor). Gehört der Ordner zu einem fertigen Programm, startet es danach nicht mehr."),
-            &format!("Nothing at {place} shows that somebody develops there (no Git, no editor). If it belongs to a finished program, that no longer starts afterwards."),
+            &format!(
+                "Bei {place} deutet nichts auf eigene Entwicklung hin (kein Git, kein Editor). Gehört der Ordner \
+                 zu einem fertigen Programm, startet es danach nicht mehr."
+            ),
+            &format!(
+                "Nothing at {place} shows that somebody develops there (no Git, no editor). If it \
+                 belongs to a finished program, that no longer starts afterwards."
+            ),
         ));
     }
     // `terraform workspace select` is only written down here.
@@ -159,8 +165,14 @@ fn measure(part: &Part, now: i64) -> Option<Measured<'_>> {
         let workspace = workspace.trim();
         risk = Risk::Touchy;
         notes.push(t(
-            &format!("In {place} ist der Workspace „{workspace}“ gewählt. Danach gilt „default“, wählen Sie ihn also vor dem nächsten „terraform apply“ neu."),
-            &format!("In {place} the workspace “{workspace}” is selected. Afterwards “default” counts, so select it again before the next “terraform apply”."),
+            &format!(
+                "In {place} ist der Workspace „{workspace}“ gewählt. Danach gilt „default“, \
+                 wählen Sie ihn also vor dem nächsten „terraform apply“ neu."
+            ),
+            &format!(
+                "In {place} the workspace “{workspace}” is selected. Afterwards “default” \
+                 counts, so select it again before the next “terraform apply”."
+            ),
         ));
     }
     Some(Measured { part, set, risk, bytes, count, newest, notes })
