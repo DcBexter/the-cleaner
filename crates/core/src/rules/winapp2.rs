@@ -7,6 +7,7 @@ use super::ask::Registry;
 use super::paths::{exists, folders, spared};
 use super::programs::{add as add_name, exe, exes_in, named};
 use super::{Draft, add, area, glob, pair, par_map, risk};
+use crate::browsers;
 use crate::context::{self, Context};
 use crate::finding::{Area, Change, FileSet, Risk, Spared, Way};
 use crate::places;
@@ -113,8 +114,6 @@ struct Rules {
     classes: Vec<Class>,
     skip: HashSet<String>,
     skip_like: Vec<String>,
-    own_module: Vec<String>,
-    own_module_not: Vec<String>,
     overrides: HashMap<String, Override>,
     /// The number of [`OWN_DATA`]
     own_data: usize,
@@ -149,8 +148,6 @@ struct ClassDef {
 struct OverrideFile {
     skip: Vec<String>,
     skip_like: Vec<String>,
-    own_module: Vec<String>,
-    own_module_not: Vec<String>,
     rule: HashMap<String, OverrideDef>,
 }
 
@@ -183,8 +180,6 @@ fn read_rules() -> Option<Rules> {
         classes,
         skip: file.skip.into_iter().collect(),
         skip_like: file.skip_like,
-        own_module: file.own_module,
-        own_module_not: file.own_module_not,
         overrides: overrides.collect(),
     })
 }
@@ -205,10 +200,11 @@ fn class(def: ClassDef) -> Option<Class> {
 }
 
 impl Rules {
-    /// Does another module take care of this entry, or is it too dangerous?
-    fn skips(&self, name: &str) -> bool {
-        let any = |globs: &[String]| globs.iter().any(|g| glob(g, name));
-        self.skip.contains(name) || any(&self.skip_like) || (any(&self.own_module) && !any(&self.own_module_not))
+    /// Does the browser module take care of this entry, or is it too dangerous?
+    fn skips(&self, entry: Entry) -> bool {
+        self.skip.contains(entry.name)
+            || self.skip_like.iter().any(|g| glob(g, entry.name))
+            || (browsers::answers_for(entry.name) && entry.keys().all(|key| of_a_browser(entry, key.value)))
     }
 
     /// The first class that fits a part and does not exclude it.
@@ -508,7 +504,7 @@ where
         hits = par_map(&list.entries, |entry| applies(cx, &registry, *entry).then_some(*entry));
         rules.join().ok().flatten()
     });
-    hits.retain(|entry| known.is_some_and(|rules| !rules.skips(entry.name)));
+    hits.retain(|entry| known.is_some_and(|rules| !rules.skips(*entry)));
     hits
 }
 
@@ -528,6 +524,11 @@ pub(super) fn drafts(cx: &Context, source: Source) -> Vec<Draft> {
             |entry: Entry| !is_ours && ours.get(entry.name).is_none_or(|o| fingerprint(*o) != fingerprint(entry));
         par_map(&hits, |entry| Some(plan(cx, &registry, rules, *entry, fresh(*entry)))).into_iter().flatten().collect()
     })
+}
+
+/// Does the browser module answer for this place? It knows the profiles and which program has to be closed.
+fn of_a_browser(entry: Entry, key: &str) -> bool {
+    browsers::takes(entry.name, parts(key).0)
 }
 
 /// What an `ExcludeKey` keeps.
@@ -581,7 +582,7 @@ fn plan(cx: &Context, registry: &Registry, rules: &Rules, entry: Entry, fresh: b
 
     // By class, and what may hold something of one's own apart from the rest: it has another risk.
     let mut groups: BTreeMap<(&str, bool), Group> = BTreeMap::new();
-    for key in entry.keys() {
+    for key in entry.keys().filter(|key| !of_a_browser(entry, key.value)) {
         let (path, names) = parts(key.value);
         // Names of the same class stay together, that is one walk through the folder.
         let mut by_class: BTreeMap<(usize, bool), Vec<&str>> = BTreeMap::new();
@@ -831,17 +832,20 @@ mod tests {
     #[test]
     fn passwords_and_browsers_with_a_module_of_their_own_are_skipped() {
         let rules = rules().unwrap();
+        let skips = |name: &str| rules.skips(*built_in().entries.iter().find(|entry| entry.name == name).unwrap());
         for name in [
             "Google Chrome Caches *",
             "Opera Web Storage *",
+            "Opera GX Caches *",
             "Yandex Saved Usernames & Passwords *",
             "Opera GX Saved Usernames & Passwords *",
             "Ulaa Security & Threat Detection *",
         ] {
-            assert!(rules.skips(name), "{name}");
+            assert!(skips(name), "{name}");
         }
-        for name in ["Opera GX Caches *", "Brave Dwarves *", "Chromium Embedded Framework *", "7-Zip *"] {
-            assert!(!rules.skips(name), "{name}");
+        // Some places of "Brave Telemetry" lie beside the data of the browser, nobody else would clean those.
+        for name in ["Brave Telemetry *", "Chromium Embedded Framework *", "7-Zip *"] {
+            assert!(!skips(name), "{name}");
         }
         let class = |path, name| rules.class_of(path, name).map(|(_, class)| (class.id.as_str(), class.never));
         assert_eq!(class("%AppData%\\X\\Profiles\\*", "key4.db"), Some(("credentials", true)));
@@ -858,10 +862,10 @@ mod tests {
         let rules = rules().unwrap();
         let names = ["file system", "sync data", "web applications", "extension state", "local storage", "indexeddb"];
         let mut count = 0;
-        for entry in built_in().entries.iter().filter(|entry| !rules.skips(entry.name)) {
+        for entry in built_in().entries.iter().filter(|entry| !rules.skips(**entry)) {
             let over = rules.overrides.get(entry.name);
             let is_own = |nr| over.is_some_and(|o| o.risk == Some(Risk::Touchy) || o.touchy.contains(&nr));
-            for key in entry.keys().filter(|key| key.file && !is_own(key.nr)) {
+            for key in entry.keys().filter(|key| key.file && !is_own(key.nr) && !of_a_browser(*entry, key.value)) {
                 let path = parts(key.value).0.to_lowercase();
                 if names.iter().any(|name| path.ends_with(&format!("\\default\\{name}"))) {
                     let (_, class) = rules.class_of(parts(key.value).0, "*").unwrap();

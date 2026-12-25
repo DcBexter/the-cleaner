@@ -11,9 +11,14 @@ use std::path::Path;
 #[derive(Default)]
 pub(crate) struct Claims {
     ids: HashSet<String>,
-    /// By folder, so everything below a folder lies next to each other.
-    sets: BTreeMap<String, Vec<FileSet>>,
+    sets: Sets,
+    /// Folders of the browsers. Only the browser module may report them, it knows which program has to be closed.
+    browsers: Sets,
 }
+
+/// By folder, so everything below a folder lies next to each other.
+#[derive(Default)]
+struct Sets(BTreeMap<String, Vec<FileSet>>);
 
 /// A folder for comparing: with `/`, and in lower case on Windows.
 fn key(folder: &Path) -> String {
@@ -28,14 +33,24 @@ fn below(folder: &str, above: &str) -> bool {
 }
 
 impl Claims {
+    /// With the folders that belong to the browsers, whoever comes first.
+    pub fn new(browsers: &[FileSet]) -> Self {
+        let mut claims = Self::default();
+        claims.browsers.add(browsers);
+        claims
+    }
+
     /// `true` when the finding is new and nobody has taken any of its files. Then its ID and its files are taken.
     pub fn take(&mut self, finding: &Finding) -> bool {
         let sets = finding.plan_files().unwrap_or_default();
-        if self.ids.contains(&finding.id) || sets.iter().any(|set| self.taken(set).is_some()) {
+        // The browsers share out their folders among themselves.
+        let is_browser = finding.id.starts_with("browser:");
+        let is_taken = |set| self.sets.taken(set).is_some() || (!is_browser && self.browsers.taken(set).is_some());
+        if self.ids.contains(&finding.id) || sets.iter().any(is_taken) {
             return false;
         }
         self.ids.insert(finding.id.clone());
-        self.add(sets);
+        if is_browser { &mut self.browsers } else { &mut self.sets }.add(sets);
         true
     }
 
@@ -47,10 +62,10 @@ impl Claims {
         for set in sets {
             let mut open = vec![set];
             while let Some(set) = open.pop() {
-                match self.taken(&set) {
+                match self.sets.taken(&set) {
                     Some(earlier) => open.extend(without(cx, &set, earlier)),
                     None => {
-                        self.add(std::slice::from_ref(&set));
+                        self.sets.add(std::slice::from_ref(&set));
                         left.push(set);
                     }
                 }
@@ -58,10 +73,12 @@ impl Claims {
         }
         left
     }
+}
 
+impl Sets {
     fn add(&mut self, sets: &[FileSet]) {
         for set in sets {
-            self.sets.entry(key(&set.folder)).or_default().push(set.clone());
+            self.0.entry(key(&set.folder)).or_default().push(set.clone());
         }
     }
 
@@ -71,13 +88,13 @@ impl Claims {
         let meets = |other: &&FileSet| {
             names_meet(set, other) && !other.spares(&set.folder, None) && !set.spares(&other.folder, None)
         };
-        if let Some(found) = self.sets.get(&own).into_iter().flatten().find(meets) {
+        if let Some(found) = self.0.get(&own).into_iter().flatten().find(meets) {
             return Some(found);
         }
         let mut above = own.as_str();
         while let Some((folder, _)) = above.rsplit_once('/') {
             above = folder;
-            if let Some(found) = self.sets.get(above).into_iter().flatten().filter(|old| old.deep).find(meets) {
+            if let Some(found) = self.0.get(above).into_iter().flatten().filter(|old| old.deep).find(meets) {
                 return Some(found);
             }
         }
@@ -85,7 +102,7 @@ impl Claims {
             return None;
         }
         let from = format!("{own}/");
-        self.sets.range(from.clone()..).take_while(|(k, _)| k.starts_with(&from)).flat_map(|(_, sets)| sets).find(meets)
+        self.0.range(from.clone()..).take_while(|(k, _)| k.starts_with(&from)).flat_map(|(_, sets)| sets).find(meets)
     }
 }
 
@@ -257,5 +274,29 @@ mod tests {
         let gone = FileSet { only: vec!["*.log".into()], ..FileSet::all(root.join("sub"), Way::Bin) };
         let left = without(&Context::new(), &FileSet::all(root.clone(), Way::Bin), &gone);
         assert_eq!(files(&root, &left), ["a.log", "b.txt", "other/e.log", "sub/deep/d.txt"]);
+    }
+
+    #[test]
+    fn folders_of_browsers_are_left_to_their_own_module() {
+        let mut claims = Claims::new(&[all("/x/chrome/cache")]);
+        assert!(!claims.take(&finding("generic:chromium:chrome", vec![all("/x/chrome/cache")])));
+        assert!(!claims.take(&finding("generic:cache:chrome", vec![all("/x/chrome")])), "also a folder above");
+        assert!(claims.take(&finding("winapp2:Chrome Logs", vec![all("/x/chrome/logs")])), "the rest is free");
+        assert!(claims.take(&finding("browser:chrome:config:Default:cache", vec![all("/x/chrome/cache")])));
+    }
+
+    #[test]
+    fn single_files_of_a_folder_are_shared_out_by_name() {
+        let some = |id: &str, only: &str| finding(id, vec![level("/x/chrome", &[only])]);
+        // Whoever is quicker: both are there, unless they could mean the same file
+        for swap in [false, true] {
+            let mut claims = Claims::new(&[level("/x/chrome", &["*.pma"])]);
+            let mut both = [some("browser:chrome:config:metrics", "*.pma"), some("winapp2:x", "*.log")];
+            both[..].rotate_left(usize::from(swap));
+            assert!(both.iter().all(|finding| claims.take(finding)));
+            assert!(!claims.take(&some("winapp2:y", "BrowserMetrics*")));
+        }
+        assert!(apart("*.log", "*.pma") && apart("a*", "b*") && apart("a.txt", "b.txt") && apart("a.txt", "*.log"));
+        assert!(!apart("a*", "*b") && !apart("*.LOG", "x.log") && !apart("*", "x"));
     }
 }

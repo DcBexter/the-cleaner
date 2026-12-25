@@ -61,8 +61,8 @@ Gemessen am Stand 261121 mit `python tools/check_rules.py --classes` über 21.36
   `credentials` (Anmeldungen, Schlüssel, Tokens), `database-logs` (Schreibprotokolle von
   Datenbanken wie `edb.jrs`) und `registry-files` (Dateien wie
   `settings.dat.LOG1`: Sie heißen nach Protokoll, enthalten aber Einstellungen).
-- Auslassungen: Namen in `skip`, Muster in `skip_like`, Browser und Mail mit eigenem Modul
-  in `own_module`, siehe `overrides.toml`.
+- Auslassungen: Namen in `skip` und Muster in `skip_like`, siehe `overrides.toml`. Für Browser mit
+  eigenem Modul entscheidet `src/browsers/list.rs` je Stelle, was dort bleibt.
 - Geprüft: 3.619 Abschnitte haben einen Fingerabdruck. Ändert sich ein Abschnitt, passt er
   nicht mehr, und der Abschnitt gilt wieder als ungeprüft.
 - Bei 702 davon nennt `touchy` die Nummern der Schlüssel, die Eigenes enthalten können.

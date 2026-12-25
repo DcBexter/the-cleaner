@@ -284,7 +284,7 @@ const MAX_THREADS: usize = 8;
 
 /// Calls `f` for every item on all cores. The results come back in the order of the items. A crash costs one item, the
 /// others go on.
-fn par_map<'a, T: Sync, R: Send>(items: &'a [T], f: impl Fn(&'a T) -> Option<R> + Sync) -> Vec<R> {
+pub(crate) fn par_map<'a, T: Sync, R: Send>(items: &'a [T], f: impl Fn(&'a T) -> Option<R> + Sync) -> Vec<R> {
     let threads = thread::available_parallelism().map_or(1, |n| n.get()).min(MAX_THREADS).min(items.len());
     let next = AtomicUsize::new(0);
     let mut done: Vec<(usize, R)> = thread::scope(|scope| {

@@ -19,29 +19,8 @@
 #
 # Stand / as of: winapp2.ini Version 261121, Commit f967330a5cf0e701954fb51726e85722d0d36487
 
-# ---------------------------------------------------------------------------
-# skip: Browser. Eigenes Modul (src/browsers/), dort je Profil, Cookie und Seite.
-# skip: browsers. Own module (src/browsers/), per profile, cookie and site.
-# ---------------------------------------------------------------------------
-
-own_module = [
-  "Google Chrome *",
-  "Microsoft Edge *",
-  "Brave *",
-  "Vivaldi *",
-  "Opera *",
-  "Chromium *",
-  "Thorium *",
-  "Mozilla Firefox *",
-  "LibreWolf *",
-  "Waterfox *",
-  "Zen *",
-  "Floorp *",
-  "Thunderbird *",
-]
-
-# Beginnen genauso, sind aber etwas anderes. / Begin the same but are something else.
-own_module_not = ["Brave Dwarves *", "Brave Origin *", "Opera GX *", "Chromium Embedded Framework *"]
+# Browser mit eigenem Modul stehen nicht hier: src/browsers/list.rs weiß, welche Stellen es selbst übernimmt.
+# Browsers are not in here: src/browsers/list.rs knows which places it takes care of itself.
 
 # Gespeicherte Passwörter löscht nichts, und nichts schwächt den Schutz eines Browsers (HSTS, Safe Browsing,
 # Sperrlisten, Zertifikate). / Nothing deletes saved passwords or weakens the protection of a browser.
