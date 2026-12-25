@@ -4,6 +4,7 @@
 use cleaner_core::context::Context;
 use cleaner_core::finding::{Area, Finding, Report, Risk};
 use cleaner_core::journal::{Entry, Journal};
+use cleaner_core::text::t;
 use cleaner_core::{Progress, Wanted, scan, sweep};
 use serde::Serialize;
 use std::process::ExitCode;
@@ -168,7 +169,18 @@ fn run(args: Args) -> Result<(), String> {
         Command::Clean { dry_run, yes, only } => {
             let all = find_all(&cx);
             let chosen: Vec<Finding> = match &only {
-                Some(id) => all.into_iter().filter(|f| &f.id == id).collect(),
+                Some(id) => {
+                    let picked: Vec<Finding> = all.into_iter().filter(|f| &f.id == id).collect();
+                    // Eine unbekannte Kennung ist ein Fehler, sonst läuft ein Skript mit Exit-Code 0 ins Leere.
+                    if picked.is_empty() {
+                        let why = t(
+                            &format!("Keine Kennung „{id}“ gefunden. Die Kennungen zeigt „scan“."),
+                            &format!("No ID “{id}” found. “scan” lists the IDs."),
+                        );
+                        return Err(why.get(german).to_owned());
+                    }
+                    picked
+                }
                 None => all.into_iter().filter(|f| f.ticked).collect(),
             };
             if dry_run || !yes {

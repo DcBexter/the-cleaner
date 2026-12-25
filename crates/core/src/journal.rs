@@ -30,7 +30,9 @@ pub struct Entry {
 #[derive(Serialize, Deserialize)]
 struct Backup {
     change: Change,
-    before: Option<String>,
+    /// Die alten Bytes, nicht Text: auch eine Datei mit fremder Kodierung kommt unverändert zurück.
+    /// `None` heißt, es gab die Datei nicht.
+    before: Option<Vec<u8>>,
 }
 
 pub struct Journal {
@@ -103,7 +105,13 @@ impl Journal {
     /// Sichert eine Änderung, bevor sie angewendet wird. `n` zählt die Änderungen eines Laufs.
     pub fn backup(&self, run: u64, n: usize, change: &Change) -> io::Result<()> {
         let before = match change {
-            Change::WriteText { path, .. } => fs::read_to_string(path).ok(),
+            Change::WriteText { path, .. } => match fs::read(path) {
+                Ok(bytes) => Some(bytes),
+                // Die Datei gab es nicht: Zurückholen löscht sie wieder.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                // Gesperrt oder unlesbar: der alte Inhalt wäre sonst verloren, also gar nicht erst ändern.
+                Err(e) => return Err(e),
+            },
             Change::MoveFile { .. } => None,
         };
         let dir = self.dir.join("backups");
@@ -128,7 +136,7 @@ impl Journal {
             match backup.change {
                 Change::MoveFile { from, to } => fs::rename(to, from)?,
                 Change::WriteText { path, .. } => match backup.before {
-                    Some(text) => fs::write(path, text)?,
+                    Some(bytes) => fs::write(path, bytes)?,
                     None => fs::remove_file(path)?,
                 },
             }
@@ -174,6 +182,29 @@ mod tests {
         journal.record(&entry(now - 89 * DAY)).unwrap();
         journal.prune(now).unwrap();
         assert_eq!(journal.history().len(), 1);
+    }
+
+    #[test]
+    fn bytes_that_are_not_text_come_back_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::new(dir.path().join("h"), true);
+        let file = dir.path().join("autostart.desktop");
+        let old = [0xFF, 0xFE, 0x41];
+        fs::write(&file, old).unwrap();
+        let change = Change::WriteText { path: file.clone(), after: "neu".into() };
+        journal.backup(8, 0, &change).unwrap();
+        fs::write(&file, "neu").unwrap();
+        journal.undo(8).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), old);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_backed_up_as_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::new(dir.path().join("h"), true);
+        // Ein Ordner lässt sich nicht als Datei lesen. Das darf kein „es gab nichts“ werden.
+        let change = Change::WriteText { path: dir.path().to_path_buf(), after: "neu".into() };
+        assert!(journal.backup(9, 0, &change).is_err());
     }
 
     #[test]

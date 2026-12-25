@@ -6,7 +6,7 @@ use crate::finding::{Area, Finding};
 use crate::progress::Progress;
 use crate::{background, browsers, dev, orphans, programs, rules, system};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread;
 
@@ -33,11 +33,17 @@ impl Wanted {
     }
 }
 
-/// Was schon gemeldet wurde. Eine Kennung oder ein Ordner, der einmal vergeben ist, kommt nicht noch einmal.
+/// Was schon gemeldet wurde. Ein Ordner gehört dem ersten Fund. Ein Ordner im anderen (Eltern und Kind) zählt
+/// ebenfalls als vergeben, sonst würden die Größen doppelt zählen.
 #[derive(Default)]
 struct Claims {
     ids: HashSet<String>,
-    folders: HashSet<PathBuf>,
+    folders: Vec<PathBuf>,
+}
+
+/// Ordner für den Vergleich: unter Windows ist Groß und Klein gleich.
+fn key(folder: &Path) -> PathBuf {
+    if cfg!(windows) { PathBuf::from(folder.to_string_lossy().to_lowercase()) } else { folder.to_path_buf() }
 }
 
 impl Claims {
@@ -46,14 +52,22 @@ impl Claims {
         if self.ids.contains(&finding.id) {
             return false;
         }
-        let folders: Vec<PathBuf> = finding.plan_files().into_iter().flatten().map(|set| set.folder.clone()).collect();
-        if folders.iter().any(|folder| self.folders.contains(folder)) {
+        let folders: Vec<PathBuf> = finding.plan_files().into_iter().flatten().map(|set| key(&set.folder)).collect();
+        // Liegt ein Ordner im vergebenen oder umgekehrt, ist er schon gezählt.
+        let taken = folders.iter().any(|f| self.folders.iter().any(|c| f.starts_with(c) || c.starts_with(f)));
+        if taken {
             return false;
         }
         self.ids.insert(finding.id.clone());
         self.folders.extend(folders);
         true
     }
+}
+
+/// Eine Quelle läuft in einem eigenen Fangnetz. Stürzt sie ab, bleiben ihre bisherigen Funde gemeldet und die anderen
+/// Quellen laufen weiter.
+fn run_source(source: Source, cx: &Context, emit: &(dyn Fn(Finding) + Sync)) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source(cx, emit)));
 }
 
 /// Sucht alles, was gefragt ist. Kommt zurück, wenn alle Quellen fertig oder abgebrochen sind.
@@ -74,7 +88,7 @@ pub fn scan(cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(
                 let emit = &emit;
                 scope.spawn(move || {
                     if !progress.cancelled() {
-                        source(cx, emit);
+                        run_source(*source, cx, emit);
                     }
                 });
             }
@@ -108,6 +122,26 @@ mod tests {
         assert!(!claims.take(&files_at("winapp2:b", "/x/cache")), "gleicher Ordner, anderer Fund");
         assert!(!claims.take(&files_at("rule:a", "/y")), "gleiche Kennung");
         assert!(claims.take(&files_at("winapp2:c", "/z")));
+    }
+
+    #[test]
+    fn a_folder_is_claimed_once_whatever_its_case_or_depth() {
+        let mut claims = Claims::default();
+        assert!(claims.take(&files_at("rule:a", "/x/cache")));
+        if cfg!(windows) {
+            assert!(!claims.take(&files_at("rule:b", "/x/Cache")), "unter Windows zählt Groß und Klein gleich");
+        }
+        assert!(!claims.take(&files_at("rule:c", "/x/cache/inner")), "Unterordner eines vergebenen Ordners");
+        assert!(!claims.take(&files_at("rule:d", "/x")), "Oberordner eines vergebenen Ordners");
+        assert!(claims.take(&files_at("rule:e", "/x/cachey")), "gleicher Anfang, anderer Ordner");
+    }
+
+    #[test]
+    fn a_panicking_source_does_not_stop_the_others() {
+        fn panics(_cx: &Context, _found: &(dyn Fn(Finding) + Sync)) {
+            panic!("kaputt");
+        }
+        run_source(panics, &Context::new(), &|_| {});
     }
 
     #[test]

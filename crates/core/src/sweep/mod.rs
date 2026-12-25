@@ -93,13 +93,20 @@ fn command(fixed: &Fixed, bytes: u64, progress: &Progress) -> Outcome {
     }
 }
 
-/// Umkehrbare Änderungen. Erst sichern, dann ändern. Scheitert die Sicherung, bleibt alles unverändert.
+/// Umkehrbare Änderungen. Erst prüfen, dann sichern, dann ändern. Scheitert eine Prüfung oder die Sicherung,
+/// bleibt die Änderung aus, und die Liste stoppt dort.
 fn changes(list: &[Change], journal: &Journal, run: u64, backups: &mut usize) -> Outcome {
     let mut done = Outcome::default();
     for change in list {
         *backups += 1;
-        if let Err(e) = journal.backup(run, *backups, change) {
-            return Outcome { open: Some(failed(format!("Sicherung ging nicht, nichts geändert: {e}"))), ..done };
+        let backed_up = check(change).map_err(failed).and_then(|()| {
+            journal
+                .backup(run, *backups, change)
+                .map_err(|e| failed(format!("Sicherung ging nicht, nichts geändert: {e}")))
+        });
+        if let Err(why) = backed_up {
+            done.open = Some(why);
+            return done;
         }
         match apply_change(change) {
             Ok(()) => done.count += 1,
@@ -112,20 +119,34 @@ fn changes(list: &[Change], journal: &Journal, run: u64, backups: &mut usize) ->
     done
 }
 
-fn apply_change(change: &Change) -> Result<(), String> {
+/// Darf diese Änderung überhaupt geschehen? Prüft vor der Sicherung, damit nichts Halbes entsteht.
+// ponytail: Zwischen Prüfung und Schreiben kann eine andere Programm-Aktion die Datei tauschen. Ganz ausschließen geht
+// nur mit Handles wie im Baustein `files`; für Autostart-Dateien ist das Fenster zu klein, um es jetzt zu bauen.
+fn check(change: &Change) -> Result<(), String> {
     match change {
         Change::MoveFile { from, to } => {
             if !is_plain_file(from) {
                 return Err(format!("{} ist keine gewöhnliche Datei", from.display()));
             }
-            fs::rename(from, to).map_err(|e| e.to_string())
-        }
-        Change::WriteText { path, after } => {
-            if path.exists() && !is_plain_file(path) {
-                return Err(format!("{} ist keine gewöhnliche Datei", path.display()));
+            // Ein Ziel, das schon da ist, würde überschrieben. Zurückholen könnte es nicht wieder bringen.
+            if fs::symlink_metadata(to).is_ok() {
+                return Err(format!("{} gibt es schon, nichts überschrieben", to.display()));
             }
-            fs::write(path, after).map_err(|e| e.to_string())
+            Ok(())
         }
+        Change::WriteText { path, .. } => match fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_file() => Ok(()),
+            Ok(_) => Err(format!("{} ist keine gewöhnliche Datei", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        },
+    }
+}
+
+fn apply_change(change: &Change) -> Result<(), String> {
+    match change {
+        Change::MoveFile { from, to } => fs::rename(from, to).map_err(|e| e.to_string()),
+        Change::WriteText { path, after } => fs::write(path, after).map_err(|e| e.to_string()),
     }
 }
 
@@ -172,17 +193,42 @@ mod tests {
     }
 
     #[test]
-    fn a_symlink_is_never_changed() {
+    fn a_move_never_overwrites_an_existing_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::new(dir.path().join("h"), true);
+        let (from, to) = (dir.path().join("a.txt"), dir.path().join("b.txt"));
+        fs::write(&from, "neu").unwrap();
+        fs::write(&to, "wichtig").unwrap();
+        let mut backups = 0;
+        let outcome = changes(&[Change::MoveFile { from: from.clone(), to: to.clone() }], &journal, 43, &mut backups);
+        assert!(outcome.open.is_some());
+        assert_eq!(fs::read_to_string(&to).unwrap(), "wichtig");
+        assert_eq!(fs::read_to_string(&from).unwrap(), "neu");
+    }
+
+    /// Eine Verknüpfung auf ein Ziel, das es nicht gibt. Im Systemtest-Lauf (Adminrechte) muss sie angelegt werden
+    /// können, sonst scheitert der Test. Ohne Systemtests darf er sich bei fehlenden Rechten überspringen.
+    fn make_link(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
         #[cfg(unix)]
-        {
-            let dir = tempfile::tempdir().unwrap();
-            let target = dir.path().join("target");
-            fs::write(&target, "alt").unwrap();
-            let link = dir.path().join("link");
-            std::os::unix::fs::symlink(&target, &link).unwrap();
-            let change = Change::WriteText { path: link, after: "neu".into() };
-            assert!(apply_change(&change).is_err());
-            assert_eq!(fs::read_to_string(&target).unwrap(), "alt");
+        return std::os::unix::fs::symlink(target, link);
+        #[cfg(windows)]
+        return std::os::windows::fs::symlink_file(target, link);
+    }
+
+    #[test]
+    fn system_a_dangling_link_is_never_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside.desktop");
+        let link = dir.path().join("autostart.desktop");
+        if let Err(e) = make_link(&outside, &link) {
+            assert!(std::env::var_os("CLEANER_SYSTEM_TESTS").is_none(), "Verknüpfung ging nicht: {e}");
+            return;
         }
+        let journal = Journal::new(dir.path().join("h"), true);
+        let change = Change::WriteText { path: link, after: "neu".into() };
+        let mut backups = 0;
+        let outcome = changes(&[change], &journal, 44, &mut backups);
+        assert!(outcome.open.is_some() && outcome.count == 0, "eine Verknüpfung wird nie beschrieben");
+        assert!(!outside.exists(), "außerhalb des Ortes darf nichts entstehen");
     }
 }

@@ -112,10 +112,11 @@ pub const MAX_PARTS: usize = 50;
 
 #[allow(dead_code, reason = "die Quellen bauen die Funde, sie kommen mit den Regeln")]
 impl Finding {
-    /// Ein Fund mit einem Plan. Vorausgewählt wird nur, was sicher ist und nicht zu den Spuren gehört.
+    /// Ein Fund mit einem Plan. Vorausgewählt wird nur, was sicher ist und weder zu den Spuren noch zur Entwicklung
+    /// gehört. Projekte bekommen den Haken erst nach 14 Tagen Ruhe, das prüfen ihre Quellen, wenn sie es bauen.
     /// Der Aufrufer setzt Größe, Beispiele und Adminrechte danach.
     pub(crate) fn new(id: &str, area: Area, risk: Risk, title: &str, what: Text, after: Text, plan: Plan) -> Self {
-        let ticked = risk == Risk::Safe && area != Area::Traces;
+        let ticked = risk == Risk::Safe && !matches!(area, Area::Traces | Area::Developer);
         Self {
             id: id.to_owned(),
             area,
@@ -169,4 +170,22 @@ pub struct Done {
 pub struct Open {
     pub id: String,
     pub why: Text,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::t;
+
+    fn make(area: Area, risk: Risk) -> Finding {
+        Finding::new("rule:x", area, risk, "x", t("", ""), t("", ""), Plan::Files(Vec::new()))
+    }
+
+    #[test]
+    fn only_safe_programs_and_system_are_ticked_by_default() {
+        assert!(make(Area::Programs, Risk::Safe).ticked);
+        assert!(!make(Area::Developer, Risk::Safe).ticked, "Projekte erst nach 14 Tagen Ruhe");
+        assert!(!make(Area::Traces, Risk::Safe).ticked);
+        assert!(!make(Area::Programs, Risk::Costs).ticked);
+    }
 }
