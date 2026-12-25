@@ -352,6 +352,10 @@ impl View {
         if !std::mem::take(&mut self.stale) {
             return;
         }
+        // nothing is left in the chosen area, so its button goes
+        if !self.searching() && self.filter.is_some_and(|area| self.findings().all(|finding| finding.area != area)) {
+            self.filter = None;
+        }
         let query = self.query.trim().to_lowercase();
         let mut rows: HashMap<Group, Vec<usize>> = HashMap::new();
         let (mut groups, mut areas, mut chosen) = (HashMap::<_, Sum>::new(), HashMap::new(), Chosen::default());
@@ -610,8 +614,12 @@ impl View {
             ui.add_space(step::XS);
             ui.spacing_mut().item_spacing.x = step::XS;
             for (area, name) in filters {
-                let size = area.and_then(|area| self.areas.get(&area)).copied().filter(|size| wide && *size > 0);
-                let size = size.map(bytes).unwrap_or_default();
+                let size = area.and_then(|area| self.areas.get(&area)).copied();
+                // only what leads to something, and the chosen one while the search may still bring something
+                if area.is_some() && size.is_none() && self.filter != area {
+                    continue;
+                }
+                let size = size.filter(|size| wide && *size > 0).map(bytes).unwrap_or_default();
                 if parts::chip(ui, name, &size, self.filter == area) {
                     (self.filter, self.stale, self.sorted) = (area, true, self.scan.is_none());
                 }

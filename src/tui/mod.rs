@@ -868,7 +868,10 @@ impl Tui {
             }
         }
         match self.tab {
-            Tab::Clean => self.area = next(&AREAS, self.area),
+            Tab::Clean => {
+                let any = |area: &Area| self.found.iter().any(|one| one.finding.area == *area);
+                self.area = next(&AREAS.into_iter().filter(any).collect::<Vec<_>>(), self.area);
+            }
             Tab::Programs => self.only_preinstalled = !self.only_preinstalled,
             Tab::Background => self.only = next(&ONLY, self.only),
             Tab::Space | Tab::Speed | Tab::History => {}
