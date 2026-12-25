@@ -151,13 +151,14 @@ impl View {
         ui.horizontal(|ui| {
             ui.add_space(step::XS);
             ui.spacing_mut().item_spacing.x = step::XS;
-            let count =
-                |only: bool| self.list.iter().filter(|program| !only || program.preinstalled).count().to_string();
-            let (all, preinstalled) = (count(false), count(true));
+            let (all, preinstalled) =
+                (self.list.len(), self.list.iter().filter(|program| program.preinstalled).count());
             for (only, name, count) in
                 [(false, t("Alle", "All"), all), (true, t("Mitgeliefert", "Preinstalled"), preinstalled)]
             {
-                if parts::chip(ui, name, &count, self.only_preinstalled == only) {
+                let on = self.only_preinstalled == only;
+                // only what leads to something
+                if (!only || on || count > 0) && parts::chip(ui, name, &count.to_string(), on) {
                     (self.only_preinstalled, self.stale) = (only, true);
                 }
             }

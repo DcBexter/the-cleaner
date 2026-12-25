@@ -201,13 +201,16 @@ impl View {
                 (Some(Kind::Task), t("Aufgaben", "Tasks")),
                 (Some(Kind::Process), t("Prozesse", "Processes")),
             ] {
-                if parts::chip(ui, name, "", self.kind == kind) {
+                // only what leads to something
+                let any = kind.is_none_or(|kind| self.items.iter().any(|item| item.kind == kind));
+                if (any || self.kind == kind) && parts::chip(ui, name, "", self.kind == kind) {
                     (self.kind, self.stale) = (kind, true);
                 }
             }
             ui.add_space(step::M);
-            let advised = self.items.iter().filter(|item| worth_a_look(item)).count().to_string();
-            if parts::chip(ui, t("Kann aus", "Can be off"), &advised, self.advised) {
+            let advised = self.items.iter().filter(|item| worth_a_look(item)).count();
+            let name = t("Kann aus", "Can be off");
+            if (advised > 0 || self.advised) && parts::chip(ui, name, &advised.to_string(), self.advised) {
                 (self.advised, self.stale) = (!self.advised, true);
             }
             if self.stream.is_some() {

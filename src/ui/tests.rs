@@ -2,7 +2,7 @@
 //! here reads or changes this computer.
 
 use super::*;
-use cleaner_core::finding::{Done, Open, Risk};
+use cleaner_core::finding::{Area, Done, Open, Risk};
 use cleaner_core::text::Text;
 use eframe::egui::accesskit::Role;
 use egui_kittest::{Harness, kittest::NodeT, kittest::Queryable};
@@ -779,6 +779,31 @@ fn the_search_starts_again_after_a_cleaning_in_the_middle_of_it() {
     let open: Vec<_> = clean.lines.iter().filter(|line| line.open.is_some()).map(|line| &*line.finding.id).collect();
     assert_eq!(open, ["own:setup-logs"], "it still says why it stayed");
     rig.get_by_label("3,2 GB sind frei geworden");
+}
+
+/// A button for an area without findings would only lead to an empty list.
+#[test]
+fn only_areas_with_findings_have_a_button() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    let areas = |rig: &Rig| {
+        let names = ["Alles", "Programme", "System", "Entwickler", "Spuren", "Verwaistes"];
+        let there = |name: &&str| {
+            rig.query_all_by_role(Role::RadioButton)
+                .any(|chip| chip.accesskit_node().label().is_some_and(|label| label.starts_with(*name)))
+        };
+        names.into_iter().filter(there).collect::<Vec<_>>()
+    };
+    assert_eq!(areas(&rig).len(), 6, "the sample data has something of everything");
+    let few = |f: &Finding| [Area::System, Area::Traces].contains(&f.area);
+    search_for(&mut rig, cleaner_core::demo::findings().into_iter().filter(few).collect(), true);
+    assert_eq!(areas(&rig), ["Alles", "System", "Spuren"]);
+
+    // the last one of the chosen area goes, and with it the button
+    let trace = |line: &clean::Line| line.finding.area == Area::Traces;
+    app(&mut rig).clean.lines.retain(|line| !trace(line));
+    app(&mut rig).clean.touch();
+    settle(&mut rig);
+    assert_eq!(areas(&rig), ["Alles", "System"]);
 }
 
 #[test]
