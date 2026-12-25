@@ -1,0 +1,101 @@
+# Entwicklerwerkzeuge: Rust, C/C++, Go, Haskell, OCaml, PHP, Paketverwaltungen (belegt aus Herstellerdoku)
+# Nicht enthalten: Nix, Chocolatey, Conan (Unterordner nicht belegt), asdf, mise, Go-Toolchains (Fassungen ohne sichere Ordnerregel).
+
+[[rule]]
+id = "cargo-registry"
+title = "Rust Cargo Registry"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Rust-Pakete und Git-Abhängigkeiten", "Downloaded Rust packages and git dependencies"]
+after = ["Der nächste Build lädt die Pakete neu.", "The next build downloads the packages again."]
+windows = ["%USERPROFILE%/.cargo/registry", "%USERPROFILE%/.cargo/git"]
+linux = ["~/.cargo/registry", "~/.cargo/git"]
+env = ["CARGO_HOME/registry", "CARGO_HOME/git"]
+source = "https://doc.rust-lang.org/cargo/guide/cargo-home.html"
+
+[[rule]]
+id = "ccache"
+title = "ccache"
+area = "developer"
+risk = "safe"
+what = ["Zwischengespeicherte Ergebnisse von C- und C++-Übersetzungen", "Cached results of C and C++ compiles"]
+after = ["Übersetzungen sind danach langsamer, das Ergebnis bleibt gleich.", "Compiles are slower afterwards, the result stays the same."]
+windows = ["%USERPROFILE%/.ccache", "%LOCALAPPDATA%/ccache"]
+linux = ["~/.ccache", "~/.cache/ccache"]
+env = ["CCACHE_DIR"]
+keep = ["ccache.conf"]
+command = ["ccache", "-C"]
+source = "https://ccache.dev/manual/latest.html"
+
+[[rule]]
+id = "sccache"
+title = "sccache"
+area = "developer"
+risk = "safe"
+what = ["Zwischengespeicherte Ergebnisse von Übersetzungen", "Cached compile results"]
+after = ["Der nächste Build übersetzt neu, etwas langsamer.", "The next build compiles again, a bit slower."]
+windows = ["%LOCALAPPDATA%/Mozilla/sccache"]
+linux = ["~/.cache/sccache"]
+env = ["SCCACHE_DIR"]
+source = "https://raw.githubusercontent.com/mozilla/sccache/main/docs/Local.md"
+
+[[rule]]
+id = "go-build-cache"
+title = "Go Build-Cache"
+area = "developer"
+risk = "safe"
+what = ["Kompilierte Go-Pakete", "Compiled Go packages"]
+after = ["Der nächste Build kompiliert neu, etwas langsamer.", "The next build compiles again, a bit slower."]
+windows = ["%LOCALAPPDATA%/go-build"]
+linux = ["~/.cache/go-build"]
+env = ["GOCACHE"]
+command = ["go", "clean", "-cache"]
+source = "https://pkg.go.dev/cmd/go"
+
+[[rule]]
+id = "ghcup-cache"
+title = "Haskell ghcup Cache"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Archive von ghcup", "Downloaded archives from ghcup"]
+after = ["Downloads werden bei Bedarf erneut geladen.", "Downloads are loaded again when needed."]
+windows = ["%APPDATA%/ghcup/cache"]
+linux = ["~/.ghcup/cache"]
+command = ["ghcup", "gc", "--cache"]
+source = "https://www.haskell.org/ghcup/guide/"
+
+[[rule]]
+id = "opam-download-cache"
+title = "OCaml opam Download-Cache"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Quellpakete von opam", "Downloaded source packages from opam"]
+after = ["Pakete werden bei Bedarf neu geladen.", "Packages are loaded again when needed."]
+linux = ["~/.opam/download-cache"]
+env = ["OPAMROOT/download-cache"]
+command = ["opam", "clean", "-c"]
+source = "https://opam.ocaml.org/doc/man/opam-clean.html"
+
+[[rule]]
+id = "composer-cache"
+title = "PHP Composer Cache"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene PHP-Pakete und Metadaten", "Downloaded PHP packages and metadata"]
+after = ["Composer lädt beim nächsten install neu, langsamer.", "Composer downloads again on the next install, slower."]
+windows = ["%LOCALAPPDATA%/Composer"]
+linux = ["~/.cache/composer"]
+env = ["COMPOSER_CACHE_DIR"]
+command = ["composer", "clear-cache"]
+source = "https://getcomposer.org/doc/03-cli.md"
+
+[[rule]]
+id = "homebrew-cache"
+title = "Homebrew Download-Cache"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Flaschen und Quellarchive von Homebrew", "Downloaded bottles and source archives from Homebrew"]
+after = ["Downloads werden erneut geladen.", "Downloads are loaded again."]
+linux = ["~/.cache/Homebrew"]
+env = ["HOMEBREW_CACHE"]
+source = "https://docs.brew.sh/Manpage"

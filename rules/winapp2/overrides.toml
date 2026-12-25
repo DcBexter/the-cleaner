@@ -1,0 +1,115 @@
+# winapp2 Überschreibungen / Overrides
+#
+# skip: Abschnitte, die The Cleaner nicht aus winapp2 nimmt. Jeder Eintrag
+#   hat einen Grund darüber. Muster: Name des Abschnitts, "*" am Ende
+#   steht für die Nummer, die winapp2 anhängt.
+# [rule."Name *"]: Feste Angaben für alle Teile eines Abschnitts.
+#   risk:     safe | costs | touchy (überschreibt die Klasse)
+#   reviewed: true, wenn jeder Schlüssel des Abschnitts angesehen wurde.
+#             Dann löscht The Cleaner endgültig statt in den Papierkorb.
+#   what, after: eigener Text in [deutsch, englisch], ersetzt den Klassentext.
+#
+# skip: sections The Cleaner does not take from winapp2. Each group has a reason.
+# [rule."Name *"]: fixed values for all parts of a section (see above).
+#
+# Stand / as of: winapp2.ini Version 261121, Commit f967330a5cf0e701954fb51726e85722d0d36487
+
+# ---------------------------------------------------------------------------
+# skip: Browser. Eigenes Modul (src/browsers/), dort je Profil, Cookie und Seite.
+# skip: browsers. Own module (src/browsers/), per profile, cookie and site.
+# ---------------------------------------------------------------------------
+
+skip = [
+  # Chromium-Familie / Chromium family
+  "Google Chrome *",
+  "Chromium *",
+  "Microsoft Edge *",
+  "Brave *",
+  "Opera *",
+  "Vivaldi *",
+  "Yandex *",
+  "Maxthon *",
+  "Sleipnir *",
+  "360 Secure Browser *",
+  "Iridium *",
+  "Helium *",
+  "Comodo Dragon *",
+  "Coc Coc *",
+  "Cent Browser *",
+  "Avast Secure Browser *",
+  "Epic Privacy Browser *",
+  "Arc *",
+  "Samsung Internet *",
+  "1Browser *",
+  # Firefox-Familie / Firefox family
+  "Mozilla Firefox *",
+  "Waterfox *",
+  "Pale Moon *",
+  "SeaMonkey *",
+  "LibreWolf *",
+  "Floorp *",
+  "Basilisk *",
+  "Midori *",
+  "Lunascape Phoebe *",
+
+  # Mail: Konten, Zertifikate und Verlauf liegen im Profil (nicht als Zwischenspeicher).
+  # Mail: accounts, certificates and history live in the profile, not in a cache.
+  "Thunderbird *",
+
+  # Gespeicherte Anmeldungen, Verbindungen und Schlüssel: nie anfassen.
+  # Saved credentials, connections and keys: never touch.
+  "Windows Credential Manager Saved Credentials *",
+  "Windows Remote Desktop Saved Connections *",
+
+  # Systemposten, die Deinstallation und Reparatur brauchen oder die Audit-Daten sind.
+  # System items that uninstall and repair need, or audit data.
+  "Windows Installer *",
+  "Windows Event Logs *",
+  "Windows Password Reset Audit *",
+]
+
+# Hinweis: "Windows Error Reporting *" bleibt drin. Nur ReportArchive und
+# ReportQueue deckt windows-system.toml ab. Die übrigen 22 Schlüssel gehören
+# nicht dorthin. Doppelte Funde entfernt der Lauf (eigene Regeln gehen vor).
+# Note: "Windows Error Reporting *" stays. Only ReportArchive and ReportQueue
+# are covered by windows-system.toml. The other 22 keys do not belong there.
+# Duplicates are removed at scan time (own rules come first).
+
+# ---------------------------------------------------------------------------
+# Geprüfte Abschnitte (jeder Schlüssel angesehen). Bisher 1 von 200.
+# Reviewed sections (every key checked). So far 1 of 200.
+# Nur 7-Zip ist geprüft. Die anderen acht sind zurückgenommen: Office enthält
+# OneNote-Offlinenotizen und Budget-Daten, Adobe enthält Dokumente zum Hochladen
+# und Prüfdokumente, Discord und Zoom und Spotify sind nicht vollständig gesehen.
+# Only 7-Zip is checked. The other eight were withdrawn: Office holds OneNote offline
+# notebooks, Adobe holds documents waiting to sync, the rest were not fully checked.
+# ---------------------------------------------------------------------------
+
+[rule."7-Zip *"]
+reviewed = true
+
+[rule."Notepad++ *"]
+
+
+[rule."WinRAR *"]
+
+
+[rule."Adobe Acrobat Reader *"]
+
+
+[rule."Adobe Acrobat *"]
+
+
+[rule."Microsoft Office *"]
+
+
+[rule."Discord *"]
+
+
+[rule."Zoom *"]
+
+
+# Offline-Musik liegt im Ordner "cached" unter LocalState. Darum heikel, nicht Zwischenspeicher.
+# Offline music sits in the "cached" folder under LocalState. Hence touchy, not cache.
+[rule."Spotify *"]
+risk = "touchy"

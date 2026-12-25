@@ -1,0 +1,181 @@
+# Entwicklerwerkzeuge: JavaScript, Python, KI-Modelle (belegt aus Herstellerdoku)
+# Nicht enthalten: Yarn Classic und Berry (Pfad in der Quelle falsch), nvm, fnm, pyenv, uv-Python, Puppeteer, Jupyter, conda, Ollama unter Linux (Systemordner), NLTK, spaCy.
+
+[[rule]]
+id = "npm-cache"
+title = "npm"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene npm-Pakete", "Downloaded npm packages"]
+after = ["Der nächste npm install lädt die Pakete erneut aus dem Netz.", "The next npm install downloads the packages again."]
+windows = ["%LOCALAPPDATA%/npm-cache"]
+linux = ["~/.npm"]
+env = ["npm_config_cache"]
+command = ["npm", "cache", "clean", "--force"]
+source = "https://docs.npmjs.com/cli/v10/commands/npm-cache"
+
+[[rule]]
+id = "bun-cache"
+title = "bun"
+area = "developer"
+risk = "safe"
+what = ["Paket-Cache von bun install", "Package cache of bun install"]
+after = ["Pakete werden beim nächsten bun install neu geladen.", "Packages are loaded again on the next bun install."]
+windows = ["%USERPROFILE%/.bun/install/cache"]
+linux = ["~/.bun/install/cache"]
+env = ["BUN_INSTALL_CACHE_DIR"]
+source = "https://bun.sh/docs/install/cache"
+
+[[rule]]
+id = "deno-cache"
+title = "Deno"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Module und npm-Pakete von Deno", "Downloaded modules and npm packages of Deno"]
+after = ["Module werden beim nächsten Lauf neu geladen.", "Modules are loaded again on the next run."]
+windows = ["%LOCALAPPDATA%/deno"]
+linux = ["~/.cache/deno"]
+env = ["DENO_DIR"]
+source = "https://docs.deno.com/runtime/reference/env_variables/"
+
+[[rule]]
+id = "corepack-cache"
+title = "corepack"
+area = "developer"
+risk = "safe"
+what = ["Paketmanager-Versionen, die corepack geladen hat (pnpm, yarn)", "Package manager versions corepack downloaded (pnpm, yarn)"]
+after = ["corepack lädt die Version bei Bedarf neu.", "corepack downloads the version again when needed."]
+windows = ["%LOCALAPPDATA%/node/corepack"]
+linux = ["~/.cache/node/corepack"]
+env = ["COREPACK_HOME"]
+source = "https://github.com/nodejs/corepack#readme"
+
+[[rule]]
+id = "node-gyp-cache"
+title = "node-gyp Header"
+area = "developer"
+risk = "safe"
+what = ["Node-Header-Dateien für das Bauen nativer Module", "Node header files for building native modules"]
+after = ["Der nächste native Build lädt sie neu. Ohne Netz schlägt er dann fehl.", "The next native build downloads them again. Without a network it fails."]
+windows = ["%LOCALAPPDATA%/node-gyp/Cache"]
+linux = ["~/.cache/node-gyp"]
+source = "https://github.com/nodejs/node-gyp"
+
+[[rule]]
+id = "playwright-browsers"
+title = "Playwright Browser"
+area = "developer"
+risk = "costs"
+what = ["Browser für Tests: Chromium, Firefox, WebKit", "Test browsers: Chromium, Firefox, WebKit"]
+after = ["Vor dem nächsten Testlauf lädt npx playwright install sie neu.", "Before the next test run, npx playwright install downloads them again."]
+windows = ["%USERPROFILE%/AppData/Local/ms-playwright"]
+linux = ["~/.cache/ms-playwright"]
+env = ["PLAYWRIGHT_BROWSERS_PATH"]
+source = "https://playwright.dev/docs/browsers"
+
+[[rule]]
+id = "cypress-cache"
+title = "Cypress"
+area = "developer"
+risk = "costs"
+what = ["Cypress-Programm für die Test-Oberfläche", "Cypress program for the test interface"]
+after = ["Es wird beim nächsten cypress install oder Lauf neu geladen.", "It is downloaded again on the next cypress install or run."]
+windows = ["%LOCALAPPDATA%/Cypress/Cache"]
+linux = ["~/.cache/Cypress"]
+env = ["CYPRESS_CACHE_FOLDER"]
+source = "https://docs.cypress.io/app/references/advanced-installation"
+
+[[rule]]
+id = "selenium-manager-cache"
+title = "Selenium Manager"
+area = "developer"
+risk = "safe"
+what = ["Treiber und Browser, die Selenium Manager geladen hat", "Drivers and browsers Selenium Manager downloaded"]
+after = ["Treiber werden beim nächsten Lauf neu geladen.", "Drivers are downloaded again on the next run."]
+windows = ["%USERPROFILE%/.cache/selenium"]
+linux = ["~/.cache/selenium"]
+env = ["SE_CACHE_PATH"]
+source = "https://www.selenium.dev/documentation/selenium_manager/"
+
+[[rule]]
+id = "electron-cache"
+title = "Electron Binaries"
+area = "developer"
+risk = "costs"
+what = ["Heruntergeladene Electron-Programme", "Downloaded Electron binaries"]
+after = ["Beim nächsten Build werden sie erneut geladen.", "They are downloaded again on the next build."]
+windows = ["%LOCALAPPDATA%/electron/Cache"]
+linux = ["~/.cache/electron"]
+source = "https://www.electronjs.org/docs/latest/tutorial/installation"
+
+[[rule]]
+id = "nx-cache"
+title = "Nx"
+area = "developer"
+risk = "touchy"
+what = ["Lokaler Aufgaben-Cache von Nx je Arbeitsbereich", "Local task cache of Nx per workspace"]
+after = ["Aufgaben werden beim nächsten Lauf neu berechnet, etwas langsamer.", "Tasks are recalculated on the next run, a bit slower."]
+linux = ["~/.nx/*/cache"]
+source = "https://nx.dev/docs/reference/nx-json"
+
+[[rule]]
+id = "pip-cache"
+title = "pip"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Wheels und Antworten von pip", "Downloaded wheels and answers from pip"]
+after = ["Pakete werden beim nächsten pip install neu geladen.", "Packages are downloaded again on the next pip install."]
+windows = ["%LOCALAPPDATA%/pip/Cache"]
+linux = ["~/.cache/pip"]
+env = ["PIP_CACHE_DIR"]
+command = ["pip", "cache", "purge"]
+source = "https://pip.pypa.io/en/stable/topics/caching/"
+
+[[rule]]
+id = "uv-cache"
+title = "uv"
+area = "developer"
+risk = "safe"
+what = ["Wheels, Quellpakete und Metadaten von uv", "Wheels, source packages and metadata of uv"]
+after = ["Pakete werden beim nächsten uv-Lauf neu geladen.", "Packages are loaded again on the next uv run."]
+windows = ["%LOCALAPPDATA%/uv/cache"]
+linux = ["~/.cache/uv"]
+env = ["UV_CACHE_DIR"]
+command = ["uv", "cache", "clean"]
+source = "https://docs.astral.sh/uv/concepts/cache/"
+
+[[rule]]
+id = "poetry-cache"
+title = "Poetry Cache"
+area = "developer"
+risk = "safe"
+what = ["Paketinfos und Archive von Poetry", "Package info and archives of Poetry"]
+after = ["Pakete werden beim nächsten Install neu geladen.", "Packages are loaded again on the next install."]
+windows = ["%LOCALAPPDATA%/pypoetry/Cache"]
+linux = ["~/.cache/pypoetry"]
+env = ["POETRY_CACHE_DIR"]
+keep = ["virtualenvs"]
+source = "https://python-poetry.org/docs/configuration/"
+
+[[rule]]
+id = "huggingface-hub"
+title = "Hugging Face Modelle"
+area = "developer"
+risk = "costs"
+what = ["Heruntergeladene KI-Modelle und Datensätze", "Downloaded AI models and datasets"]
+after = ["Modelle werden beim nächsten Laden neu geladen.", "Models are downloaded again the next time they load."]
+windows = ["%USERPROFILE%/.cache/huggingface/hub"]
+linux = ["~/.cache/huggingface/hub"]
+env = ["HF_HOME/hub", "HF_HUB_CACHE"]
+source = "https://huggingface.co/docs/huggingface_hub/guides/manage-cache"
+
+[[rule]]
+id = "ollama-models"
+title = "Ollama Modelle"
+area = "developer"
+risk = "costs"
+what = ["Heruntergeladene KI-Modelle von Ollama", "Downloaded AI models from Ollama"]
+after = ["Die Modelle fehlen, bis ollama pull sie neu lädt.", "The models are missing until ollama pull loads them again."]
+windows = ["%USERPROFILE%/.ollama/models"]
+env = ["OLLAMA_MODELS"]
+source = "https://docs.ollama.com/faq"

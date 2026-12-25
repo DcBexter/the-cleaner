@@ -1,0 +1,94 @@
+# Linux, Caches und Spuren der Benutzer (ohne Adminrechte).
+# Nicht aufgenommen, weil der Ort nicht belegt ist: Firefox, Chromium, Snap-Caches,
+# Absturzberichte des Benutzers. Electron-Programme deckt generic.toml ab.
+
+[[rule]]
+id = "linux-thumbnails"
+title = "Miniaturansichten"
+area = "programs"
+risk = "safe"
+what = ["Vorschaubilder des Dateimanagers", "Preview images of the file manager"]
+after = ["Die Vorschaubilder entstehen beim nächsten Öffnen neu.", "The previews are made again when you open a folder."]
+linux = ["$XDG_CACHE_HOME/thumbnails"]
+source = "http://specifications.freedesktop.org/thumbnail/latest/directory.html"
+
+[[rule]]
+id = "linux-mesa-shader-cache"
+title = "Mesa-Shader-Cache"
+area = "programs"
+risk = "safe"
+what = ["Vorab übersetzte Grafik-Shader für Mesa-Treiber", "Pre-compiled graphics shaders for Mesa drivers"]
+after = ["Die Shader werden beim nächsten Spiel oder Grafikprogramm neu gebaut. Das kann kurz ruckeln.", "The shaders are built again on the next game or graphics app. This can stutter for a moment."]
+linux = ["$XDG_CACHE_HOME/mesa_shader_cache"]
+env = ["MESA_SHADER_CACHE_DIR/mesa_shader_cache"]
+source = "https://docs.mesa3d.org/envvars.html"
+
+[[rule]]
+id = "linux-nvidia-gl-cache"
+title = "NVIDIA-Shader-Cache"
+area = "programs"
+risk = "safe"
+what = ["Vorab übersetzte Grafik-Shader für NVIDIA-Treiber", "Pre-compiled graphics shaders for NVIDIA drivers"]
+after = ["Die Shader werden beim nächsten Spiel oder Grafikprogramm neu gebaut. Das kann kurz ruckeln.", "The shaders are built again on the next game or graphics app. This can stutter for a moment."]
+linux = ["$XDG_CACHE_HOME/nvidia/GLCache", "~/.nv/GLCache"]
+source = "https://download.nvidia.com/XFree86/Linux-x86_64/550.54.14/README/openglenvvariables.html"
+
+[[rule]]
+id = "linux-flatpak-caches"
+title = "Flatpak-Caches"
+area = "programs"
+risk = "safe"
+what = ["Zwischenspeicher aller Flatpak-Programme", "Temporary files of all Flatpak apps"]
+after = ["Die Programme legen sie beim Start neu an.", "The apps make them again when they start."]
+linux = ["~/.var/app/*/cache"]
+source = "https://docs.flatpak.org/en/latest/conventions.html"
+
+[[rule]]
+id = "linux-trash"
+title = "Papierkorb"
+area = "traces"
+risk = "costs"
+what = ["Dateien, die im Dateimanager gelöscht wurden", "Files you deleted in the file manager"]
+after = ["Die Dateien sind endgültig weg.", "The files are gone for good."]
+linux = ["$XDG_DATA_HOME/Trash"]
+source = "https://specifications.freedesktop.org/trash-spec/latest/"
+
+[[rule]]
+id = "linux-xsession-errors"
+title = "Sitzungs-Fehlerprotokoll"
+area = "traces"
+risk = "safe"
+what = ["Fehlermeldungen der grafischen Sitzung", "Error messages of the graphical session"]
+after = ["Die Datei entsteht bei der nächsten Anmeldung neu.", "The file is made again at the next login."]
+linux = ["~/.xsession-errors"]
+source = "https://lists.debian.org/debian-user/2020/10/msg00907.html"
+
+[[rule]]
+id = "linux-recently-used"
+title = "Zuletzt geöffnete Dateien"
+area = "traces"
+risk = "safe"
+what = ["Liste der zuletzt geöffneten Dateien im Dateimanager", "List of recently opened files in the file manager"]
+after = ["Die Liste ist leer und füllt sich wieder.", "The list is empty and fills up again."]
+linux = ["$XDG_DATA_HOME/recently-used.xbel", "~/.recently-used.xbel"]
+source = "https://www.freedesktop.org/specifications/desktop-bookmark-spec/"
+
+[[rule]]
+id = "linux-kde-kio-cache"
+title = "KDE-Webcache"
+area = "programs"
+risk = "safe"
+what = ["Zwischenspeicher von Webseiten in KDE-Programmen", "Cache of web pages in KDE programs"]
+after = ["Seiten laden beim nächsten Aufruf neu.", "Pages load again on the next visit."]
+linux = ["$XDG_CACHE_HOME/kio_http"]
+source = "https://docs.kde.org/stable5/en/konqueror/konqueror/faq.html"
+
+[[rule]]
+id = "linux-steam-shadercache"
+title = "Steam-Shader-Cache"
+area = "programs"
+risk = "costs"
+what = ["Vorab übersetzte Shader der Steam-Spiele unter Linux", "Pre-compiled shaders of Steam games on Linux"]
+after = ["Die Spiele bauen die Shader neu. Das kann beim ersten Start ruckeln.", "The games build the shaders again. The first start can stutter."]
+linux = ["~/.local/share/Steam/steamapps/shadercache"]
+source = "https://steamcommunity.com/app/1203620/discussions/0/4142816460200636027"

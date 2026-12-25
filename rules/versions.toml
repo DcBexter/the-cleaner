@@ -1,0 +1,26 @@
+# Fassungen mehrerer Werkzeuge. Nur Fassungen, die kein Projekt festlegt.
+# Nicht enthalten: Gradle-Wrapper (Pin ist eine URL, Zuordnung zum Ordner nicht belegt), SDKMAN, nvm, mise, asdf, tfenv, uv-Python, Pulumi (Fassungsordner nicht belegt).
+
+[[tool]]
+id = "rustup"
+title = "Rust"
+windows = ["%USERPROFILE%/.rustup/toolchains/*"]
+linux = ["~/.rustup/toolchains/*"]
+env = ["RUSTUP_HOME/toolchains/*"]
+version = '^([0-9.]+|stable|beta|nightly[^-]*(?:-\d{4}-\d\d-\d\d)?)-'
+pins = ["rust-toolchain.toml#toolchain.channel", "rust-toolchain"]
+default = ["%USERPROFILE%/.rustup/settings.toml#default_toolchain", "~/.rustup/settings.toml#default_toolchain"]
+remove = ["rustup", "toolchain", "uninstall", "{name}"]
+source = "https://rust-lang.github.io/rustup/environment-variables.html"
+
+[[tool]]
+id = "pyenv"
+title = "pyenv"
+windows = ["%USERPROFILE%/.pyenv/pyenv-win/versions/*"]
+linux = ["~/.pyenv/versions/*"]
+env = ["PYENV_ROOT/versions/*"]
+version = '^([0-9][0-9.a-z]*)'
+pins = [".python-version"]
+default = ["%USERPROFILE%/.pyenv/pyenv-win/version", "~/.pyenv/version"]
+remove = ["pyenv", "uninstall", "-f", "{name}"]
+source = "https://github.com/pyenv/pyenv/blob/master/README.md"

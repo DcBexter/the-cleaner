@@ -1,0 +1,116 @@
+# Generic rules: they find caches by their layout, not by program name.
+# Windows part written here. The Linux part is appended below by the Linux agent.
+# Patterns are checked on the reference machine (read-only): counts only, no names.
+# Layout proof: Chromium-style user data folders carry "Local State" next to the cache folders. "Preferences" alone is too common in other programs.
+# Fields beyond the bauplan format: "only" (files in the found folder, instead of the folder itself)
+# and "keep_newest" (skip the newest folder of a series, for Squirrel leftovers).
+
+# --- Chromium and Electron programs ---
+# Found on the reference machine: about 13 program folders in AppData\Roaming and about 20 in AppData\Local
+# with a "Local State" file, plus two "User Data" folders one level deeper.
+
+[[generic]]
+id = "chromium"
+title = "{app}"
+area = "programs"
+risk = "safe"
+what = ["Zwischenspeicher von {app}", "Cache of {app}"]
+after = ["Entsteht beim nächsten Start neu.", "Is created again at the next start."]
+windows = ["%APPDATA%/*", "%LOCALAPPDATA%/*", "%LOCALAPPDATA%/*/*", "%LOCALAPPDATA%/*/*/*", "%APPDATA%/*/*"]
+proof = ["Local State"]
+folders = ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache", "Service Worker/CacheStorage", "Service Worker/ScriptCache", "Crashpad/reports", "Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/Service Worker/CacheStorage"]
+source = "checked"
+
+# --- WebView2 user data (EBWebView) ---
+# The found folder is EBWebView itself. {app} is the name of the folder above it (see README).
+
+[[generic]]
+id = "webview2"
+title = "{app} (WebView2)"
+area = "programs"
+risk = "safe"
+what = ["Zwischenspeicher des eingebetteten WebView2 von {app}", "Cache of the embedded WebView2 of {app}"]
+after = ["Wird beim nächsten Start der App neu aufgebaut.", "Is rebuilt at the next start of the app."]
+windows = ["%LOCALAPPDATA%/*/EBWebView", "%APPDATA%/*/EBWebView", "%LOCALAPPDATA%/Packages/*/LocalState/EBWebView"]
+proof = ["Local State"]
+folders = ["Cache", "Code Cache", "GPUCache", "Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/Service Worker/CacheStorage", "Crashpad/reports"]
+source = "checked"
+
+# --- Qt WebEngine ---
+
+[[generic]]
+id = "qt-webengine"
+title = "{app} (Qt WebEngine)"
+area = "programs"
+risk = "safe"
+what = ["Zwischenspeicher der eingebetteten Web-Ansicht von {app}", "Cache of the embedded web view of {app}"]
+after = ["Wird beim nächsten Start neu aufgebaut.", "Is rebuilt at the next start."]
+windows = ["%LOCALAPPDATA%/*/QtWebEngine", "%APPDATA%/*/QtWebEngine"]
+proof = ["Default"]
+folders = ["Default/Cache", "Default/GPUCache", "Default/Code Cache", "Default/Service Worker/CacheStorage"]
+source = "winapp2"
+
+# --- Unity: player logs only (the product folder holds saves, so only Player*.log files) ---
+
+[[generic]]
+id = "unity-player-log"
+title = "{app} (Unity-Protokolle)"
+area = "programs"
+risk = "safe"
+what = ["Protokolle des Spiels {app}", "Logs of the game {app}"]
+after = ["Neue Protokolle entstehen beim nächsten Spiel.", "New logs appear with the next game."]
+windows = ["%USERPROFILE%/AppData/LocalLow/*/*"]
+proof = ["Player.log"]
+only = ["Player*.log"]
+source = "checked"
+
+# --- Unreal: logs and crash reports of projects (never Saved/SaveGames or Config) ---
+
+[[generic]]
+id = "unreal-saved"
+title = "{app} (Unreal-Protokolle)"
+area = "programs"
+risk = "safe"
+what = ["Protokolle und Absturzberichte des Unreal-Projekts {app}", "Logs and crash reports of the Unreal project {app}"]
+after = ["Neue entstehen beim nächsten Lauf des Projekts.", "New ones appear with the next run of the project."]
+windows = ["%USERPROFILE%/Documents/Unreal Projects/*/Saved"]
+proof = ["Logs"]
+folders = ["Logs", "Crashes"]
+source = "checked"
+
+# --- Store apps (packaged): cache folders the package keeps, never its data ---
+
+[[generic]]
+id = "store-ac-inetcache"
+title = "Store-App: Zwischenspeicher"
+area = "programs"
+risk = "safe"
+what = ["Zwischenspeicher einer Store-App", "Cache of a Store app"]
+after = ["Die App legt ihn beim nächsten Start neu an.", "The app creates it again at the next start."]
+windows = ["%LOCALAPPDATA%/Packages/*/AC/INetCache", "%LOCALAPPDATA%/Packages/*/AC/Temp", "%LOCALAPPDATA%/Packages/*/TempState"]
+source = "checked"
+
+[[generic]]
+id = "store-localcache"
+title = "Store-App: Cache im Paket"
+area = "programs"
+risk = "touchy"
+what = ["Cache im Ordner LocalCache einer Store-App", "Cache in the LocalCache folder of a Store app"]
+after = ["Die App baut ihn neu auf. Manche Apps speichern dort auch eigene Daten.", "The app rebuilds it. Some apps also keep their own data there."]
+windows = ["%LOCALAPPDATA%/Packages/*/LocalCache"]
+folders = ["Cache"]
+source = "checked"
+
+# --- Squirrel leftovers: old app-x.y.z folders (the newest one always stays) ---
+
+[[generic]]
+id = "squirrel-old-versions"
+title = "{app}: alte Programmfassungen"
+area = "programs"
+risk = "touchy"
+what = ["Alte Fassung von {app}, die das Update nicht mehr braucht", "Old version of {app} that the update no longer needs"]
+after = ["Das Programm läuft mit der neuesten Fassung weiter. Ein Zurückrollen ist nicht mehr möglich.", "The program keeps running with the newest version. Rolling back is no longer possible."]
+windows = ["%LOCALAPPDATA%/*/app-*"]
+proof = ["../Update.exe"]
+keep_newest = true
+source = "checked"

@@ -50,3 +50,5 @@ Für alle, die Platz und Ordnung wollen, ohne etwas kaputt zu machen: The Cleane
 ---
 
 [MIT-Lizenz](LICENSE) · [Lizenzen der Bibliotheken](../../releases/latest/download/LIZENZEN.txt) · [Fehler melden](../../issues) · [Sicherheitslücke melden](SECURITY.md) · [Mitentwickeln](CONTRIBUTING.md) · [Weitere Programme](https://dcbexter.github.io)
+
+Die Regeln aus winapp2 stammen aus dem Projekt winapp2 und stehen unter CC BY-SA 4.0 (siehe `rules/winapp2/LICENSE`).

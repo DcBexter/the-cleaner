@@ -1,0 +1,43 @@
+# Entwicklerwerkzeuge: Container, Cloud, Git (belegt aus Herstellerdoku)
+# Nicht enthalten: Docker, Podman und WSL (eigenes Modul), Verlaufs- und Anmeldedaten von KI-Werkzeugen, Ausführungsstände ohne Erstquelle.
+
+[[rule]]
+id = "helm-cache"
+title = "Helm"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Chart-Indizes und Chart-Archive", "Downloaded chart indexes and chart archives"]
+after = ["Das nächste helm repo update oder install lädt sie neu.", "The next helm repo update or install loads them again."]
+linux = ["~/.cache/helm/repository", "~/.cache/helm/content"]
+source = "https://helm.sh/docs/helm/helm_env/"
+
+[[rule]]
+id = "pre-commit-hooks"
+title = "pre-commit"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Hook-Umgebungen je Repo-Revision", "Downloaded hook environments per repo revision"]
+after = ["Der nächste Commit baut sie neu.", "The next commit builds them again."]
+linux = ["~/.cache/pre-commit"]
+env = ["PRE_COMMIT_HOME"]
+source = "https://pre-commit.com/"
+
+[[rule]]
+id = "terraform-plugin-cache"
+title = "Terraform Plugin-Cache"
+area = "developer"
+risk = "safe"
+what = ["Provider-Dateien, die Terraform sonst je Projekt neu lädt", "Provider files Terraform would otherwise download again for each project"]
+after = ["terraform init lädt Provider erneut herunter.", "terraform init downloads the providers again."]
+env = ["TF_PLUGIN_CACHE_DIR"]
+source = "https://developer.hashicorp.com/terraform/cli/config/config-file"
+
+[[rule]]
+id = "docker-build-cache"
+title = "Docker build cache"
+area = "developer"
+risk = "safe"
+what = ["Ungenutzter Docker-Build-Cache", "Unused Docker build cache"]
+after = ["Der nächste Build baut die Schichten neu.", "The next build rebuilds the layers."]
+command = ["docker", "builder", "prune", "--force"]
+source = "https://docs.docker.com/engine/manage-resources/pruning/"
