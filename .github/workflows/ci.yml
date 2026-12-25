@@ -67,4 +67,5 @@ jobs:
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: >-
             sudo -n env CLEANER_SYSTEM_TESTS=1 CLEANER_ADMIN_TESTS=1 XDG_CONFIG_HOME=/nowhere
-        run: cargo test -p cleaner-core --lib --locked -- context:: places:: sweep::files:: sweep::rights::
+        run: |
+          cargo test -p cleaner-core --lib --locked -- context:: places:: sweep::files:: sweep::rights::

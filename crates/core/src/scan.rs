@@ -144,6 +144,14 @@ mod tests {
     }
 
     #[test]
+    fn whoever_cancels_the_search_reaches_the_sources() {
+        let (cx, progress) = (Context::default(), Progress::new());
+        progress.cancel();
+        scan(&cx, &Wanted::all(), &progress, &|_| panic!("it was cancelled"));
+        assert!(cx.stop().load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
     fn wanted_all_or_listed() {
         assert!(Wanted::all().has(Area::Traces));
         let only = Wanted { areas: vec![Area::System], ..Wanted::default() };

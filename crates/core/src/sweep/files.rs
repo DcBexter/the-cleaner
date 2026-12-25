@@ -245,7 +245,7 @@ impl<'a> Work<'a> {
 struct Names {
     /// How many names are still to come, by the number of the file
     left: Mutex<HashMap<(u64, u64), u64>>,
-    /// Such a file was met
+    /// A small one was among them. From then on every file is asked about.
     met: AtomicBool,
     small: AtomicU64,
     /// Some file was counted without asking about it
@@ -260,7 +260,7 @@ impl Names {
         Self { met: true.into(), ..Self::default() }
     }
 
-    /// There are files with several names, and not everybody was asked.
+    /// Small files with several names are there, and some were let through before that was known.
     fn guessed(&self) -> bool {
         self.met.load(Relaxed) && self.skipped.load(Relaxed)
     }
@@ -268,9 +268,9 @@ impl Names {
     /// What is free when this name goes, after all that were asked about before.
     fn freed(&self, entry: &Entry) -> u64 {
         // On Windows a listing does not say how many names a file has, and asking takes as long as listing it.
-        // ponytail: so all large files are asked about, and of the small ones the first and then some. Once there is one
-        // with several names, all are, from the start again. So only a handful of small ones among many can be missed:
-        // the size is then too large by some hundred KB. Exact would be to ask about all, for twice the time.
+        // ponytail: so all large files are asked about, and of the small ones the first and then some. Once one of those
+        // has several names, all are, from the start again. So only a handful of small ones among many can be missed: the
+        // size is then too large by some hundred KB. Exact would be to ask about all, for twice the time.
         const LARGE: u64 = 64 * 1024;
         const FIRST: u64 = 64;
         const EVERY: u64 = 16;
@@ -278,14 +278,17 @@ impl Names {
             let nr = self.small.fetch_add(1, Relaxed);
             nr < FIRST || nr.is_multiple_of(EVERY)
         };
-        if entry.bytes < LARGE && !self.met.load(Relaxed) && !sample() {
+        let small = entry.bytes < LARGE;
+        if small && !self.met.load(Relaxed) && !sample() {
             self.skipped.store(true, Relaxed);
             return if self.seen.first(entry) { entry.bytes } else { 0 };
         }
         let Some((file, names)) = names_of(&entry.folder.join(entry.name)).filter(|(_, names)| *names > 1) else {
             return entry.bytes;
         };
-        self.met.store(true, Relaxed);
+        if small {
+            self.met.store(true, Relaxed);
+        }
         let mut left = lock(&self.left);
         let left = left.entry(file).or_insert(names);
         *left = left.saturating_sub(1);
