@@ -1053,10 +1053,27 @@ mod tests {
         assert_eq!(named.len(), 2);
     }
 
-    fn without_settings(line: &str) -> End {
+    fn cli(line: &str, set: Settings, lost: Option<String>) -> Cli {
         let args = args::parse(line.split_whitespace().map(str::to_owned)).unwrap();
-        let (set, lost) = (Settings::default(), Some("lost".to_owned()));
-        Cli { args, world: World::Sample, set, lost, file: None, paint: Paint(false) }.run()
+        Cli { args, world: World::Sample, set, lost, file: None, paint: Paint(false) }
+    }
+
+    fn without_settings(line: &str) -> End {
+        cli(line, Settings::default(), Some("lost".to_owned())).run()
+    }
+
+    /// The search and the helper get the same, otherwise the helper would not find it.
+    #[test]
+    fn a_hidden_finding_can_be_named() {
+        let hidden = ["own:system-temp", "own:font-cache"].map(str::to_owned);
+        let mut set = Settings::default();
+        set.ignored = hidden.into();
+        let named = cli("clean --only own:system-temp", set.clone(), None);
+        assert_eq!(named.wanted().ignored.into_iter().collect::<Vec<_>>(), ["own:font-cache"]);
+        assert_eq!(cli("clean", set, None).wanted().ignored.len(), 2);
+        let found = named.search();
+        assert!(found.iter().any(|one| one.finding.id == "own:system-temp"));
+        assert!(found.iter().all(|one| one.finding.id != "own:font-cache"));
     }
 
     /// What somebody has unticked, hidden or wants to keep is not known then.
