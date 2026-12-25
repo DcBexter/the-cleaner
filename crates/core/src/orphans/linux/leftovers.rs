@@ -342,7 +342,7 @@ fn purge(package: &Package, goes: &Goes) -> Finding {
     let title = Text::same(package.name.as_str());
     let mut finding = Finding::new(&package.id(), Area::Orphans, Risk::Touchy, title, what, after, plan);
     finding.admin = true;
-    finding.measured(0, 1, vec![Part { name: package.name.clone(), bytes: 0 }])
+    finding.measured(0, 1, vec![Part::new(package.name.clone(), 0)])
 }
 
 pub(super) fn flatpak_data(host: &Host, found: &Found) {
@@ -393,6 +393,7 @@ fn is_snap(host: &Host, name: &str, path: &str) -> bool {
 fn data(host: &Host, found: &Found, id: &str, kind: &str, name: &str, folders: &[String]) {
     let set = |folder: &String| FileSet { whole: true, ..FileSet::all(host.at(folder), Way::Bin) };
     let finding = Finding::of_files(
+        host.cx,
         &format!("orphan:{id}:{name}"),
         Area::Orphans,
         Risk::Touchy,

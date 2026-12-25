@@ -32,7 +32,13 @@ fn is_built_in(root: &Path) -> bool {
 /// that means something else for another user. `own`: it runs as the user of this process, whose variables count then.
 #[cfg(windows)]
 pub(crate) fn program_is_missing(command: &str, own: bool) -> bool {
-    let Some(line) = expand(command.trim(), own) else { return false };
+    let command = command.trim();
+    // Behind the program stand arguments, some with a `%` that is no variable, such as "%1".
+    let end = match command.strip_prefix('"').and_then(|rest| rest.find('"')) {
+        Some(end) => end + 2,
+        None => placeholder(command).unwrap_or(command.len()),
+    };
+    let Some(line) = expand(command[..end].trim_end(), own) else { return false };
     let line = line.strip_prefix(r"\??\").unwrap_or(&line);
     let mut places = Vec::new();
     if let Some(rest) = line.strip_prefix('"') {
@@ -43,10 +49,23 @@ pub(crate) fn program_is_missing(command: &str, own: bool) -> bool {
     }
     let Some(windows) = windows_folder() else { return false };
     let is_gone = |place: &str| path_is_missing(Path::new(place));
+    // Windows passes over a folder on the way: "C:\Program Files" is there, and "(x86)" comes after a space.
+    let whole = places.last().copied();
+    let is_no_program = |place: &str| is_gone(place) || (Some(place) != whole && Path::new(place).is_dir());
     !line.contains("..")
         && !line.trim_start_matches('"').to_lowercase().starts_with(&windows)
         // Windows adds the .exe itself.
-        && places.iter().all(|place| is_gone(place) && is_gone(&format!("{place}.exe")))
+        && places.iter().all(|place| is_no_program(place) && is_gone(&format!("{place}.exe")))
+}
+
+/// Where the first `%1`, `%*` or `%L` of the shell stands: a `%` with one character, and then the word ends.
+#[cfg(windows)]
+fn placeholder(line: &str) -> Option<usize> {
+    let word_ends = |c: char| c.is_whitespace() || c == '"' || c == ',';
+    line.match_indices('%').map(|(at, _)| at).find(|at| {
+        let mut behind = line[at + 1..].chars();
+        behind.next().is_some_and(|c| c != '%') && behind.next().is_none_or(word_ends)
+    })
 }
 
 /// Lower case. From the system: the variable belongs to the user, even in a process with more rights.
@@ -91,6 +110,10 @@ mod tests {
         assert!(gone(&format!(r#""{folder}\gone.exe" -k"#)));
         assert!(gone(&format!(r"\??\{folder}\gone.exe -k")));
         assert!(gone(r"%ProgramFiles%\Surely Not Here\x.exe"));
+        assert!(gone(&format!(r#""{folder}\gone.exe" "%1" %*"#)) && gone(&format!(r"{folder}\gone.exe -o %1")));
+        assert!(!gone(&format!(r#""{folder}\a b.exe" "%1""#)) && !gone(&format!(r"{folder}\a b.exe %L")));
+        fs::create_dir_all(dir.path().join("c d")).unwrap();
+        assert!(gone(&format!(r"{folder}\c d\x y\gone.exe -k")) && gone(&format!(r"{folder}\c d e\gone.exe")));
         assert!(!gone(&format!(r#""{folder}\a b.exe""#)));
         assert!(!gone(&format!(r"{folder}\a b.exe -k")));
         assert!(!gone(&format!(r"{folder}\a b -k")), "Windows adds the .exe itself");

@@ -57,7 +57,7 @@ const THREADS_CAP: usize = 8;
 
 /// Wendet `f` auf jeden Eintrag an, auf allen Kernen. Die Ergebnisse kommen in der Reihenfolge der Eingabe zurück.
 /// Ein Absturz in einem Eintrag kostet nur diesen Eintrag, die anderen laufen weiter.
-fn par_map<'a, T: Sync, R: Send>(items: &'a [T], f: impl Fn(&'a T) -> Option<R> + Sync) -> Vec<R> {
+pub(crate) fn par_map<'a, T: Sync, R: Send>(items: &'a [T], f: impl Fn(&'a T) -> Option<R> + Sync) -> Vec<R> {
     let threads = thread::available_parallelism().map_or(1, |n| n.get()).min(THREADS_CAP);
     let next = AtomicUsize::new(0);
     let mut done: Vec<(usize, R)> = thread::scope(|scope| {

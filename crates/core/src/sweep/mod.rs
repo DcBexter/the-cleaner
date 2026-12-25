@@ -7,11 +7,13 @@
 mod changes;
 mod command;
 pub(crate) mod files;
+mod leveldb;
+pub(crate) mod lock;
 mod missing;
 pub(crate) mod registry;
 pub(crate) mod rights;
-mod rows;
-mod services;
+pub(crate) mod rows;
+pub(crate) mod services;
 #[cfg(test)]
 mod system_tests;
 pub(crate) mod tasks;
@@ -20,18 +22,22 @@ mod units;
 #[cfg(test)]
 pub(crate) use changes::Before;
 #[allow(unused_imports, reason = "for orphans and background, which have to make their changes with it")]
-pub(crate) use changes::{Backup, drop_moved, if_still, if_still_with, undo};
+pub(crate) use changes::{Backup, drop_moved, if_still, if_still_with, is_of_a_user, needs_admin, undo};
 pub use changes::{possible, possible_trace};
+pub(crate) use leveldb::varint;
 
 use crate::context;
-use crate::finding::{Area, Done, Finding, Open, Plan, Report, Rows};
+use crate::finding::{Area, Done, Finding, Open, Plan, Report};
 use crate::journal::{self, Entry, Journal};
+use crate::places;
 use crate::progress::Progress;
 use crate::text::{Text, t};
 use changes::Keeper;
+use std::collections::HashSet;
 use std::fmt::Display;
 use std::io;
 use std::mem;
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// The log is written at most this often. Each time costs tens of milliseconds where a virus scanner looks on.
@@ -55,20 +61,26 @@ impl Outcome {
 pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Report {
     let mut report = Report { run: journal.begin(), ..Report::default() };
     let mut backups = 0;
+    // The search may have been hours ago.
+    places::forget();
     let (mut lines, mut written) = (Vec::new(), Instant::now());
+    let mut processes = None;
     for finding in findings {
+        progress.start(&finding.id);
         let cancelled = progress.cancelled();
         let outcome = if cancelled {
             Outcome::stuck(t("Abgebrochen, nichts mehr angefasst", "Cancelled, nothing more touched"))
         } else if finding.admin && !context::is_elevated() {
             Outcome::stuck(t("Braucht Adminrechte", "Needs administrator rights"))
-        } else if let Some(program) = running(finding) {
-            Outcome::stuck(t(&format!("{program} läuft noch"), &format!("{program} is still running")))
+        } else if let Some(why) = running(finding, &mut processes) {
+            Outcome::stuck(why)
+        } else if finding.locks.iter().any(|file| lock::held(file)) {
+            Outcome::stuck(t("Der Browser läuft noch", "The browser is still running"))
         } else {
             apply(finding, journal, report.run, &mut backups, progress)
         };
         let Outcome { bytes, count, open } = outcome;
-        progress.advance(bytes);
+        progress.advance(bytes, count);
         if count > 0 || bytes > 0 {
             report.done.push(Done { id: finding.id.clone(), bytes, count });
         }
@@ -105,20 +117,36 @@ fn left_over() -> Text {
     t("Nicht alles ließ sich löschen", "Not everything could be deleted")
 }
 
-/// The first program that has to be closed and is not. Asked right before the work, not at the search.
-fn running(finding: &Finding) -> Option<&str> {
+/// For so long the list of processes serves the next findings too: it takes some milliseconds, and hundreds of small
+/// findings may follow each other.
+const FRESH: Duration = Duration::from_millis(50);
+
+/// Why this finding has to wait: a program it belongs to is open. Asked right before the work, not at the search.
+fn running(finding: &Finding, processes: &mut Option<(Instant, HashSet<String>)>) -> Option<Text> {
     if finding.busy.is_empty() {
         return None;
     }
-    let now = context::running_now();
-    finding.busy.iter().find(|program| context::is_running(&now, program)).map(String::as_str)
+    if processes.as_ref().is_none_or(|(asked, _)| asked.elapsed() > FRESH) {
+        *processes = Some((Instant::now(), context::running_now()));
+    }
+    let (_, now) = processes.as_ref()?;
+    in_use(&finding.busy, now)
+}
+
+fn in_use(busy: &[String], now: &HashSet<String>) -> Option<Text> {
+    // This program itself is always there. So nobody told us, and that does not mean that nothing runs.
+    if now.is_empty() {
+        return Some(t("Laufende Programme ließen sich nicht prüfen", "Could not check which programs are running"));
+    }
+    let program = busy.iter().find(|program| context::is_running(now, program))?;
+    Some(t(&format!("{program} läuft noch"), &format!("{program} is still running")))
 }
 
 fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, progress: &Progress) -> Outcome {
     match &finding.plan {
         Plan::Files(sets) => files::clean(sets, progress),
         Plan::Command(list) => command::run_all(list, finding.bytes, progress),
-        Plan::Rows(rows) => rows::clean(rows),
+        Plan::Rows(list) => rows::clean(list, progress),
         // Such as a job of cron: the finding explains what to do by hand.
         Plan::Changes(list) if list.is_empty() => Outcome::stuck(t(
             "Nur ein Hinweis, hier ändert The Cleaner nichts",
@@ -158,12 +186,17 @@ impl Keeper for Saves<'_> {
     }
 }
 
-/// The path for the log: the first folder or the first change.
+/// The path for the log: the first folder or the first change. Browsers call folders like the site whose data is in them
+/// (`https_example.com_0`, `https+++example.com`). The log must not name it, so it ends above them.
 fn first_path(finding: &Finding) -> String {
+    let above = |folder: &Path| {
+        let named = |part: &Component| part.as_os_str().to_string_lossy().starts_with("http");
+        folder.components().take_while(|part| !named(part)).collect::<PathBuf>().display().to_string()
+    };
     match &finding.plan {
-        Plan::Files(sets) => sets.first().map(|set| set.folder.display().to_string()),
+        Plan::Files(sets) => sets.first().map(|set| above(&set.folder)),
         Plan::Command(list) => list.first().map(|fixed| fixed.program.display().to_string()),
-        Plan::Rows(Rows::Clear { db, .. } | Rows::Unkept { db, .. }) => Some(db.display().to_string()),
+        Plan::Rows(list) => list.first().map(|rows| rows.db.display().to_string()),
         Plan::Changes(list) => list.first().map(changes::name_of),
     }
     .unwrap_or_default()
@@ -195,9 +228,28 @@ fn failed(error: &impl Display) -> Text {
     Text::same(error.to_string())
 }
 
+/// A test file that is a month old, otherwise the distance for temp folders would protect it. Here, because
+/// `tests/guard.rs` lets nobody else write.
+#[cfg(test)]
+pub(crate) fn old_fixture(path: &Path, bytes: &[u8]) {
+    use std::time::{Duration, SystemTime};
+    std::fs::create_dir_all(path.parent().expect("a folder")).expect("test folder");
+    std::fs::write(path, bytes).expect("test file");
+    let file = std::fs::File::options().write(true).open(path).expect("test file");
+    file.set_modified(SystemTime::now() - Duration::from_secs(30 * 24 * 60 * 60)).expect("test file");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn when_nobody_knows_what_runs_the_finding_waits() {
+        let busy = ["chrome".to_owned()];
+        assert!(in_use(&busy, &HashSet::new()).is_some());
+        assert!(in_use(&busy, &HashSet::from(["chrome".to_owned()])).is_some());
+        assert_eq!(in_use(&busy, &HashSet::from(["other".to_owned()])), None);
+    }
 
     /// Nothing is offered that is refused later. When this fails, `background.toml` is wrong.
     #[test]

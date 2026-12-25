@@ -186,7 +186,7 @@ impl Kind {
         }
         let (id, title, what, after) = self.texts();
         // One for every change, in the same order.
-        let parts: Vec<_> = hits.iter().map(|hit| Part { name: hit.label.clone(), bytes: 0 }).collect();
+        let parts: Vec<_> = hits.iter().map(|hit| Part::new(hit.label.clone(), 0)).collect();
         let plan = Plan::Changes(hits.into_iter().filter_map(|hit| hit.change).collect());
         // Never ticked beforehand: it frees nothing, so it should be a decision.
         let count = parts.len() as u64;
@@ -196,7 +196,7 @@ impl Kind {
 
 /// A finding that only says something.
 fn hint(id: &str, title: Text, what: Text, after: Text) -> Finding {
-    let parts = vec![Part { name: title.en.clone(), bytes: 0 }];
+    let parts = vec![Part::new(title.en.clone(), 0)];
     Finding::new(id, Area::Orphans, Risk::Touchy, title, what, after, Plan::Changes(Vec::new())).measured(0, 1, parts)
 }
 

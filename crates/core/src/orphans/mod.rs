@@ -7,14 +7,14 @@ mod command;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod linux;
 #[cfg(windows)]
-mod registry;
+mod win;
 
 use crate::context::Context;
 use crate::finding::Finding;
 
 pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
     #[cfg(windows)]
-    registry::find(cx, found);
+    win::find(cx, found);
     #[cfg(target_os = "linux")]
     linux::find(cx, found);
 }

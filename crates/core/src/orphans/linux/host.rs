@@ -77,7 +77,7 @@ const SYSTEM_BIN: &[&str] = &["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", 
 const LARGE: u64 = 1 << 20;
 
 pub(super) struct Host<'a> {
-    cx: &'a Context,
+    pub cx: &'a Context,
     root: PathBuf,
     /// Starts a program of the system, only to ask it something
     pub call: Call<'a>,
@@ -577,10 +577,7 @@ impl<'a> Host<'a> {
     /// The change, but only when everything is as it is now, nothing has come back to the places in `missing`, and the
     /// text of the files in `others` is the same. `None` when it would be refused, so it is not even offered.
     pub fn still(&self, change: Change, missing: &[String], others: &[String]) -> Option<Change> {
-        // The folder of a test never belongs to the administrators.
-        if self.root.parent().is_none() {
-            sweep::possible(&change).ok()?;
-        }
+        sweep::possible(&change).ok()?;
         let others = others.iter().map(|file| self.at(file).to_str().map(str::to_owned)).collect::<Option<_>>()?;
         sweep::if_still_with(change, missing.iter().map(|place| self.at(place)), others).ok()
     }

@@ -540,6 +540,12 @@ pub(crate) fn write_fixture(path: &Path, text: &str) {
     fs::write(path, text).expect("test file");
 }
 
+/// Renames a test file or folder, as [`write_fixture`].
+#[cfg(all(test, windows))]
+pub(crate) fn rename_fixture(from: &Path, to: &Path) {
+    fs::rename(from, to).expect("renamed");
+}
+
 /// Sets when a test file or folder changed last. The flag is for folders on Windows, Linux opens those as they are.
 #[cfg(test)]
 pub(crate) fn date_fixture(path: &Path, time: SystemTime) {
