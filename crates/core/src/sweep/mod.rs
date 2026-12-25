@@ -21,7 +21,7 @@ mod units;
 pub(crate) use changes::Before;
 #[allow(unused_imports, reason = "for orphans and background, which have to make their changes with it")]
 pub(crate) use changes::if_still;
-pub(crate) use changes::{Backup, undo};
+pub(crate) use changes::{Backup, is_of_a_user, undo};
 pub use changes::{possible, possible_trace};
 
 use crate::context;

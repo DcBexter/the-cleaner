@@ -168,7 +168,11 @@ mod sys {
             Some(Component::Prefix(prefix)) => match prefix.kind() {
                 Prefix::VerbatimDisk(_) => real.to_path_buf(),
                 // Written like this a path may be longer than 260 characters.
-                Prefix::Disk(_) => Path::new(r"\\?\").join(real),
+                Prefix::Disk(_) => {
+                    let mut place = OsString::from(r"\\?\");
+                    place.push(real);
+                    place.into()
+                }
                 // A share belongs to someone else, whatever it says.
                 _ => return Ok((false, false)),
             },
@@ -466,6 +470,17 @@ pub(crate) fn test_dir() -> tempfile::TempDir {
 mod tests {
     use super::*;
     use crate::context;
+
+    /// Without the mark for long paths Windows calls the name wrong.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_with_a_long_path_gets_an_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let deep = std::fs::canonicalize(dir.path()).unwrap().join("x".repeat(200)).join("y".repeat(200));
+        std::fs::create_dir_all(&deep).unwrap();
+        let plain = deep.to_str().unwrap().trim_start_matches(r"\\?\");
+        assert!(sys::closed_folder(Path::new(plain)).is_ok());
+    }
 
     #[test]
     fn system_programs_belong_to_administrators_and_the_profile_does_not() {

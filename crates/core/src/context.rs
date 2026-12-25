@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// One entry of a folder listing.
@@ -74,8 +74,12 @@ impl Context {
             .clone()
     }
 
-    /// The content of a folder, read once. A folder that is missing or may not be read is empty.
+    /// The content of a folder, read once. A folder that is missing or may not be read is empty, and so is every one after
+    /// the user has cancelled: that ends the search in all sources, they look for nothing without this.
     pub fn listing(&self, folder: &Path) -> Arc<Vec<Listed>> {
+        if self.stop().load(Ordering::Relaxed) {
+            return Arc::default();
+        }
         let cell = {
             let mut cells = self.listings.lock().unwrap_or_else(|e| e.into_inner());
             Arc::clone(cells.entry(folder.to_path_buf()).or_default())
@@ -228,6 +232,19 @@ fn ask_elevated() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cancelled_search_reads_no_more_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::journal::write_fixture(&dir.path().join("a"), "");
+        let (cx, progress) = (Context::default(), Progress::new());
+        cx.watch(&progress);
+        progress.cancel();
+        assert!(cx.listing(dir.path()).is_empty());
+        // The next search gets the real answer.
+        cx.watch(&Progress::new());
+        assert_eq!(cx.listing(dir.path()).len(), 1);
+    }
 
     /// Reads only. Run it with `--release -- --ignored --nocapture`.
     #[test]

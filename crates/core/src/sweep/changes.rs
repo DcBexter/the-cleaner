@@ -350,7 +350,8 @@ fn make(change: &Change, before: &Before) -> Result<(), Text> {
 }
 
 /// Is this about the settings of one user? For somebody else the same change means something else.
-fn is_of_a_user(change: &Change) -> bool {
+/// Such a change needs no administrator rights.
+pub(crate) fn is_of_a_user(change: &Change) -> bool {
     match change.plain() {
         Change::RegSet { key, .. } | Change::RegValue { key, .. } | Change::RegKey { key } => {
             key.get(..4).is_some_and(|hive| hive.eq_ignore_ascii_case("HKCU"))

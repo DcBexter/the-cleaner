@@ -406,7 +406,10 @@ impl Finding {
                 return Some(self);
             }
             // What comes through the same folder for another reason would take the files after all.
-            let left = sets.iter().filter(|set| !out.iter().any(|out| out.meets(set))).cloned().collect();
+            let left: Vec<_> = sets.iter().filter(|set| !out.iter().any(|out| out.meets(set))).cloned().collect();
+            // When no folder asked for administrator rights, the rule did, and it still does.
+            let asks = |sets: &[FileSet]| sets.iter().any(|set| places::needs_admin(&set.folder));
+            self.admin &= !asks(sets) || asks(&left);
             let found = sweep::files::measure_all(cx, left);
             self.plan = Plan::Files(found.sets);
             return (found.count > 0).then(|| self.measured(found.bytes, found.count, found.parts));
@@ -418,6 +421,7 @@ impl Finding {
         }
         let mut stays = self.parts.iter().map(|part| !ignored.contains(&part.id));
         changes.retain(|_| stays.next().unwrap_or(true));
+        self.admin &= !changes.iter().all(sweep::is_of_a_user);
         let gone = self.parts.extract_if(.., |part| ignored.contains(&part.id));
         let (count, bytes) = gone.fold((0, 0), |(count, bytes), part| (count + 1, bytes + part.bytes));
         self.count = self.count.saturating_sub(count);
@@ -578,6 +582,20 @@ mod tests {
         assert_eq!((left.count, left.bytes), (2, 5));
         let every = made.parts.iter().map(|part| part.id.clone()).collect();
         assert!(made.without(&cx, &every).is_none());
+    }
+
+    #[test]
+    fn without_the_part_that_needs_administrator_rights_nobody_asks_for_them() {
+        let value = |hive: &str| Change::RegValue { key: format!(r"{hive}\Software\x"), name: "y".into() };
+        let part = |id: &str| Part { id: id.into(), ..Part::new(id, 0) };
+        let made = Finding {
+            plan: Plan::Changes(vec![value("HKLM"), value("HKCU")]),
+            parts: vec![part("all"), part("own")],
+            admin: true,
+            ..Finding::new("x", Area::System, Risk::Safe, t("", ""), t("", ""), t("", ""), Plan::Changes(Vec::new()))
+        };
+        let left = |id: &str| made.clone().without(&Context::default(), &BTreeSet::from([id.to_owned()])).unwrap();
+        assert!(!left("all").admin && left("own").admin);
     }
 
     #[test]
