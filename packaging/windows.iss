@@ -16,8 +16,10 @@
 [CustomMessages]
 en.DeleteData=Also delete your settings, the history and the backups? Without the backups, earlier changes can no longer be undone.
 de.DeleteData=Auch Ihre Einstellungen, den Verlauf und die Sicherungen löschen? Ohne die Sicherungen lassen sich frühere Änderungen nicht mehr zurückholen.
-en.DeleteAdminData=Backups of changes made with administrator rights are in %1, for all accounts of this computer. Delete them too? Windows then asks for administrator rights.
-de.DeleteAdminData=Sicherungen von Änderungen mit Adminrechten liegen in %1, für alle Konten dieses Computers. Auch löschen? Windows fragt dann nach Adminrechten.
+en.DeleteAdminData=Backups of changes made with administrator rights are in %1, for all accounts of this computer. Delete them too?
+de.DeleteAdminData=Sicherungen von Änderungen mit Adminrechten liegen in %1, für alle Konten dieses Computers. Auch löschen?
+en.AsksForAdmin=Windows then asks for administrator rights.
+de.AsksForAdmin=Windows fragt dann nach Adminrechten.
 en.DataLeft=Some of it could not be deleted. It is still here:
 de.DataLeft=Nicht alles ließ sich löschen. Es liegt noch hier:
 en.ScheduleLeft=The schedule could not be removed. In the Windows Task Scheduler, delete the task whose name starts with “The Cleaner”.
@@ -30,17 +32,27 @@ Source: "..\target\release\the-cleaner-launcher.exe"; DestDir: "{app}\bin"; Dest
 Source: "..\target\release\the-cleaner-launcher.exe"; DestDir: "{app}\bin"; DestName: "the-cleaner-cli.exe"; Flags: ignoreversion
 
 [UninstallDelete]
-; Reste eines Updates
-Type: files; Name: "{app}\the-cleaner-cli.exe.alt"
+; Rest eines Updates ohne Setup
 Type: files; Name: "{app}\the-cleaner-cli.exe.neu"
 
 [Code]
 // Der Zeitplan steht nur im System. Eine Aufgabe ohne ihr Programm wäre genau das, was The Cleaner sonst als Verwaistes meldet.
+// Jedes Konto hat seine eigene. War das Programm für alle da, gehen auch die der anderen, siehe crates\core\src\schedule\windows.rs.
 procedure RemoveSchedule;
 var
   Code: Integer;
+  FileName, Params, App: String;
 begin
-  if not Exec(ExpandConstant('{app}\the-cleaner-cli.exe'), 'schedule off', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then begin
+  FileName := ExpandConstant('{app}\the-cleaner-cli.exe');
+  Params := 'schedule off';
+  if IsAdminInstallMode then begin
+    App := ExpandConstant('{app}\');
+    StringChangeEx(App, '''', '''''', True);
+    FileName := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+    Params := '-NoProfile -NonInteractive -Command "Get-ScheduledTask ''The Cleaner S-1-*'' -ErrorAction Ignore | ' +
+      'Where-Object { [string]$_.Actions.Execute -match [regex]::Escape(''' + App + ''') } | Unregister-ScheduledTask -Confirm:$false"';
+  end;
+  if not Exec(FileName, Params, '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then begin
     Log(Format('schedule off: %d', [Code]));
     if not UninstallSilent then
       MsgBox(CustomMessage('ScheduleLeft'), mbInformation, MB_OK);
@@ -81,7 +93,7 @@ end;
 // Einstellungen in %APPDATA%, Verlauf, Sicherungen und nachgeladene Regeln in %LOCALAPPDATA%
 procedure RemoveData;
 var
-  Settings, Data, Admin, Left: String;
+  Settings, Data, Admin, Question, Left: String;
 begin
   Settings := ExpandConstant('{userappdata}\{#Name}');
   Data := ExpandConstant('{localappdata}\{#Name}');
@@ -95,7 +107,10 @@ begin
     if DirExists(Data) then
       Left := Left + #13#10 + Data;
   end;
-  if DirExists(Admin) and Wanted(FmtMessage(CustomMessage('DeleteAdminData'), [Admin])) then begin
+  Question := FmtMessage(CustomMessage('DeleteAdminData'), [Admin]);
+  if not IsAdmin then
+    Question := Question + ' ' + CustomMessage('AsksForAdmin');
+  if DirExists(Admin) and Wanted(Question) then begin
     DeleteAdminData(Admin);
     if DirExists(Admin) then
       Left := Left + #13#10 + Admin;

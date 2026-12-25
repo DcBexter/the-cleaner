@@ -30,7 +30,7 @@ Für alle, die Platz und Ordnung wollen, ohne etwas kaputt zu machen: The Cleane
 
 ## Herunterladen
 
-- **Windows 10/11:** [The-Cleaner-Setup.exe](../../releases/latest/download/The-Cleaner-Setup.exe) herunterladen, starten und auf **Installieren** klicken. Danach liegt das Programm auf dem Desktop und im Startmenü, und `the-cleaner` geht in jedem Terminal. Adminrechte braucht das nicht. Warnt Windows vorher: „Weitere Informationen“ → „Trotzdem ausführen“.
+- **Windows 10/11:** [The-Cleaner-Setup.exe](../../releases/latest/download/The-Cleaner-Setup.exe) herunterladen und starten. Das Setup fragt, ob nur für Sie oder für alle Benutzer, nur für alle braucht es Adminrechte. Danach liegt das Programm auf dem Desktop und im Startmenü, und `the-cleaner` geht in jedem Terminal. Warnt Windows vorher: „Weitere Informationen“ → „Trotzdem ausführen“.
 - **Windows ohne Installation:** [The-Cleaner.exe](../../releases/latest/download/The-Cleaner.exe) herunterladen und starten, fürs Terminal [the-cleaner-cli.exe](../../releases/latest/download/the-cleaner-cli.exe).
 - **Ubuntu ab 22.04, Debian ab 12:** [The-Cleaner-Linux-amd64.deb](../../releases/latest/download/The-Cleaner-Linux-amd64.deb) herunterladen und mit `sudo apt install ./The-Cleaner-Linux-amd64.deb` installieren.
 - **Fedora, openSUSE, RHEL ab 9:** [The-Cleaner-Linux-x86_64.rpm](../../releases/latest/download/The-Cleaner-Linux-x86_64.rpm) herunterladen und mit `sudo dnf install ./The-Cleaner-Linux-x86_64.rpm` installieren, in openSUSE mit `sudo zypper install --allow-unsigned-rpm ./The-Cleaner-Linux-x86_64.rpm`.
@@ -48,6 +48,7 @@ Für alle, die Platz und Ordnung wollen, ohne etwas kaputt zu machen: The Cleane
 - **Aus einem Linux-Terminal** öffnet `the-cleaner --window` das Fenster, `the-cleaner` allein die Oberfläche fürs Terminal.
 - **Updates:** Das Programm meldet neue Versionen und installiert sie auf Klick. Unter **Hilfe → Über The Cleaner** lassen sich auch frühere wählen.
 - **Datenschutz:** Beim Start fragt das Programm höchstens alle sechs Stunden bei GitHub nach einer neuen Version und höchstens einmal am Tag nach neuen Regeln. Beides lässt sich in den **Einstellungen** abschalten. Sonst bleibt alles auf dem Computer: keine Nutzungsdaten, keine Werbung.
+- **Nur für Sie oder für alle?** Für alle Benutzer liegt The Cleaner in `C:\Program Files`, dort können nur Administratoren etwas ändern. Nur für Sie installiert könnte ein schädliches Programm, das in Ihrem Konto schon läuft, es austauschen, wie jedes andere Programm dort auch.
 - **Entfernen:** Unter Windows über **Einstellungen → Apps**, unter Linux über die Paketverwaltung. Der Zeitplan geht mit. Windows fragt, ob auch Einstellungen, Verlauf und Sicherungen weg sollen.
 - **Ohne Installation:** Vor dem Löschen der Dateien schaltet `the-cleaner-cli schedule off` einen Zeitplan ab.
 - **Ihre Daten** bleiben, bis Sie diese Ordner löschen:
