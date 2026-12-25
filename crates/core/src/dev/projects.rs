@@ -6,7 +6,7 @@ use super::git::{self, Repos, Tracked};
 use super::paths::{below, expand, is_in, is_local, is_plain_folder, key, mounts, read, without_dots};
 use super::pins::{self, Pins};
 use super::running::Used;
-use super::{builds, versions};
+use super::{builds, versions, worktrees};
 use crate::context::Context;
 use crate::finding::{Built, FileSet, Finding, Risk, Way, wildcard};
 use crate::places;
@@ -146,7 +146,7 @@ pub(super) struct Rule {
     marker: Vec<String>,
     pub folders: Vec<String>,
     #[serde(default)]
-    proof: Vec<String>,
+    pub proof: Vec<String>,
     #[serde(default)]
     pub busy: Vec<String>,
     #[serde(default)]
@@ -433,17 +433,21 @@ fn search(cx: &Context, starts: &Starts, send: mpsc::Sender<Project>) -> Option<
             if enter { Go::Into } else { Go::Over }
         });
     };
-    for group in [&starts.first, &starts.then] {
+    let look_in = |group: &[PathBuf]| {
         thread::scope(|scope| group.iter().for_each(|start| drop(scope.spawn(|| walk(start)))));
         hunt.settle(!late.load(Relaxed));
-    }
+    };
+    look_in(&starts.first);
+    look_in(&starts.then);
+    // The rule for temp folders leaves working copies alone, so nobody else would look at what was built there.
+    let repositories: Vec<PathBuf> = lock(&hunt.repositories).iter().cloned().collect();
+    look_in(&worktrees::among_temp(&repositories));
     let sorted = |list: Mutex<Vec<PathBuf>>| {
         let mut list = list.into_inner().unwrap_or_else(|e| e.into_inner());
         list.sort();
         list.dedup();
         list
     };
-    let repositories = lock(&hunt.repositories).iter().cloned().collect();
     let built = std::mem::take(&mut *lock(&hunt.offered));
     (!late.into_inner()).then(|| Pins { files: sorted(pins), denied: sorted(denied), repositories, built })
 }
@@ -958,6 +962,24 @@ mod tests {
 
     fn all<const N: usize>(list: [(&str, (Risk, bool)); N]) -> Found {
         list.map(|(name, state)| (name.to_owned(), state)).into()
+    }
+
+    /// Nobody walks through temp folders, but the repository says that there is one. The folder of the test is in one.
+    #[test]
+    fn a_worktree_in_a_temp_folder_is_a_project_too() {
+        let (_dir, root) = folder();
+        if !places::temp_root(&root) {
+            return;
+        }
+        make(&root, &["work/app/.git/HEAD", "temp/x/Cargo.toml", "temp/x/target/CACHEDIR.TAG", "temp/x/target/a.rlib"]);
+        let (entry, tree) = (root.join("work/app/.git/worktrees/x"), root.join("temp/x"));
+        plant(&root, "temp/x/.git", &format!("gitdir: {}\n", entry.display()));
+        plant(&entry, "gitdir", &format!("{}\n", tree.join(".git").display()));
+        plant(&entry, "commondir", "../..\n");
+        plant(&entry, "HEAD", "ref: refs/heads/x\n");
+        let found = search_in(&root.join("work"), &fake(&root), month(), &Used::default()).0;
+        let sets: Vec<_> = found.iter().flat_map(|one| one.plan_files().unwrap()).collect();
+        assert!(sets.len() == 1 && key(&sets[0].folder) == key(&tree.join("target")));
     }
 
     #[test]

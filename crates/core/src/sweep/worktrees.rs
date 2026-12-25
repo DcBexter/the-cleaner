@@ -2,8 +2,8 @@
 //! the user about.
 
 use super::{Outcome, files};
-use crate::dev::worktrees::still;
-use crate::finding::{FileSet, Worktree};
+use crate::dev::worktrees::{is_empty, still};
+use crate::finding::Worktree;
 use crate::progress::Progress;
 use crate::text::t;
 use std::fs;
@@ -28,27 +28,18 @@ fn remove(one: &Worktree, progress: &Progress) -> Outcome {
         Ok(checked) => checked,
         Err(why) => return Outcome::stuck(why),
     };
-    // Each step only when the one before left nothing behind. As long as `.git` is there, Git and the next search know
-    // what the rest of the folder is.
-    let mut steps = Vec::new();
-    if !checked.bin.is_empty() {
-        steps.push(checked.bin);
-    }
-    if let Some(tree) = checked.tree {
-        #[cfg(unix)]
-        super::unlock::folders(&tree);
-        steps.push(vec![FileSet { keep: vec![".git".to_owned()], ..tree.clone() }]);
-        steps.push(vec![tree]);
-    }
+    #[cfg(unix)]
+    checked.steps.last().into_iter().flatten().for_each(super::unlock::folders);
+    // Each step only when the one before left nothing behind.
     let mut all = Outcome::default();
-    for sets in steps {
+    for sets in checked.steps {
         add(&mut all, files::clean(&sets, progress));
         if all.open.is_some() || progress.cancelled() {
             all.open.get_or_insert_with(left);
             return all;
         }
     }
-    if is_gone(&one.folder) {
+    if is_gone(&one.folder) || is_empty(&one.folder) {
         add(&mut all, files::clean(&[checked.entry], progress));
     } else {
         all.open = Some(left());
@@ -78,13 +69,12 @@ fn is_gone(folder: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::context::Context;
-    use crate::dev::worktrees::{Git, search};
+    use crate::dev::worktrees::{Git, found_in};
     use crate::finding::{Finding, Plan, Report, Risk, WayBack};
     use crate::journal::{Journal, link_fixture};
     use crate::sweep::{rights, sweep};
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
-    use std::sync::Mutex;
     use std::time::{Duration, UNIX_EPOCH};
 
     const DAY: i64 = 24 * 60 * 60;
@@ -167,6 +157,17 @@ mod tests {
             git(at, &["commit", "-q", "-a", "-m", "more"]);
         }
 
+        /// The last work on it was so many days ago.
+        fn rest(&self, name: &str, days: i64) {
+            let log = self.entry(name).join("logs/HEAD");
+            let text = fs::read_to_string(&log).unwrap();
+            let (before, last) = text.trim_end().rsplit_once('\n').unwrap_or(("", &text));
+            let (who, what) = last.split_once('\t').unwrap_or((last, ""));
+            let who = who.rsplitn(3, ' ').nth(2).unwrap();
+            fs::write(&log, format!("{before}\n{who} {} +0100\t{what}\n", files::now() - days * DAY)).unwrap();
+            since(&self.entry(name).join("HEAD"), days);
+        }
+
         fn entry(&self, name: &str) -> PathBuf {
             self.shop.join(".git/worktrees").join(name)
         }
@@ -179,9 +180,7 @@ mod tests {
         fn look_with(&self, git: Option<&Git>, offered: &[PathBuf]) -> Vec<Finding> {
             let all = fs::read_dir(&self.root).unwrap().map(|entry| entry.unwrap().path());
             let repositories: Vec<PathBuf> = all.filter(|folder| folder.join(".git").exists()).collect();
-            let found = Mutex::new(Vec::new());
-            search(&Context::default(), git, &repositories, offered, &|one| found.lock().unwrap().push(one));
-            found.into_inner().unwrap()
+            found_in(git, &repositories, offered, &[])
         }
 
         fn offer(&self) -> Finding {
@@ -230,7 +229,7 @@ mod tests {
             let bed = Bed::with(settings);
             let tree = bed.tree("fix-7");
             bed.commit(&tree, "one\nthree\n");
-            build(&tree, 5);
+            build(&tree, 2 << 20);
             let commit = git(&tree, &["rev-parse", "HEAD"]);
             let main = all_in(&bed.shop.join("src"));
 
@@ -271,7 +270,6 @@ mod tests {
                 fs::remove_file(tree.join("src/a.txt")).unwrap();
                 git(tree, &["add", "."]);
             },
-            // The search saw nothing of it, sweep has to.
             |_, tree| plant(tree, "src/deep/new.txt", "unknown"),
         ];
         for change in changes {
@@ -311,7 +309,7 @@ mod tests {
         // Told about both, but not about a third
         let Plan::Worktrees(list) = &one.plan else { panic!() };
         let checked = still(&list[0], &Progress::new()).ok().unwrap();
-        let bin: Vec<_> = checked.bin.iter().map(|set| (set.folder.clone(), set.only.clone())).collect();
+        let bin: Vec<_> = checked.steps[0].iter().map(|set| (set.folder.clone(), set.only.clone())).collect();
         assert_eq!(bin, [(tree.clone(), vec![".env".to_owned()]), (tree.join("own"), vec![])]);
         plant(&tree, "own/later.txt", "mine");
         let report = bed.clean(&one);
@@ -365,7 +363,7 @@ mod tests {
         let tree = bed.tree("fix-7");
         git(&bed.shop, &["worktree", "lock", tree.to_str().unwrap()]);
         bed.stays("locked with");
-        let rest = |days| ["HEAD", "logs/HEAD"].iter().for_each(|file| since(&bed.entry("fix-7").join(file), days));
+        let rest = |days| bed.rest("fix-7", days);
         rest(3);
         assert!(bed.look().is_empty(), "whoever works on it knows");
         rest(30);
@@ -413,7 +411,7 @@ mod tests {
         let bed = Bed::new();
         let tree = bed.tree("fix-7");
         bed.commit(&tree, "mine\n");
-        let rest = |days| ["HEAD", "logs/HEAD"].iter().for_each(|file| since(&bed.entry("fix-7").join(file), days));
+        let rest = |days| bed.rest("fix-7", days);
         rest(5);
         assert!(bed.look().is_empty(), "five days are too few");
         git(&bed.shop, &["merge", "-q", "--ff-only", "fix-7"]);
@@ -607,7 +605,8 @@ mod tests {
     fn without_git_no_folder_is_offered() {
         let bed = Bed::new();
         bed.tree("fix-7");
-        assert!(bed.look_with(None, &[]).is_empty());
+        // With administrator rights Git is not asked either, and then the user is told.
+        assert!(bed.look_with(None, &[]).iter().all(|one| !matches!(one.plan, Plan::Worktrees(_))));
     }
 
     #[test]
@@ -618,12 +617,13 @@ mod tests {
         let git = Git::find(&Context::default());
         let alone = bed.look_with(git.as_ref(), &[]).remove(0);
         let beside = bed.look_with(git.as_ref(), &[tree.join("target")]).remove(0);
-        if beside.what.en.contains("temporary files") {
-            assert_eq!((alone.bytes, beside.bytes), (0, 0), "they count there");
-        } else {
-            assert!(alone.bytes >= 1 << 20 && beside.bytes < 1 << 20 && beside.bytes > 0);
-            assert!(beside.what.en.contains("only the rest counts here"));
-        }
+        assert!(alone.bytes >= 1 << 20 && beside.bytes < 1 << 20 && beside.bytes > 0);
+        assert!(beside.what.en.contains("only the rest counts here"));
+        // Cargo gives most of its files a second name. That takes no more space.
+        fs::hard_link(tree.join("target/debug/deps/libshop.rlib"), tree.join("target/debug/libshop.rlib")).unwrap();
+        let linked = bed.look_with(git.as_ref(), &[]).remove(0);
+        assert!(linked.bytes == alone.bytes && linked.what.en.contains("takes 1.0 MB, 1.0 MB of it"));
+        assert_eq!(bed.look_with(git.as_ref(), &[tree.join("target")])[0].bytes, beside.bytes);
         // Whoever cleaned the build folder in the same run gets rid of the rest as well.
         fs::remove_dir_all(tree.join("target")).unwrap();
         bed.is_clean(&beside);
@@ -653,7 +653,12 @@ mod tests {
         (0..9).for_each(|number| plant(&tree, &format!("target/debug/save-{number}.dat"), "x"));
         let one = bed.offer();
         assert!(one.risk == Risk::Touchy && one.what.en.contains("target/…"));
-        bed.is_clean(&one);
+        // One that came later may be among the "…".
+        std::thread::sleep(Duration::from_millis(1100));
+        plant(&tree, "target/thesis.docx", "mine");
+        since(&tree.join("target/thesis.docx"), 1);
+        assert!(bed.clean(&one).done.is_empty() && tree.join("target/thesis.docx").exists());
+        bed.is_clean(&bed.offer());
         assert!(!tree.exists());
     }
 
@@ -774,9 +779,189 @@ mod tests {
         git(&bed.shop, &["config", "filter.lfs.process", &trap(&bed, "lfs")]);
         bed.stays("so Git is not asked here");
         fs::write(&config, &plain).unwrap();
-        fs::write(bed.shop.join(".git/objects/info/alternates"), "//server/share/objects\n").unwrap();
-        bed.stays("so Git is not asked here");
+        if cfg!(windows) {
+            fs::write(bed.shop.join(".git/objects/info/alternates"), "//server/share/objects\n").unwrap();
+            bed.stays("so Git is not asked here");
+        }
         assert_eq!(snapped(&bed), Vec::<String>::new());
+    }
+
+    /// The main copy may keep a folder in the worktree. Then that file is there once and not twice.
+    #[test]
+    fn a_link_back_into_the_worktree_is_no_copy() {
+        let bed = Bed::new();
+        let tree = bed.tree("fix-7");
+        plant(&tree, "own/notes.txt", "mine");
+        link_fixture(&bed.shop.join("own"), &tree.join("own"));
+        let one = bed.offer();
+        assert!(one.risk == Risk::Touchy && one.what.en.contains("Only here are: own/notes.txt."));
+        plant(&tree, "own/server.pfx", "secret");
+        bed.stays("“own/server.pfx” with keys or passwords is only here");
+        assert!(bed.clean(&one).done.is_empty() && tree.join("own/server.pfx").exists());
+    }
+
+    #[test]
+    fn a_worktree_that_was_moved_since_the_search_stays() {
+        let bed = Bed::new();
+        let tree = bed.tree("fix-7");
+        let one = bed.offer();
+        let moved = bed.root.join("kept-elsewhere");
+        git(&bed.shop, &["worktree", "move", tree.to_str().unwrap(), moved.to_str().unwrap()]);
+        let report = bed.clean(&one);
+        assert!(report.done.is_empty() && report.open[0].why.en.contains("has changed since"));
+        assert!(moved.join("src/a.txt").exists() && bed.entry("fix-7").exists());
+    }
+
+    /// A library somebody loaded, for example. Nothing Git has goes before everything else is gone.
+    #[cfg(windows)]
+    #[test]
+    fn an_open_file_leaves_the_worktree_whole() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let bed = Bed::new();
+        let tree = bed.tree("fix-7");
+        build(&tree, 5);
+        plant(&tree, "target/debug/deps/other.rlib", "x");
+        let one = bed.offer();
+        let open = |file: &str| fs::OpenOptions::new().read(true).share_mode(1).open(tree.join(file)).unwrap();
+        let file = open("target/debug/deps/libshop.rlib");
+        assert_eq!(bed.clean(&one).open.len(), 1);
+        assert!(!tree.join("target/debug/deps/other.rlib").exists());
+        drop(file);
+        assert_eq!(git(&tree, &["status", "--porcelain"]), "");
+        let again = bed.offer();
+        assert_eq!(again.risk, Risk::Costs, "the rest still is what a build made");
+        // And when it is one of Git, nothing goes at all.
+        let file = open("src/a.txt");
+        let all = all_in(&tree);
+        assert_eq!((bed.clean(&again).done.len(), all_in(&tree)), (0, all));
+        drop(file);
+        bed.is_clean(&again);
+        assert!(!tree.exists() && !bed.entry("fix-7").exists());
+    }
+
+    /// `git gc` writes the logs of all worktrees again.
+    #[test]
+    fn tidying_up_the_repository_is_no_work_on_a_worktree() {
+        let bed = Bed::new();
+        bed.tree("fix-7");
+        since(&bed.entry("fix-7").join("logs/HEAD"), 0);
+        assert!(bed.offer().what.en.contains("for 30 days"));
+    }
+
+    #[test]
+    fn a_change_behind_the_back_of_git_is_a_change() {
+        let bed = Bed::with(&[("core.autocrlf", "true")]);
+        let tree = bed.tree("fix-7");
+        let file = tree.join("src/a.txt");
+        since(&file, 60);
+        let before = fs::metadata(&file).unwrap().modified().unwrap();
+        git(&tree, &["status"]);
+        let text = fs::read_to_string(&file).unwrap();
+        let write = |text: &str| {
+            fs::write(&file, text).unwrap();
+            fs::OpenOptions::new().write(true).open(&file).unwrap().set_modified(before).unwrap();
+        };
+        write(&text);
+        bed.offer();
+        write(&text.replace("two", "own"));
+        // Linux tells Git when a file was touched, Windows does not.
+        assert!(!cfg!(windows) || git(&tree, &["status", "--porcelain"]).is_empty());
+        bed.stays("1 file without a commit (src/a.txt)");
+    }
+
+    #[test]
+    fn what_a_build_folder_says_about_itself_the_worktree_says_too() {
+        let bed = Bed::new();
+        plant(&bed.shop, ".gitignore", ".venv/\ntarget/\n");
+        plant(&bed.shop, "requirements.txt", "x\n");
+        git(&bed.shop, &["add", "."]);
+        git(&bed.shop, &["commit", "-q", "-m", "python"]);
+        let tree = bed.tree("fix-7");
+        plant(&tree, ".venv/pyvenv.cfg", "home = x\n");
+        let one = bed.offer();
+        assert!(one.risk == Risk::Touchy && one.what.en.contains("installed by hand are written down nowhere"));
+        fs::remove_dir_all(tree.join(".venv")).unwrap();
+        assert_eq!(bed.offer().risk, Risk::Costs);
+        build(&tree, 5);
+        let git = Git::find(&Context::default());
+        let one = found_in(git.as_ref(), std::slice::from_ref(&bed.shop), &[], &[&tree.join("target/debug")]).remove(0);
+        assert!(one.risk == Risk::Touchy && one.what.en.contains("a shortcut leads to"));
+    }
+
+    /// Whoever moved the projects to another drive has a link in the old place, and that drive is not always there.
+    #[test]
+    fn behind_a_link_that_leads_nowhere_nothing_is_gone() {
+        let bed = Bed::new();
+        fs::remove_dir_all(bed.tree("fix-7")).unwrap();
+        let (drive, link) = (bed.root.join("drive"), bed.root.join("work"));
+        fs::create_dir(&drive).unwrap();
+        link_fixture(&link, &drive);
+        fs::write(bed.entry("fix-7").join("gitdir"), format!("{}\n", link.join("fix-7/.git").display())).unwrap();
+        let one = bed.offer();
+        fs::rename(&drive, bed.root.join("unplugged")).unwrap();
+        assert!(bed.look().is_empty() && bed.clean(&one).done.is_empty() && bed.entry("fix-7").exists());
+    }
+
+    #[test]
+    fn an_empty_folder_is_as_good_as_none() {
+        let bed = Bed::new();
+        let tree = bed.tree("fix-7");
+        fs::remove_dir_all(&tree).unwrap();
+        fs::create_dir(&tree).unwrap();
+        let one = bed.offer();
+        assert_eq!((one.risk, one.ticked), (Risk::Safe, true));
+        bed.is_clean(&one);
+        assert!(!bed.entry("fix-7").exists() && tree.is_dir());
+        git(&bed.shop, &["checkout", "-q", "fix-7"]);
+    }
+
+    /// Git of the user may be told to write down what it does.
+    #[test]
+    fn git_leaves_no_trace_of_our_questions() {
+        let bed = Bed::new();
+        bed.tree("fix-7");
+        let (settings, trace) = (bed.root.join("settings"), bed.root.join("trace.txt"));
+        let target = trace.display().to_string().replace('\\', "/");
+        let targets = ["normalTarget", "perfTarget", "eventTarget"].map(|name| format!("{name} = {target}\n"));
+        fs::write(&settings, format!("[trace2]\n{}", targets.concat())).unwrap();
+        let mut git = Git::find(&Context::default()).unwrap();
+        git.settings = settings.clone();
+        assert_eq!(bed.look_with(Some(&git), &[]).len(), 1);
+        assert!(!trace.exists());
+        // The settings are good: without our precautions Git writes.
+        let asked = Command::new(git.program()).arg("version").env("GIT_CONFIG_GLOBAL", &settings).output();
+        assert!(asked.unwrap().status.success() && trace.exists());
+    }
+
+    #[test]
+    fn who_stays_is_named_with_a_way_out() {
+        let bed = Bed::new();
+        for number in 1..=7 {
+            plant(&bed.tree(&format!("fix-{number}")), "new.txt", "unknown");
+        }
+        let all = bed.look();
+        assert!(all.len() == 1 && all[0].parts.len() == 7);
+        assert!(
+            all[0].what.en.contains("fix-1: 1 file without a commit (new.txt).") && all[0].what.en.contains("2 more")
+        );
+        assert!(!all[0].after.en.contains("prune"));
+
+        let bed = Bed::new();
+        let tree = bed.tree("fix-7");
+        plant(&tree, "src/a.txt", "staged");
+        git(&tree, &["add", "."]);
+        fs::remove_dir_all(&tree).unwrap();
+        let one = bed.look().remove(0);
+        assert!(one.what.en.contains("fix-7, only the entry is left: staged changes"));
+        assert!(
+            one.after.en.contains("git worktree prune") && !one.after.en.contains("remove the working copy yourself")
+        );
+        // The command in the text works.
+        let start = one.after.en.find("--git-dir=\"").unwrap() + "--git-dir=\"".len();
+        let (entry, rest) = one.after.en[start..].split_once("\" ").unwrap();
+        let folder = format!("--git-dir={entry}");
+        git(&bed.root, &[&[folder.as_str()], &rest.split(' ').collect::<Vec<_>>()[..]].concat());
+        assert!(fs::read_to_string(bed.root.join("rest.patch")).unwrap().contains("+staged"));
     }
 
     /// On Linux Go and others take away the right to write from their folders.

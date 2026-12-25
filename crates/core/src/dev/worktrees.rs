@@ -8,11 +8,11 @@
 //! Git itself is asked only after everything that is cheap, and never so that a repository could make it start another
 //! program, write, or go to the network, see [`Repo`].
 
-use super::builds::Watch;
+use super::builds::{self, Watch};
 use super::git::owner;
 use super::paths::{is_in, is_local, key, read, without_dots};
 use super::projects::{self, Project};
-use super::running;
+use super::running::Used;
 use super::versions::program;
 use crate::context::{self, Context};
 use crate::finding::{Area, Built, FileSet, Finding, Part, Plan, Risk, Way, Worktree};
@@ -22,13 +22,13 @@ use crate::run::{Limits, Vars, run_with};
 use crate::sweep;
 use crate::text::{Text, t};
 use rust_bausteine::files::{Entry, Place};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering::Relaxed};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -40,12 +40,14 @@ const DONE_DAYS: i64 = 1;
 /// A build folder that changed so recently belongs to a build that is running, or to one that just ended.
 const BUILDING: i64 = 60 * 60;
 /// Worktrees looked at, and so questions to Git, at the same time.
-const AT_ONCE: usize = 4;
+const AT_ONCE: usize = 8;
 const LIMITS: Limits = Limits { timeout: Duration::from_secs(30), max_output: 64 << 20 };
 /// Of files Git does not know, more are not compared with the main copy. Then they count as different.
 const COMPARED: u64 = 64 << 20;
 /// So many names are in a text, then only the number of the rest.
 const NAMES: usize = 5;
+/// So many files are in one question to Git. Windows takes 32,767 characters.
+const ASKED: usize = 64;
 
 /// In the entry while something is not finished yet
 const HALFWAY: &[&str] = &[
@@ -78,15 +80,28 @@ pub(crate) struct No {
     pub why: Text,
     /// The user can do something about it and should know.
     tell: bool,
+    /// When only the entry is left: what Git has to be told to keep what is in it
+    saves: Option<&'static str>,
 }
 
 impl No {
     fn tell(de: &str, en: &str) -> Self {
-        Self { why: t(de, en), tell: true }
+        Self { why: t(de, en), tell: true, saves: None }
     }
 
     fn quiet(de: &str, en: &str) -> Self {
-        Self { why: t(de, en), tell: false }
+        Self { tell: false, ..Self::tell(de, en) }
+    }
+
+    /// "2 files without a commit (a, b)"
+    fn without_commit(names: &[String]) -> Self {
+        let count = names.len();
+        let (de, en) = if count == 1 { ("Datei", "file") } else { ("Dateien", "files") };
+        let (names_de, names_en) = list(names);
+        Self::tell(
+            &format!("{count} {de} ohne Commit ({names_de})"),
+            &format!("{count} {en} without a commit ({names_en})"),
+        )
     }
 
     fn unclear() -> Self {
@@ -110,6 +125,7 @@ struct Pair {
     /// The main copy, if there is one
     main: Option<PathBuf>,
     folder: PathBuf,
+    /// Nothing is left of the folder, or only the empty folder itself.
     gone: bool,
 }
 
@@ -165,15 +181,21 @@ impl Pair {
             return None;
         }
         let gone = match fs::symlink_metadata(&folder) {
-            Err(e) if e.kind() == ErrorKind::NotFound && !is_away(&folder) => true,
-            Ok(meta) if meta.is_dir() => false,
+            Err(e) if e.kind() == ErrorKind::NotFound => true,
+            Ok(meta) if meta.is_dir() => is_empty(&folder),
             _ => return None,
         };
+        if gone && is_away(&folder) {
+            return None;
+        }
         if !gone && !is_same_place(&named(&folder, &pointer(&folder)?)?, entry) {
             return None;
         }
         // The real place, as the walk names it. A link at the end is refused here.
         let folder = if gone { folder } else { Place::open_if(&folder, &|_| true).ok()?.real().to_path_buf() };
+        if !is_local(&folder) || is_removable(&folder) {
+            return None;
+        }
         let main = common.parent().filter(|_| common.file_name().is_some_and(|name| name == ".git"));
         let main = main.map(Path::to_path_buf);
         Some(Self { entry: entry.to_path_buf(), common, main, folder, gone })
@@ -186,11 +208,23 @@ impl Pair {
     }
 }
 
-/// Is the folder missing because its drive is not there right now? On Windows the letter would be missing, and `is_local`
-/// knows that. On Linux the drive is mounted in a folder, and that is there all the same.
+pub(crate) fn is_empty(folder: &Path) -> bool {
+    fs::read_dir(folder).is_ok_and(|mut inside| inside.next().is_none())
+}
+
+/// Is the folder missing because its drive is not there right now? A missing letter `is_local` knows. But the way may also
+/// lead through a link or a drive in a folder, and then the last part of it that is there has no real place, or that
+/// place is on a drive that comes and goes. On Linux the folder for a drive is there all the same.
 fn is_away(folder: &Path) -> bool {
+    let is_missing = |path: &Path| fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound);
+    let there = folder.ancestors().find(|path| !is_missing(path));
+    let real = there.and_then(|there| Some(fs::canonicalize(there).ok()?.join(folder.strip_prefix(there).ok()?)));
+    let Some(real) = real else { return true };
     let table = |file: &str| read(Path::new(file)).unwrap_or_default();
-    cfg!(unix) && is_unmounted(folder, &table("/etc/fstab"), &table("/proc/self/mounts"))
+    let (planned, mounted) = (table("/etc/fstab"), table("/proc/self/mounts"));
+    !is_local(&real)
+        || is_removable(&real)
+        || (cfg!(unix) && [folder, &real].iter().any(|place| is_unmounted(place, &planned, &mounted)))
 }
 
 fn is_unmounted(folder: &Path, planned: &str, mounted: &str) -> bool {
@@ -230,19 +264,39 @@ fn is_free(entry: &Path) -> Result<(), No> {
 /// The installed Git.
 pub(crate) struct Git {
     program: PathBuf,
+    /// What is set up on the computer of whoever runs the tests must not decide how they end.
+    #[cfg(test)]
+    pub settings: PathBuf,
 }
 
 impl Git {
+    /// `None` with administrator rights, as everywhere in `dev`: Git reads settings of the user, and somebody without
+    /// these rights could make it write a file or start a program with them. Test runners have them always.
     pub fn find(cx: &Context) -> Option<Self> {
+        Self::with_rights(cx, context::is_elevated() && !cfg!(test))
+    }
+
+    fn with_rights(cx: &Context, elevated: bool) -> Option<Self> {
+        if elevated {
+            return None;
+        }
         let usual = if cfg!(windows) {
             cx.var("PROGRAMFILES").map(|folder| Path::new(&folder).join(r"Git\cmd\git.exe"))
         } else {
             Some("/usr/bin/git".into())
         };
         let program = program(cx, "git").into_iter().chain(usual).find(|program| program.is_file())?;
-        // With administrator rights nothing is started that somebody without them could have put there.
-        let safe = !context::is_elevated() || sweep::rights::only_admins(&program).unwrap_or(false);
-        safe.then_some(Self { program })
+        // On Windows the one in the search path only starts another one, and that takes as long again.
+        let around = program.parent().and_then(Path::parent).filter(|_| cfg!(windows));
+        let itself = ["mingw64", "clangarm64", "mingw32"]
+            .iter()
+            .filter_map(|name| Some(around?.join(name).join(r"bin\git.exe")))
+            .find(|program| program.is_file());
+        let program = itself.unwrap_or(program);
+        #[cfg(test)]
+        return Some(Self { program, settings: "/dev/null".into() });
+        #[cfg(not(test))]
+        Some(Self { program })
     }
 
     #[cfg(test)]
@@ -252,17 +306,20 @@ impl Git {
 
     fn ask(&self, settings: &[String], stop: &AtomicBool, args: &[&str]) -> Option<String> {
         // `protocol.allow` alone would not do: a repository may allow single ones. No protocol is called like that.
+        #[cfg_attr(not(test), allow(unused_mut, reason = "tests add settings"))]
         let mut vars = vec![
             ("GIT_NO_LAZY_FETCH", "1"),
             ("GIT_OPTIONAL_LOCKS", "0"),
             ("GIT_TERMINAL_PROMPT", "0"),
             ("GIT_ALLOW_PROTOCOL", "none"),
+            // The settings of the user may have it write down everything it does, into any file.
+            ("GIT_TRACE2", "0"),
+            ("GIT_TRACE2_EVENT", "0"),
+            ("GIT_TRACE2_PERF", "0"),
             ("LC_ALL", "C"),
         ];
-        // What is set up on the computer of whoever runs the tests must not decide how they end.
-        if cfg!(test) {
-            vars.extend([("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_SYSTEM", "/dev/null")]);
-        }
+        #[cfg(test)]
+        vars.extend([("GIT_CONFIG_GLOBAL", self.settings.to_str()?), ("GIT_CONFIG_SYSTEM", "/dev/null")]);
         let fixed = [
             "core.fsmonitor=false",
             "core.useBuiltinFSMonitor=false",
@@ -332,6 +389,12 @@ impl<'a> Repo<'a> {
         let at = self.at.to_str()?;
         self.git.ask(&self.settings, self.stop, &[&["-C", at], args].concat())
     }
+
+    /// About the files in the folder. It is named, because the settings of a repository can name another one.
+    fn ask_here(&self, args: &[&str]) -> Option<String> {
+        let tree = format!("--work-tree={}", self.at.to_str()?);
+        self.ask(&[&[tree.as_str()], args].concat())
+    }
 }
 
 /// A small file that is no link.
@@ -384,6 +447,7 @@ fn without_filters(list: &str, at: &Path) -> Option<Vec<String>> {
 }
 
 /// Where a worktree stands.
+#[derive(Debug, PartialEq, Eq)]
 struct Head {
     /// `None` when it stands on a commit without a branch
     branch: Option<String>,
@@ -427,7 +491,8 @@ fn commits(repo: &Repo, head: &Head) -> Result<Work, No> {
         return Err(No::unclear());
     }
     if own.is_none() && !work.merged && !holds(&["refs/heads", "refs/tags", "refs/remotes"])? {
-        return Err(No::tell("Commits, die in keinem Branch stehen", "commits that are in no branch"));
+        let no = No::tell("Commits, die in keinem Branch stehen", "commits that are in no branch");
+        return Err(No { saves: Some("branch rest"), ..no });
     }
     Ok(work)
 }
@@ -439,37 +504,95 @@ pub(crate) struct Checked {
     head: Option<Head>,
     work: Work,
     days: i64,
-    /// Files that are only here: they go into the recycle bin, and first
-    pub bin: Vec<FileSet>,
-    /// All of it, `None` when the folder is gone
-    pub tree: Option<FileSet>,
+    /// The folder, one step after the other. Files that are only here go first, into the recycle bin, and what Git has goes
+    /// last. So whatever cannot be deleted, the worktree is still whole, and the next search says the same about it.
+    pub steps: Vec<Vec<FileSet>>,
     pub entry: FileSet,
     /// The names of what is only here
     own: Vec<String>,
     /// Files Git has that are missing in the folder already: none or all
     missing: usize,
-    size: Size,
-}
-
-#[derive(Default)]
-struct Size {
-    bytes: u64,
+    /// The last change of a file in it
+    newest: i64,
+    /// What its build folders say about themselves, so that it is no surprise here
+    notes: Vec<Text>,
+    bytes: [u64; sweep::files::KINDS],
     count: u64,
-    /// The part of the build folders, and what lies in none that has a finding of its own
-    built: u64,
-    rest: u64,
 }
 
-/// Is everything in it still somewhere else, and does nobody work there? `offered` are build folders with a finding of
-/// their own. They only matter for the size.
-fn check(cx: &Context, git: Option<&Git>, entry: &Path, offered: &[PathBuf], now: i64) -> Result<Checked, No> {
-    let pair = Pair::read(entry)?;
-    // Whoever still works on it knows why it has to stay, and need not be told.
-    let is_old = now - last_step(entry) >= QUIET_DAYS * DAY;
-    let checked = is_free(&pair.entry).and_then(|()| entry_set(&pair)).and_then(|entry| {
-        if pair.gone { check_entry(cx, git, pair, entry, now) } else { check_tree(cx, git, pair, entry, offered, now) }
-    });
-    checked.map_err(|no| No { tell: no.tell && is_old, ..no })
+/// Where the bytes of a file count: with the sources, in a build folder, or in one that has a finding of its own.
+const SOURCES: usize = 0;
+const BUILT: usize = 1;
+const OFFERED: usize = 2;
+
+/// Filled once, `None` when Git did not answer
+type Branches = OnceLock<Option<HashSet<String>>>;
+
+/// What all worktrees of one search share.
+struct Round<'a> {
+    cx: &'a Context,
+    git: Option<&'a Git>,
+    used: &'a Used,
+    /// Build folders with a finding of their own. They only matter for the size.
+    offered: &'a [PathBuf],
+    now: i64,
+    /// Right before deleting, so also a single open file counts.
+    last: bool,
+    /// By repository, see [`Round::may_be_done`]
+    done: Mutex<HashMap<PathBuf, Arc<Branches>>>,
+}
+
+impl<'a> Round<'a> {
+    fn new(cx: &'a Context, git: Option<&'a Git>, used: &'a Used, offered: &'a [PathBuf]) -> Self {
+        Self { cx, git, used, offered, now: sweep::files::now(), last: false, done: Mutex::default() }
+    }
+
+    /// Is everything in it still somewhere else, and does nobody work there?
+    fn check(&self, entry: &Path) -> Result<Checked, No> {
+        let pair = Pair::read(entry)?;
+        // Whoever still works on it knows why it has to stay, and need not be told.
+        let is_old = self.now - last_step(entry) >= QUIET_DAYS * DAY;
+        let checked = is_free(&pair.entry).and_then(|()| {
+            // Whoever carried it out would have administrator rights, and could not ask Git, see `Git::find`.
+            if !context::is_elevated()
+                && (places::needs_admin(&pair.entry) || (!pair.gone && places::needs_admin(&pair.folder)))
+            {
+                return Err(No::tell(
+                    "nur mit Adminrechten zu löschen, und damit fragt The Cleaner Git nicht",
+                    "only administrators can delete it, and with their rights The Cleaner does not ask Git",
+                ));
+            }
+            let set = entry_set(&pair)?;
+            if pair.gone { self.check_entry(pair, set) } else { self.check_tree(pair, set) }
+        });
+        checked.map_err(|no| No { tell: no.tell && is_old, ..no })
+    }
+
+    /// Could the work on this branch be done? Asked once for each repository, and only so that not much is asked about the
+    /// many worktrees somebody used a few days ago. [`commits`] has the last word on all others.
+    fn may_be_done(&self, git: &Git, pair: &Pair, branch: &str) -> bool {
+        let done = Arc::clone(lock(&self.done).entry(pair.common.clone()).or_default());
+        let done = done.get_or_init(|| branches_done(&Repo::open(git, pair, &self.cx.stop()).ok()?));
+        done.as_ref().is_none_or(|done| done.contains(&format!("refs/heads/{branch}")))
+    }
+}
+
+/// The branches that are in a main branch, or were deleted on the server.
+fn branches_done(repo: &Repo) -> Option<HashSet<String>> {
+    let ask = ["for-each-ref", "--format=%(refname)%00%(upstream)", "refs/heads", "refs/remotes"];
+    let list = repo.ask(&ask)?;
+    let refs: HashMap<&str, &str> = list.lines().filter_map(|line| line.split_once('\0')).collect();
+    let is_gone = |upstream: &str| !upstream.is_empty() && !refs.contains_key(upstream);
+    let mut done: HashSet<String> =
+        refs.iter().filter(|(_, upstream)| is_gone(upstream)).map(|(name, _)| (*name).to_owned()).collect();
+    let mains = MAINS.iter().filter(|name| refs.contains_key(**name)).map(|name| format!("--merged={name}"));
+    let mains: Vec<String> = mains.collect();
+    if !mains.is_empty() {
+        let ask = ["for-each-ref", "--format=%(refname)", "refs/heads"].into_iter();
+        let merged = repo.ask(&ask.chain(mains.iter().map(String::as_str)).collect::<Vec<_>>())?;
+        done.extend(merged.lines().map(str::to_owned));
+    }
+    Some(done)
 }
 
 /// Everything in it that has not changed after `newest`.
@@ -494,49 +617,70 @@ fn entry_set(pair: &Pair) -> Result<FileSet, No> {
 }
 
 /// Unix seconds of the last change, 0 when there is no such file
-fn changed(path: &Path) -> i64 {
+fn changed_at(path: &Path) -> i64 {
     let time = fs::metadata(path).ok().and_then(|meta| meta.modified().ok()?.duration_since(UNIX_EPOCH).ok());
     time.map_or(0, |time| time.as_secs() as i64)
 }
 
-/// The last commit, switch or reset. Not the index: every program that shows the state of a repository writes that.
+/// The last commit, switch or reset. Not the index: every program that shows the state of a repository writes that. And not
+/// the date of the log: `git gc` writes that of every worktree again. But each line has its own.
 fn last_step(entry: &Path) -> i64 {
-    changed(&entry.join("HEAD")).max(changed(&entry.join("logs/HEAD")))
+    let log = entry.join("logs/HEAD");
+    let time = |line: &str| line.split('\t').next()?.rsplit(' ').nth(1)?.parse().ok();
+    let logged = match read(&log) {
+        Ok(text) => text.lines().last().map_or(0, |line| time(line).unwrap_or_else(|| changed_at(&log))),
+        Err(e) if e.kind() == ErrorKind::NotFound => 0,
+        Err(_) => changed_at(&log),
+    };
+    // Repositories in the new format keep both in there.
+    logged.max(changed_at(&entry.join("HEAD"))).max(changed_at(&entry.join("reftable/tables.list")))
 }
 
-/// What `git worktree prune` would take away. It would not look at what was staged.
-fn check_entry(cx: &Context, git: Option<&Git>, pair: Pair, entry: FileSet, now: i64) -> Result<Checked, No> {
-    let stop = cx.stop();
-    let (mut head, mut work) = (None, Work::default());
-    if let Some(git) = git {
-        let repo = Repo::open(git, &pair, &stop)?;
-        let names = repo.ask(&["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]).ok_or_else(No::unclear)?;
-        let mut names = names.lines();
-        let (Some(commit), Some(name)) = (names.next(), names.next()) else { return Err(No::unclear()) };
-        let branch = name.strip_prefix("refs/heads/").map(str::to_owned);
-        let at = Head { branch, commit: commit.to_owned() };
-        work = commits(&repo, &at)?;
-        if pair.entry.join("index").exists() {
-            let staged = repo.ask(&["diff-index", "--cached", "--raw", "-z", "HEAD"]).ok_or_else(No::unclear)?;
-            if !staged.is_empty() {
-                return Err(No::tell("vorgemerkte Änderungen ohne Commit", "staged changes without a commit"));
+impl Round<'_> {
+    /// What `git worktree prune` would take away. It would not look at what was staged.
+    fn check_entry(&self, pair: Pair, entry: FileSet) -> Result<Checked, No> {
+        let stop = self.cx.stop();
+        let (mut head, mut work) = (None, Work::default());
+        if let Some(git) = self.git {
+            let repo = Repo::open(git, &pair, &stop)?;
+            let names = repo.ask(&["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]).ok_or_else(No::unclear)?;
+            let mut names = names.lines();
+            let (Some(commit), Some(name)) = (names.next(), names.next()) else { return Err(No::unclear()) };
+            let branch = name.strip_prefix("refs/heads/").map(str::to_owned);
+            let at = Head { branch, commit: commit.to_owned() };
+            work = commits(&repo, &at)?;
+            if pair.entry.join("index").exists() {
+                let staged = repo.ask(&["diff-index", "--cached", "--raw", "-z", "HEAD"]).ok_or_else(No::unclear)?;
+                if !staged.is_empty() {
+                    let no = No::tell("vorgemerkte Änderungen ohne Commit", "staged changes without a commit");
+                    return Err(No { saves: Some("diff --cached --binary --output=rest.patch"), ..no });
+                }
             }
+            head = Some(at);
+        } else if !stands_on_a_branch(&pair) {
+            return Err(No::unclear());
         }
-        head = Some(at);
-    } else if !stands_on_a_branch(&pair) {
-        return Err(No::unclear());
+        let days = (self.now - last_step(&pair.entry)).max(0) / DAY;
+        let (steps, own, notes, newest) = (Vec::new(), Vec::new(), Vec::new(), 0);
+        Ok(Checked { pair, head, work, days, steps, entry, own, missing: 0, newest, notes, bytes: [0; 3], count: 0 })
     }
-    let days = (now - last_step(&pair.entry)).max(0) / DAY;
-    let (bin, own, size) = (Vec::new(), Vec::new(), Size::default());
-    Ok(Checked { pair, head, work, days, bin, tree: None, entry, own, missing: 0, size })
+}
+
+/// Where it stands, as far as the file says. `None` when only Git knows. For a branch there is no commit.
+fn plain_head(entry: &Path) -> Option<Head> {
+    let text = own_text(&entry.join("HEAD")).ok()?;
+    match text.trim().strip_prefix("ref: ") {
+        // In the new format this file is always the same.
+        Some("refs/heads/.invalid") => None,
+        Some(name) => Some(Head { branch: Some(name.strip_prefix("refs/heads/")?.to_owned()), commit: String::new() }),
+        None => Some(Head { branch: None, commit: text.trim().to_owned() }),
+    }
 }
 
 /// The same without Git, for the usual way to store references.
 fn stands_on_a_branch(pair: &Pair) -> bool {
-    let head = own_text(&pair.entry.join("HEAD")).unwrap_or_default();
-    let Some(name) = head.trim().strip_prefix("ref: ").filter(|name| name.starts_with("refs/heads/")) else {
-        return false;
-    };
+    let Some(Head { branch: Some(branch), .. }) = plain_head(&pair.entry) else { return false };
+    let name = &format!("refs/heads/{branch}");
     let packed = own_text(&pair.common.join("packed-refs")).unwrap_or_default();
     let is_packed = packed.lines().any(|line| line.split_once(' ').is_some_and(|(_, known)| known == name));
     is_packed || !name.contains("..") && own_text(&pair.common.join(name)).is_ok_and(|id| id.trim().len() >= 40)
@@ -545,12 +689,12 @@ fn stands_on_a_branch(pair: &Pair) -> bool {
 /// What Git says about the files.
 #[derive(Default)]
 struct Status {
-    /// All it keeps track of, as [`comparable`] names
-    tracked: HashSet<String>,
+    /// All it keeps track of: the [`comparable`] name, and the ID of the content
+    tracked: HashMap<String, String>,
     untracked: Vec<String>,
     ignored: Vec<String>,
-    changed: usize,
-    missing: usize,
+    changed: Vec<String>,
+    missing: Vec<String>,
     head: Option<Head>,
 }
 
@@ -575,13 +719,12 @@ fn status(repo: &Repo, top: &Path) -> Result<Status, No> {
         if about.contains(" 160000 ") && fs::read_dir(&path).is_ok_and(|mut inside| inside.next().is_some()) {
             return Err(No::tell("mit eingerichteten Submodulen", "with submodules in it"));
         }
-        status.tracked.insert(comparable(name));
+        let id = about.split(' ').nth(2).ok_or_else(No::unclear)?;
+        status.tracked.insert(comparable(name), id.to_owned());
     }
-    // The folder is named, because the settings of a repository can name another one.
-    let tree = format!("--work-tree={}", top.to_str().ok_or_else(No::unclear)?);
     let ask = ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignored=matching"];
-    let ask = [&[tree.as_str()], &ask[..], &["--ignore-submodules=dirty", "--no-renames"]].concat();
-    let list = repo.ask(&ask).ok_or_else(No::unclear)?;
+    let ask = [&ask[..], &["--ignore-submodules=dirty", "--no-renames"]].concat();
+    let list = repo.ask_here(&ask).ok_or_else(No::unclear)?;
     let (mut commit, mut branch) = (None, None);
     for line in list.split('\0').filter(|line| !line.is_empty()) {
         let (kind, rest) = line.split_once(' ').ok_or_else(No::unclear)?;
@@ -591,14 +734,36 @@ fn status(repo: &Repo, top: &Path) -> Result<Status, No> {
                 Some(("branch.head", name)) => branch = (name != "(detached)").then(|| name.to_owned()),
                 _ => {}
             },
-            "1" if rest.starts_with(".D ") => status.missing += 1,
+            "1" if rest.starts_with(".D ") => status.missing.push(name_behind(rest, 7)),
             "?" => status.untracked.push(rest.trim_end_matches('/').to_owned()),
             "!" => status.ignored.push(rest.trim_end_matches('/').to_owned()),
-            _ => status.changed += 1,
+            "1" => status.changed.push(name_behind(rest, 7)),
+            _ => status.changed.push(name_behind(rest, 9)),
         }
     }
     status.head = commit.map(|commit| Head { branch, commit });
     Ok(status)
+}
+
+/// The name behind so many fields. It may have spaces in it.
+fn name_behind(line: &str, fields: usize) -> String {
+    line.splitn(fields + 1, ' ').last().unwrap_or_default().to_owned()
+}
+
+/// Are these files really what the index says? `git status` believes the size and the date, and some tools put the old date
+/// back. Asked about the few where the system says something else. `names` are seen from the top.
+fn really_changed(repo: &Repo, tracked: &HashMap<String, String>, names: &[String]) -> Result<Vec<String>, No> {
+    let mut changed = Vec::new();
+    for names in names.chunks(ASKED) {
+        let ask: Vec<&str> = ["hash-object", "--"].into_iter().chain(names.iter().map(String::as_str)).collect();
+        let ids = repo.ask_here(&ask).ok_or_else(No::unclear)?;
+        if ids.lines().count() != names.len() {
+            return Err(No::unclear());
+        }
+        let other = names.iter().zip(ids.lines()).filter(|(name, id)| tracked[&comparable(name)] != *id);
+        changed.extend(other.map(|(name, _)| name.clone()));
+    }
+    Ok(changed)
 }
 
 /// What the walk through a worktree sees.
@@ -606,6 +771,8 @@ fn status(repo: &Repo, top: &Path) -> Result<Status, No> {
 struct Seen {
     /// Files that are neither tracked nor built, and keys in build folders, with their size
     unknown: Mutex<Vec<(PathBuf, u64)>>,
+    /// Files Git has that somebody touched after the last change they tell of
+    touched: Mutex<Vec<PathBuf>>,
     /// The same for links
     links: Mutex<Vec<PathBuf>>,
     /// Something that would stay, or that nobody can read
@@ -617,190 +784,275 @@ struct Seen {
     /// The last change of a file that was not built, and of one that was
     worked: AtomicI64,
     built: AtomicI64,
-    built_bytes: AtomicU64,
-    rest_bytes: AtomicU64,
 }
 
-fn check_tree(
-    cx: &Context,
-    git: Option<&Git>,
-    pair: Pair,
-    entry: FileSet,
-    offered: &[PathBuf],
-    now: i64,
-) -> Result<Checked, No> {
-    let top = pair.folder.as_path();
-    let step = last_step(&pair.entry);
-    if now - step < DONE_DAYS * DAY {
-        return Err(No::recent());
-    }
-    let place = key(top);
-    if running::programs().iter().any(|program| is_in(program, &place)) || sweep::files::is_held(top) {
-        return Err(No::in_use());
-    }
-    if places::now().guard(proven(top, i64::MAX)).is_none() {
-        return Err(No::quiet("Der Ordner ist geschützt", "The folder is protected"));
-    }
-    let git = git.ok_or_else(No::unclear)?;
-    let stop = cx.stop();
-    let repo = Repo::open(git, &pair, &stop)?;
-    let status = status(&repo, top)?;
-    let main = pair.main.as_deref();
-    // Deleting a file is a change like any other. When not a single one is left, nobody works on them: then the rest is
-    // what an earlier cleaning could not delete.
-    let missing = if status.missing < status.tracked.len() { status.missing } else { 0 };
-    let changed =
-        status.changed + missing + status.untracked.iter().filter(|name| !is_shared_link(top, main, name)).count();
-    if changed > 0 {
-        let (de, en) = if changed == 1 { ("Datei", "file") } else { ("Dateien", "files") };
-        return Err(No::tell(&format!("{changed} {de} ohne Commit"), &format!("{changed} {en} without a commit")));
-    }
-    let head = status.head.ok_or_else(No::unclear)?;
-    let work = commits(&repo, &head)?;
-    let quiet = if work.merged || work.left { DONE_DAYS } else { QUIET_DAYS } * DAY;
-    if now - step < quiet {
-        return Err(No::recent());
-    }
+impl Round<'_> {
+    fn check_tree(&self, pair: Pair, entry: FileSet) -> Result<Checked, No> {
+        let top = pair.folder.as_path();
+        let step = last_step(&pair.entry);
+        let rests = |step: i64, days: i64| self.now - step >= days * DAY;
+        if !rests(step, DONE_DAYS) {
+            return Err(No::recent());
+        }
+        if self.used.runs_in(&key(top)) || sweep::files::is_held(top) {
+            return Err(No::in_use());
+        }
+        if places::now().guard(proven(top, i64::MAX)).is_none() {
+            return Err(No::quiet("Der Ordner ist geschützt", "The folder is protected"));
+        }
+        let git = self.git.ok_or_else(|| {
+            if context::is_elevated() {
+                No::tell(
+                    "nur ohne Adminrechte zu prüfen, bitte The Cleaner ohne sie starten",
+                    "can only be checked without administrator rights, please start The Cleaner without them",
+                )
+            } else {
+                No::unclear()
+            }
+        })?;
+        // Most worktrees were used a few days ago and are not done, so that is asked first.
+        let early = plain_head(&pair.entry).filter(|_| !rests(step, QUIET_DAYS));
+        let branch = early.as_ref().and_then(|head| head.branch.as_deref());
+        if branch.is_some_and(|branch| !self.may_be_done(git, &pair, branch)) {
+            return Err(No::recent());
+        }
+        let stop = self.cx.stop();
+        let repo = Repo::open(git, &pair, &stop)?;
+        if let Some(head) = early.filter(|head| head.branch.is_none())
+            && !commits(&repo, &head)?.merged
+        {
+            return Err(No::recent());
+        }
+        let Status { tracked, untracked, ignored, mut changed, missing, head } = status(&repo, top)?;
+        let main = pair.main.as_deref();
+        // Deleting a file is a change like any other. When not a single one is left, nobody works on them: then the rest is
+        // what an earlier cleaning could not delete.
+        if missing.len() < tracked.len() {
+            changed.extend(missing.iter().cloned());
+        }
+        changed.extend(untracked.into_iter().filter(|name| !is_shared_link(top, main, name)));
+        if !changed.is_empty() {
+            return Err(No::without_commit(&changed));
+        }
+        let head = head.ok_or_else(No::unclear)?;
+        let work = commits(&repo, &head)?;
+        let quiet = if work.merged || work.left { DONE_DAYS } else { QUIET_DAYS };
+        if !rests(step, quiet) {
+            return Err(No::recent());
+        }
 
-    let ignored: Vec<PathBuf> = status.ignored.iter().map(|name| top.join(name)).collect();
-    let parts = projects::built_in(cx, top, &ignored);
-    let project = Project { root: top.to_path_buf(), title: String::new(), parts, changed: 0 };
-    let watches: Vec<(Watch, bool)> = project
-        .parts
-        .iter()
-        .map(|part| {
-            let at = key(&part.folder);
-            (Watch::new(cx, &project, part), offered.iter().any(|folder| key(folder) == at))
-        })
-        .collect();
-    let seen = Seen::default();
-    let look = |entry: &Entry| look(entry, top, &watches, &status.tracked, &seen);
-    let measured = sweep::files::measure_watched(proven(top, i64::MAX), now, &stop, &look);
-    let Some((_, bytes, count)) = measured else { return Err(No::unclear()) };
-    if seen.held.into_inner() {
-        return Err(No::in_use());
-    }
-    if seen.nested.into_inner() || watches.iter().any(|(watch, _)| watch.must_stay()) {
-        return Err(No::tell(
-            "ein weiteres Repository oder ein Stand von Terraform",
-            "another repository or state of Terraform",
-        ));
-    }
-    if seen.odd.into_inner() {
-        return Err(No::unclear());
-    }
-    let step = step.max(seen.worked.into_inner());
-    if now - step < quiet || now - seen.built.into_inner() < BUILDING {
-        return Err(No::recent());
-    }
+        let ignored: Vec<PathBuf> = ignored.iter().map(|name| top.join(name)).collect();
+        let parts = projects::built_in(self.cx, top, &ignored);
+        let project = Project { root: top.to_path_buf(), title: String::new(), parts, changed: 0 };
+        let offered: HashSet<String> = self.offered.iter().map(|folder| key(folder)).collect();
+        let watches: Vec<(Watch, bool)> = project
+            .parts
+            .iter()
+            .map(|part| (Watch::new(self.cx, &project, part), offered.contains(&key(&part.folder))))
+            .collect();
+        let part_of = |folder: &Path| watches.iter().find(|(watch, _)| folder.starts_with(&watch.part.folder));
+        let seen = Seen::default();
+        let look = Look { top, tracked: &tracked, last: self.last };
+        let look = |entry: &Entry| look.at(entry, part_of(entry.folder).map(|(watch, _)| watch), &seen);
+        let kind = |entry: &Entry| match part_of(entry.folder) {
+            None => SOURCES,
+            Some((_, false)) => BUILT,
+            Some((_, true)) => OFFERED,
+        };
+        let measured = sweep::files::measure_split(proven(top, i64::MAX), self.now, &stop, &look, &kind);
+        let Some((_, bytes, count)) = measured else { return Err(No::unclear()) };
+        if seen.held.into_inner() {
+            return Err(No::in_use());
+        }
+        if seen.nested.into_inner() || watches.iter().any(|(watch, _)| watch.must_stay()) {
+            return Err(No::tell(
+                "ein weiteres Repository oder ein Stand von Terraform",
+                "another repository or state of Terraform",
+            ));
+        }
+        if seen.odd.into_inner() {
+            return Err(No::unclear());
+        }
+        let step = step.max(seen.worked.into_inner());
+        if !rests(step, quiet) || self.now - seen.built.into_inner() < BUILDING {
+            return Err(No::recent());
+        }
+        let inside = |path: &Path| path.strip_prefix(top).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        let mut touched: Vec<String> = into_inner(seen.touched).iter().map(|path| inside(path)).collect();
+        touched.sort();
+        let changed = really_changed(&repo, &tracked, &touched)?;
+        if !changed.is_empty() {
+            return Err(No::without_commit(&changed));
+        }
 
-    let mut unknown = seen.unknown.into_inner().unwrap_or_else(|e| e.into_inner());
-    unknown.sort();
-    let mut left = COMPARED;
-    let mut is_copy = |(path, bytes): &(PathBuf, u64)| {
-        let Some(other) = main.and_then(|main| Some(main.join(path.strip_prefix(top).ok()?))) else { return false };
-        left = left.saturating_sub(*bytes);
-        left > 0 && is_same_file(path, &other)
-    };
-    unknown.retain(|file| !is_copy(file));
-    let inside = |path: &Path| path.strip_prefix(top).unwrap_or(path).to_string_lossy().replace('\\', "/");
-    if let Some((path, _)) = unknown.iter().find(|(path, _)| is_key(path)) {
-        let name = inside(path);
-        return Err(No::tell(
-            &format!("„{name}“ mit Schlüsseln oder Passwörtern liegt nur hier"),
-            &format!("“{name}” with keys or passwords is only here"),
-        ));
+        let mut unknown = into_inner(seen.unknown);
+        unknown.sort();
+        let mut left = COMPARED;
+        let mut is_copy = |(path, bytes): &(PathBuf, u64)| {
+            let Some(other) = main.and_then(|main| Some(main.join(path.strip_prefix(top).ok()?))) else { return false };
+            left = left.saturating_sub(*bytes);
+            left > 0 && has_copy(path, &other, top)
+        };
+        unknown.retain(|file| !is_copy(file));
+        if let Some((path, _)) = unknown.iter().find(|(path, _)| is_key(path)) {
+            let name = inside(path);
+            return Err(No::tell(
+                &format!("„{name}“ mit Schlüsseln oder Passwörtern liegt nur hier"),
+                &format!("“{name}” with keys or passwords is only here"),
+            ));
+        }
+        let mut own: Vec<String> = unknown.iter().map(|(path, _)| inside(path)).collect();
+        let bin = into_the_bin(&unknown, &ignored).ok_or_else(No::unclear)?;
+        // The bin takes no links, so the name says how to make it again.
+        let mut links = into_inner(seen.links);
+        // One to another place in the same worktree is nothing without it.
+        links.retain(|link| !leads_into(link, top) && !is_shared_link(top, main, &inside(link)));
+        links.sort();
+        let to = |link: &Path| fs::read_link(link).unwrap_or_default().display().to_string().replace(r"\\?\", "");
+        own.extend(links.iter().map(|link| format!("{} → {}", inside(link), to(link))));
+
+        let newest = seen.newest.into_inner();
+        let (mut built, mut notes) = (Vec::new(), Vec::new());
+        for (watch, _) in watches {
+            let part = watch.part;
+            let folder = inside(&part.folder);
+            let (names, more) = watch.strange();
+            own.extend(names.into_iter().map(|name| format!("{folder}/{name}")));
+            own.extend(more.then(|| format!("{folder}/…")));
+            notes.extend(builds::notes(part));
+            if part.rule.risk() == Risk::Touchy {
+                notes.push(t(&part.rule.after[0], &part.rule.after[1]));
+            }
+            // What proves that a build made it goes last. Without it the rest would look like files of the user.
+            let proof = part.rule.proof.iter().filter_map(|proof| proof.rsplit('/').next()).map(str::to_owned);
+            built.push(FileSet { keep: proof.collect(), ..proven(&part.folder, newest) });
+        }
+        notes.sort_by(|a, b| a.de.cmp(&b.de));
+        notes.dedup();
+        if self.used.leads_to(&key(top)) {
+            notes.insert(0, builds::leads_to(top));
+        }
+        let all = proven(top, newest);
+        let steps = vec![
+            bin.into_iter().map(|set| FileSet { built: all.built.clone(), ..set }).collect(),
+            built,
+            ignored.iter().filter_map(|path| one_or_all(path, newest)).collect(),
+            vec![FileSet { keep: vec![".git".to_owned()], ..all.clone() }],
+            vec![all],
+        ];
+        let days = (self.now - step) / DAY;
+        let missing = missing.len();
+        Ok(Checked { pair, head: Some(head), work, days, steps, entry, own, missing, newest, notes, bytes, count })
     }
-    let mut own: Vec<String> = unknown.iter().map(|(path, _)| inside(path)).collect();
-    let bin = into_the_bin(&unknown, &ignored).ok_or_else(No::unclear)?;
-    // The bin takes no links, so the name says how to make it again.
-    let mut links = seen.links.into_inner().unwrap_or_else(|e| e.into_inner());
-    // One to another place in the same worktree is nothing without it.
-    let stays_inside =
-        |link: &Path| fs::canonicalize(link).is_ok_and(|to| fs::canonicalize(top).is_ok_and(|top| to.starts_with(top)));
-    links.retain(|link| !stays_inside(link) && !is_shared_link(top, main, &inside(link)));
-    links.sort();
-    let to = |link: &Path| fs::read_link(link).unwrap_or_default().display().to_string().replace(r"\\?\", "");
-    own.extend(links.iter().map(|link| format!("{} → {}", inside(link), to(link))));
-    let newest = seen.newest.into_inner();
-    let bin = bin.into_iter().map(|set| FileSet { built: proven(top, newest).built, ..set }).collect();
-    for (watch, _) in watches {
-        let folder = inside(&watch.part.folder);
-        let (names, more) = watch.strange();
-        own.extend(names.into_iter().map(|name| format!("{folder}/{name}")));
-        own.extend(more.then(|| format!("{folder}/…")));
+}
+
+/// What Git ignores under this name: a file, a link, or a folder with everything in it. `None` when it is gone.
+fn one_or_all(path: &Path, newest: i64) -> Option<FileSet> {
+    if fs::symlink_metadata(path).ok()?.is_dir() {
+        return Some(proven(path, newest));
     }
-    let size = Size { bytes, count, built: seen.built_bytes.into_inner(), rest: seen.rest_bytes.into_inner() };
-    let tree = Some(proven(top, newest));
-    let days = (now - step) / DAY;
-    Ok(Checked { pair, head: Some(head), work, days, bin, tree, entry, own, missing: status.missing, size })
+    let only = vec![path.file_name()?.to_str()?.to_owned()];
+    Some(FileSet { only, deep: false, ..proven(path.parent()?, newest) })
 }
 
 fn is_key(path: &Path) -> bool {
     path.file_name().is_some_and(|name| places::is_secret(&name.to_string_lossy()))
 }
 
-/// One entry on the walk through a worktree.
-fn look(entry: &Entry, top: &Path, watches: &[(Watch, bool)], tracked: &HashSet<String>, seen: &Seen) {
-    let at_top = entry.folder == top;
-    let path = || entry.folder.join(entry.name);
-    let is_tracked = || {
-        // Two names that are no UTF-8 may look the same here, so there is no answer for them.
-        let name = path().strip_prefix(top).ok()?.to_str().map(comparable)?;
-        Some(tracked.contains(&if cfg!(windows) { name.replace('\\', "/") } else { name }))
-    };
-    // What cannot be deleted or read would be left over, and nobody knows what it is.
-    if entry.denied || entry.is_cloud || entry.special() {
-        seen.odd.store(true, Relaxed);
-        return;
-    }
-    let part = watches.iter().find(|(watch, _)| entry.folder.starts_with(&watch.part.folder));
-    // It goes as it is, and what it leads to stays.
-    if entry.is_link {
-        seen.newest.fetch_max(entry.touched(), Relaxed);
-        match is_tracked() {
-            _ if part.is_some() => {}
-            Some(true) => {}
-            Some(false) => lock(&seen.links).push(path()),
-            None => seen.odd.store(true, Relaxed),
+/// The walk through a worktree
+struct Look<'a> {
+    top: &'a Path,
+    tracked: &'a HashMap<String, String>,
+    /// See [`Round::last`]
+    last: bool,
+}
+
+impl Look<'_> {
+    /// One entry. `built`: it lies in this build folder.
+    fn at(&self, entry: &Entry, built: Option<&Watch>, seen: &Seen) {
+        let at_top = entry.folder == self.top;
+        let path = || entry.folder.join(entry.name);
+        let is_tracked = || {
+            // Two names that are no UTF-8 may look the same here, so there is no answer for them.
+            let name = path().strip_prefix(self.top).ok()?.to_str().map(comparable)?;
+            Some(self.tracked.contains_key(&if cfg!(windows) { name.replace('\\', "/") } else { name }))
+        };
+        // What cannot be deleted or read would be left over, and nobody knows what it is.
+        if entry.denied || entry.is_cloud || entry.special() {
+            seen.odd.store(true, Relaxed);
+            return;
         }
-        return;
-    }
-    if let Some((watch, _)) = part {
-        watch.note(entry);
-    } else if entry.name == ".git" && !at_top {
-        seen.nested.store(true, Relaxed);
-    }
-    if entry.is_folder {
-        if sweep::files::is_held(&path()) {
+        // It goes as it is, and what it leads to stays.
+        if entry.is_link {
+            seen.newest.fetch_max(entry.touched(), Relaxed);
+            match is_tracked() {
+                _ if built.is_some() => {}
+                Some(true) => {}
+                Some(false) => lock(&seen.links).push(path()),
+                None => seen.odd.store(true, Relaxed),
+            }
+            return;
+        }
+        if let Some(watch) = built {
+            watch.note(entry);
+        } else if entry.name == ".git" && !at_top {
+            seen.nested.store(true, Relaxed);
+        }
+        // Of files Git has, none shall go while another one is open. A build folder is more than one can ask about.
+        let is_open = (entry.is_folder || (self.last && built.is_none())) && sweep::files::is_held(&path());
+        if is_open {
             seen.held.store(true, Relaxed);
         }
-        return;
-    }
-    seen.newest.fetch_max(entry.touched(), Relaxed);
-    let times = if part.is_some() { &seen.built } else { &seen.worked };
-    if !(at_top && entry.name == ".git") {
+        if entry.is_folder {
+            return;
+        }
+        seen.newest.fetch_max(entry.touched(), Relaxed);
+        if at_top && entry.name == ".git" {
+            return;
+        }
+        let times = if built.is_some() { &seen.built } else { &seen.worked };
         times.fetch_max(entry.modified, Relaxed);
+        let is_known = match built {
+            Some(_) => !entry.name.to_str().is_some_and(places::is_secret),
+            // Written by the system
+            None if [".DS_Store", "Thumbs.db", "desktop.ini"].iter().any(|name| entry.name == *name) => true,
+            None => match is_tracked() {
+                Some(true) if entry.touched() > entry.modified + 1 => {
+                    lock(&seen.touched).push(path());
+                    true
+                }
+                Some(answer) => answer,
+                None => return seen.odd.store(true, Relaxed),
+            },
+        };
+        if !is_known {
+            lock(&seen.unknown).push((path(), entry.bytes));
+        }
     }
-    if part.is_some() {
-        seen.built_bytes.fetch_add(entry.bytes, Relaxed);
-    }
-    if !part.is_some_and(|(_, offered)| *offered) {
-        seen.rest_bytes.fetch_add(entry.bytes, Relaxed);
-    }
-    let is_known = match part {
-        Some(_) => !entry.name.to_str().is_some_and(places::is_secret),
-        None if at_top && entry.name == ".git" => true,
-        // Written by the system
-        None if [".DS_Store", "Thumbs.db", "desktop.ini"].iter().any(|name| entry.name == *name) => true,
-        None => match is_tracked() {
-            Some(answer) => answer,
-            None => return seen.odd.store(true, Relaxed),
-        },
+}
+
+/// Is this place `top`, or does a link on the way lead there?
+fn leads_into(path: &Path, top: &Path) -> bool {
+    fs::canonicalize(path).is_ok_and(|to| fs::canonicalize(top).is_ok_and(|top| to.starts_with(top)))
+}
+
+/// Would `other` still be there, with the same content, when everything in `top` is gone? Folders in the main copy can be
+/// links that lead right back.
+fn has_copy(path: &Path, other: &Path, top: &Path) -> bool {
+    // On Linux a folder can also be mounted in a second place, and that is no link.
+    #[cfg(unix)]
+    let is_one_file = {
+        use std::os::unix::fs::MetadataExt;
+        let number = |path: &Path| fs::symlink_metadata(path).ok().map(|meta| (meta.dev(), meta.ino()));
+        number(path) == number(other)
     };
-    if !is_known {
-        lock(&seen.unknown).push((path(), entry.bytes));
-    }
+    #[cfg(windows)]
+    let is_one_file = false;
+    let size = |path: &Path| fs::symlink_metadata(path).ok().filter(|meta| meta.is_file()).map(|meta| meta.len());
+    // A link to a file is no copy of it. What costs most is asked last.
+    size(path).is_some_and(|bytes| {
+        !is_one_file && size(other) == Some(bytes) && !leads_into(other, top) && is_same(path, other, bytes)
+    })
 }
 
 /// Tools link `node_modules` and the like to the main copy, and Git often calls that an unknown file. Is it only such a link,
@@ -813,10 +1065,8 @@ fn is_shared_link(top: &Path, main: Option<&Path>, name: &str) -> bool {
     link.zip(other).is_some_and(|(link, other)| is_same_place(link, &other))
 }
 
-/// The same, byte for byte? A link to a file is no copy of it.
-fn is_same_file(one: &Path, two: &Path) -> bool {
-    let size = |path: &Path| fs::symlink_metadata(path).ok().filter(|meta| meta.is_file()).map(|meta| meta.len());
-    let Some(bytes) = size(one).filter(|bytes| size(two) == Some(*bytes)) else { return false };
+/// The same, byte for byte? Both have this size.
+fn is_same(one: &Path, two: &Path, bytes: u64) -> bool {
     let (Ok(mut one), Ok(mut two)) = (fs::File::open(one), fs::File::open(two)) else { return false };
     let (mut a, mut b) = (vec![0; 64 << 10], vec![0; 64 << 10]);
     let mut left = bytes;
@@ -852,14 +1102,20 @@ fn into_the_bin(files: &[(PathBuf, u64)], ignored: &[PathBuf]) -> Option<Vec<Fil
 pub(crate) fn still(one: &Worktree, progress: &Progress) -> Result<Checked, Text> {
     let cx = Context::default();
     cx.watch(progress);
-    let git = Git::find(&cx);
-    let checked = check(&cx, git.as_ref(), &one.entry, &[], sweep::files::now()).map_err(|no| no.why)?;
+    let (git, used) = (Git::find(&cx), Used::running());
+    let round = Round { last: true, ..Round::new(&cx, git.as_ref(), &used, &[]) };
+    let checked = round.check(&one.entry).map_err(|no| no.why)?;
     let told: HashSet<&str> = one.own.iter().map(String::as_str).collect();
-    // Of a build folder only the first few names are told, and then that there are more.
-    let more: Vec<&str> =
-        told.iter().filter(|name| name.ends_with("/…")).map(|name| name.trim_end_matches('…')).collect();
-    let is_told = |name: &str| told.contains(name) || more.iter().any(|folder| name.starts_with(folder));
-    if checked.pair.gone != one.gone || !checked.own.iter().all(|name| is_told(name)) {
+    // Of a build folder only the first few names are told, and then that there are more. One that is new since then may be
+    // among them, and then nobody knows whether the user would have wanted that.
+    let more = told.iter().filter(|name| name.ends_with("/…")).map(|name| name.trim_end_matches('…'));
+    let more: Vec<&str> = more.filter(|_| checked.newest <= one.newest).collect();
+    let is_told = |name: &str| {
+        more.iter().any(|folder| name.starts_with(folder)) || (told.contains(name) && !name.ends_with("/…"))
+    };
+    // `git worktree move` changes the entry, and then this is not the folder the user has seen.
+    let same = checked.pair.gone == one.gone && checked.pair.folder == one.folder;
+    if !same || !checked.own.iter().all(|name| is_told(name)) {
         return Err(t(
             "Seit der Suche hat sich etwas geändert, bitte noch einmal suchen",
             "Something has changed since the search, please search again",
@@ -869,26 +1125,54 @@ pub(crate) fn still(one: &Worktree, progress: &Progress) -> Result<Checked, Text
 }
 
 /// Looks through the repositories the search for projects has seen. `offered` are the build folders it reports itself.
-pub(crate) fn find(cx: &Context, repositories: &[PathBuf], offered: &[PathBuf], found: &(dyn Fn(Finding) + Sync)) {
-    search(cx, Git::find(cx).as_ref(), repositories, offered, found);
-}
-
-pub(crate) fn search(
+pub(super) fn find(
     cx: &Context,
-    git: Option<&Git>,
+    used: &Used,
     repositories: &[PathBuf],
     offered: &[PathBuf],
     found: &(dyn Fn(Finding) + Sync),
 ) {
+    let git = Git::find(cx);
+    search(&Round::new(cx, git.as_ref(), used, offered), repositories, found);
+}
+
+/// For the tests in `sweep`, which make real repositories. `named` are folders in the search path.
+#[cfg(test)]
+pub(crate) fn found_in(
+    git: Option<&Git>,
+    repositories: &[PathBuf],
+    offered: &[PathBuf],
+    named: &[&Path],
+) -> Vec<Finding> {
+    let named: Vec<String> = named.iter().map(|folder| key(folder)).collect();
+    let used = Used::fake(&[], &named.iter().map(String::as_str).collect::<Vec<_>>(), "");
+    let (cx, found) = (Context::default(), Mutex::new(Vec::new()));
+    search(&Round::new(&cx, git, &used, offered), repositories, &|one| lock(&found).push(one));
+    into_inner(found)
+}
+
+/// The worktrees in temp folders. The search for projects does not go there.
+pub(super) fn among_temp(repositories: &[PathBuf]) -> Vec<PathBuf> {
+    let pairs = entries(repositories).0.into_iter().filter_map(|entry| Pair::of(&entry));
+    pairs.filter(|pair| !pair.gone && places::temp_root(&pair.folder)).map(|pair| pair.folder).collect()
+}
+
+/// One that was seen and stays
+struct Kept {
+    pair: Pair,
+    no: No,
+}
+
+fn search(round: &Round, repositories: &[PathBuf], found: &(dyn Fn(Finding) + Sync)) {
     let (entries, moved) = entries(repositories);
-    let (next, stop) = (AtomicUsize::new(0), cx.stop());
+    let (next, stop) = (AtomicUsize::new(0), round.cx.stop());
     // By repository
     let gone: Mutex<BTreeMap<PathBuf, Vec<Checked>>> = Mutex::default();
-    let stay: Mutex<BTreeMap<PathBuf, Vec<(String, Text)>>> = Mutex::default();
+    let stay: Mutex<BTreeMap<PathBuf, Vec<Kept>>> = Mutex::default();
     let work = || {
         while let Some(entry) = entries.get(next.fetch_add(1, Relaxed)).filter(|_| !stop.load(Relaxed)) {
             // A panic costs only this one.
-            let _ = catch_unwind(AssertUnwindSafe(|| match check(cx, git, entry, offered, sweep::files::now()) {
+            let _ = catch_unwind(AssertUnwindSafe(|| match round.check(entry) {
                 Ok(one) if one.pair.gone => {
                     if !moved.has(entry) {
                         lock(&gone).entry(one.pair.common.clone()).or_default().push(one);
@@ -897,8 +1181,7 @@ pub(crate) fn search(
                 Ok(one) => found(of_tree(&one)),
                 Err(no) if no.tell => {
                     let Ok(pair) = Pair::read(entry) else { return };
-                    let name = pair.folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                    lock(&stay).entry(pair.common).or_default().push((name, no.why));
+                    lock(&stay).entry(pair.common.clone()).or_default().push(Kept { pair, no });
                 }
                 Err(_) => {}
             }));
@@ -908,7 +1191,7 @@ pub(crate) fn search(
     if stop.load(Relaxed) {
         return;
     }
-    for (common, all) in std::mem::take(&mut *lock(&gone)) {
+    for (common, all) in into_inner(gone) {
         let (old, new): (Vec<_>, Vec<_>) =
             all.into_iter().partition(|one| one.days >= QUIET_DAYS && one.head.is_some());
         [(old, true), (new, false)]
@@ -916,8 +1199,8 @@ pub(crate) fn search(
             .filter(|(list, _)| !list.is_empty())
             .for_each(|(list, ticked)| found(of_entries(&common, list, ticked)));
     }
-    for (common, mut list) in std::mem::take(&mut *lock(&stay)) {
-        list.sort_by(|a, b| a.0.cmp(&b.0));
+    for (common, mut list) in into_inner(stay) {
+        list.sort_by(|a, b| a.pair.folder.cmp(&b.pair.folder));
         found(of_kept(&common, &list));
     }
 }
@@ -970,8 +1253,12 @@ fn entries(repositories: &[PathBuf]) -> (Vec<PathBuf>, Moved) {
 
 /// `3.1 GB`, in both languages
 fn size(bytes: u64) -> (String, String) {
-    let mb = bytes as f64 / f64::from(1 << 20);
-    let text = if mb >= 1000.0 { format!("{:.1} GB", mb / 1024.0) } else { format!("{:.0} MB", mb.ceil()) };
+    let text = match bytes as f64 / f64::from(1 << 20) {
+        mb if mb < 1.0 => return ("weniger als 1 MB".to_owned(), "less than 1 MB".to_owned()),
+        mb if mb < 10.0 => format!("{mb:.1} MB"),
+        mb if mb < 1000.0 => format!("{mb:.0} MB"),
+        mb => format!("{:.1} GB", mb / 1024.0),
+    };
     (text.replace('.', ","), text)
 }
 
@@ -989,13 +1276,18 @@ fn list(names: &[String]) -> (String, String) {
     }
 }
 
+/// The path, when it means nothing but itself between quotes in any terminal
+fn plain(path: &Path) -> Option<&str> {
+    let is_plain = |c: char| c.is_alphanumeric() || " -_./\\:+#@,=()".contains(c);
+    path.to_str().filter(|text| text.chars().all(is_plain))
+}
+
 /// How to get the worktree back. Without the command when somebody could have hidden another one in a name: people copy
 /// this into a terminal.
 fn command(pair: &Pair, head: &Head) -> Option<String> {
-    let folder = pair.folder.to_str()?;
+    let folder = plain(&pair.folder)?;
     let plain = |text: &str| text.chars().all(|c| c.is_alphanumeric() || "-_./+#@,=".contains(c));
-    let is_plain = |c: char| c.is_alphanumeric() || " -_./\\:+#@,=()".contains(c);
-    let safe = folder.chars().all(is_plain) && head.branch.as_deref().is_none_or(|b| plain(b) && !b.starts_with('-'));
+    let safe = head.branch.as_deref().is_none_or(|b| plain(b) && !b.starts_with('-'));
     safe.then(|| match &head.branch {
         Some(branch) => format!("git worktree add \"{folder}\" {branch}"),
         None => format!("git worktree add --detach \"{folder}\" {}", head.commit),
@@ -1003,7 +1295,7 @@ fn command(pair: &Pair, head: &Head) -> Option<String> {
 }
 
 fn of_tree(one: &Checked) -> Finding {
-    let Checked { pair, work, days, own, missing, size: Size { bytes, count, built, rest }, .. } = one;
+    let Checked { pair, work, days, own, missing, notes, .. } = one;
     let place = pair.folder.display();
     let project = owner(&pair.common).unwrap_or_default();
     let branch = one.head.as_ref().and_then(|head| head.branch.as_deref());
@@ -1035,11 +1327,11 @@ fn of_tree(one: &Checked) -> Finding {
             &format!("Nobody has worked on it for {days} days."),
         )
     });
-    let is_temp = cfg!(windows) && places::temp_root(&pair.folder);
-    // Everything has one place in the list. Build folders have their own finding, and so has the temp folder.
-    let counted = if is_temp { 0 } else { (*rest).min(*bytes) };
-    let ((all_de, all_en), (built_de, built_en)) = (size(*bytes), size(*built));
-    what.push(if *built > 0 {
+    // Everything has one place in the list, and build folders have their own finding.
+    let bytes: u64 = one.bytes.iter().sum();
+    let (built, counted) = (bytes - one.bytes[SOURCES], bytes - one.bytes[OFFERED]);
+    let ((all_de, all_en), (built_de, built_en)) = (size(bytes), size(built));
+    what.push(if built >= 1 << 20 {
         t(
             &format!("Der Ordner belegt {all_de}, davon {built_de} in Build-Ordnern."),
             &format!("The folder takes {all_en}, {built_en} of it in build folders."),
@@ -1047,17 +1339,13 @@ fn of_tree(one: &Checked) -> Finding {
     } else {
         t(&format!("Der Ordner belegt {all_de}."), &format!("The folder takes {all_en}."))
     });
-    if is_temp {
-        what.push(t(
-            "Er liegt bei den temporären Dateien, seine Größe zählt dort schon mit.",
-            "It lies among the temporary files, and its size already counts there.",
-        ));
-    } else if counted < *bytes {
+    if counted < bytes {
         what.push(t(
             "Die Build-Ordner stehen auch einzeln in der Liste, deshalb zählt hier nur der Rest.",
             "The build folders are in the list on their own as well, so only the rest counts here.",
         ));
     }
+    what.extend(notes.iter().cloned());
     let mut after = vec![match branch {
         Some(_) => t("Der Branch bleibt mit allen Commits.", "The branch stays with all its commits."),
         None => {
@@ -1067,7 +1355,7 @@ fn of_tree(one: &Checked) -> Finding {
     if !own.is_empty() {
         let (de, en) = list(own);
         what.push(t(&format!("Nur hier liegen: {de}."), &format!("Only here are: {en}.")));
-        after.push(if one.bin.is_empty() {
+        after.push(if one.steps.first().is_none_or(Vec::is_empty) {
             t("Das ist danach weg.", "They are gone afterwards.")
         } else {
             t(
@@ -1092,14 +1380,12 @@ fn of_tree(one: &Checked) -> Finding {
             &format!("All {missing} files of the repository are missing here already, the repository still has them."),
         ));
     }
-    let risk = if own.is_empty() && *missing == 0 { Risk::Costs } else { Risk::Touchy };
-    let tree = Worktree { entry: pair.entry.clone(), folder: pair.folder.clone(), gone: false, own: own.clone() };
-    let plan = Plan::Worktrees(vec![tree]);
+    let risk = if own.is_empty() && notes.is_empty() && *missing == 0 { Risk::Costs } else { Risk::Touchy };
+    let plan = Plan::Worktrees(vec![one.plan()]);
     let id = format!("worktree:{}", key(&pair.folder));
     let title = Text::same(pair.title());
-    let mut finding = Finding::new(&id, Area::Developer, risk, title, join(&what), join(&after), plan);
-    finding.admin = places::needs_admin(&pair.folder) || places::needs_admin(&pair.entry);
-    finding.measured(counted, *count, vec![Part::new(place.to_string(), counted)])
+    let finding = Finding::new(&id, Area::Developer, risk, title, join(&what), join(&after), plan);
+    finding.measured(counted, one.count, vec![Part::new(place.to_string(), counted)])
 }
 
 fn of_entries(common: &Path, mut list: Vec<Checked>, ticked: bool) -> Finding {
@@ -1116,13 +1402,15 @@ fn of_entries(common: &Path, mut list: Vec<Checked>, ticked: bool) -> Finding {
         ),
     };
     let mut what = vec![t(
-        "Einträge von Git für Arbeitskopien, deren Ordner es nicht mehr gibt.",
-        "Entries of Git for working copies whose folders are gone.",
+        "Einträge von Git für Arbeitskopien, deren Ordner es nicht mehr gibt oder die leer sind.",
+        "Entries of Git for working copies whose folders are gone or empty.",
     )];
     if list.iter().any(|one| one.head.is_none()) {
         what.push(t(
-            "Git ist nicht installiert, deshalb ließ sich nicht prüfen, ob etwas ohne Commit vorgemerkt war.",
-            "Git is not installed, so nobody could check whether something was staged without a commit.",
+            "Git ist nicht installiert oder darf nicht gefragt werden, weil The Cleaner Adminrechte hat. Deshalb ließ sich \
+             nicht prüfen, ob etwas ohne Commit vorgemerkt war.",
+            "Git is not installed, or cannot be asked because The Cleaner has administrator rights. So nobody could check \
+             whether something was staged without a commit.",
         ));
     }
     let after = t(
@@ -1130,47 +1418,81 @@ fn of_entries(common: &Path, mut list: Vec<Checked>, ticked: bool) -> Finding {
         "The branches stay, and can be checked out anywhere again.",
     );
     let parts = list.iter().map(|one| Part::new(one.pair.folder.display().to_string(), 0)).collect();
-    let admin = list.iter().any(|one| places::needs_admin(&one.pair.entry));
     let count = list.len() as u64;
-    let gone = |one: Checked| Worktree { entry: one.pair.entry, folder: one.pair.folder, gone: true, own: Vec::new() };
-    let plan = Plan::Worktrees(list.into_iter().map(gone).collect());
+    let plan = Plan::Worktrees(list.iter().map(Checked::plan).collect());
     let id = format!("worktree:{}#{}", key(common), if ticked { "gone" } else { "gone-lately" });
     let mut finding = Finding::new(&id, Area::Developer, Risk::Safe, title, join(&what), after, plan);
-    (finding.ticked, finding.admin) = (ticked, admin);
+    finding.ticked = ticked;
     finding.measured(0, count, parts)
 }
 
+impl Checked {
+    fn plan(&self) -> Worktree {
+        let Self { pair, own, newest, .. } = self;
+        let (entry, folder) = (pair.entry.clone(), pair.folder.clone());
+        Worktree { entry, folder, gone: pair.gone, own: own.clone(), newest: *newest }
+    }
+}
+
 /// One line for each project about what was seen and not offered.
-fn of_kept(common: &Path, list: &[(String, Text)]) -> Finding {
+fn of_kept(common: &Path, list: &[Kept]) -> Finding {
     let project = owner(common).unwrap_or_default();
-    let lines = |pick: fn(&Text) -> &String, more: &str| {
-        let mut lines: Vec<String> =
-            list.iter().take(NAMES).map(|(name, why)| format!("{name}: {}.", pick(why))).collect();
-        lines.extend(list.len().checked_sub(NAMES + 1).map(|rest| format!("{} {more}", rest + 1)));
-        lines.join(" ")
-    };
+    let name = |one: &Kept| one.pair.folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let title = match list {
-        [(name, _)] => t(&format!("{project}, Worktree {name} bleibt"), &format!("{project}, worktree {name} stays")),
+        [one] => {
+            let name = name(one);
+            t(&format!("{project}, Worktree {name} bleibt"), &format!("{project}, worktree {name} stays"))
+        }
         _ => t(
             &format!("{project}, {} Worktrees bleiben", list.len()),
             &format!("{project}, {} worktrees stay", list.len()),
         ),
     };
-    super::hint(
-        &format!("worktree:{}#stays", key(common)),
-        title,
-        t(
-            &format!(
-                "Lange nicht benutzt, aber hier könnte etwas verloren gehen. {}",
-                lines(|text| &text.de, "weitere.")
-            ),
-            &format!("Not used for long, but something could get lost here. {}", lines(|text| &text.en, "more.")),
-        ),
-        t(
+    let mut what = vec![t(
+        "Lange nicht benutzt, aber hier könnte etwas verloren gehen.",
+        "Not used for long, but something could get lost here.",
+    )];
+    what.extend(list.iter().take(NAMES).map(|one| {
+        let (name, why) = (name(one), &one.no.why);
+        let (de, en) = if one.pair.gone { (", nur noch der Eintrag", ", only the entry is left") } else { ("", "") };
+        t(&format!("{name}{de}: {}.", why.de), &format!("{name}{en}: {}.", why.en))
+    }));
+    if let Some(more @ 1..) = list.len().checked_sub(NAMES) {
+        what.push(t(
+            &format!("{more} weitere, alle Ordner sind einzeln aufgeführt."),
+            &format!("{more} more, all folders are listed one by one."),
+        ));
+    }
+    let mut after = Vec::new();
+    if list.iter().any(|one| !one.pair.gone) {
+        after.push(t(
             "Bringen Sie zu Ende, was dort liegt, oder entfernen Sie die Arbeitskopie selbst.",
             "Finish what is there, or remove the working copy yourself.",
-        ),
-    )
+        ));
+    }
+    if list.iter().any(|one| one.pair.gone) {
+        after.push(t(
+            "Wo nur noch der Eintrag da ist: Haben Sie den Ordner verschoben, verbindet ihn dort „git worktree repair“ \
+             wieder. Sonst entfernt im Projekt „git worktree prune“ den Eintrag, und was darin steckt, ist weg.",
+            "Where only the entry is left: if you moved the folder, “git worktree repair” in it connects both again. \
+             Otherwise “git worktree prune” in the project removes the entry, and what is in it is lost.",
+        ));
+    }
+    after.extend(list.iter().filter(|one| one.pair.gone).take(NAMES).filter_map(|one| {
+        let (entry, saves) = (plain(&one.pair.entry)?, one.no.saves?);
+        let (name, command) = (name(one), format!("git --git-dir=\"{entry}\" {saves}"));
+        Some(t(
+            &format!("Vorher sichern lässt es sich für {name} mit: {command}"),
+            &format!("Before that, this saves it for {name}: {command}"),
+        ))
+    }));
+    let parts = list.iter().map(|one| Part::new(one.pair.folder.display().to_string(), 0)).collect();
+    let hint = super::hint(&format!("worktree:{}#stays", key(common)), title, join(&what), join(&after));
+    Finding { parts, ..hint }
+}
+
+fn into_inner<T>(mutex: Mutex<T>) -> T {
+    mutex.into_inner().unwrap_or_else(|e| e.into_inner())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1228,10 +1550,26 @@ mod tests {
             "local|filter.x.clean\nrun me|",
             "worktree|filter.lfs.smudge\ngit-lfs smudge -- %f; run me|",
             "global|filter.a=b.clean\nx|",
-            "local|core.attributesfile\n//server/share/x|",
         ] {
             assert_eq!(off(bad), None, "{bad}");
         }
+        // On Linux that is a folder like any other. Where servers are there, `paths` knows.
+        let far = off("local|core.attributesfile\n//server/share/x|");
+        assert_eq!(far, if cfg!(windows) { None } else { Some(vec![]) });
+    }
+
+    /// Its settings belong to somebody who does not have these rights.
+    #[test]
+    fn git_is_never_asked_with_administrator_rights() {
+        let cx = Context::default();
+        assert!(Git::with_rights(&cx, true).is_none() && Git::with_rights(&cx, false).is_some());
+    }
+
+    #[test]
+    fn sizes_are_not_rounded_up() {
+        let en = |bytes| size(bytes).1;
+        assert_eq!([241, 1_079_728, 29 << 20].map(en), ["less than 1 MB", "1.0 MB", "29 MB"]);
+        assert_eq!(size(7 << 29).0, "3,5 GB");
     }
 
     /// People copy it into a terminal.

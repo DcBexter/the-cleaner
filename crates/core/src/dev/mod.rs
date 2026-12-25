@@ -36,7 +36,7 @@ pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
         // Which versions are still needed is only known when every project was seen.
         projects::find(cx, &used, found, &|pins| {
             thread::scope(|scope| {
-                scope.spawn(|| worktrees::find(cx, &pins.repositories, &pins.built, found));
+                scope.spawn(|| worktrees::find(cx, used(), &pins.repositories, &pins.built, found));
                 versions::find(cx, pins, used(), found);
             });
         });
@@ -84,7 +84,7 @@ mod test {
             std::thread::scope(|scope| {
                 // To compare: how long does everything take without them?
                 if std::env::var_os("WITHOUT_WORKTREES").is_none() {
-                    scope.spawn(|| super::worktrees::find(&cx, &pins.repositories, &pins.built, &found));
+                    scope.spawn(|| super::worktrees::find(&cx, &used, &pins.repositories, &pins.built, &found));
                 }
                 super::versions::find(&cx, pins, &used, &found);
             });

@@ -169,8 +169,19 @@ fn measure<'a>(cx: &Context, project: &'a Project, part: &'a Part, now: i64) -> 
             &format!("In {place} lies “{en}”{and}. The build does not seem to have made it, it is gone afterwards."),
         ));
     }
-    if part.maybe_program {
+    let more = self::notes(part);
+    if !more.is_empty() {
         risk = Risk::Touchy;
+        notes.extend(more);
+    }
+    Some(Measured { part, set, risk, bytes, count, newest, notes })
+}
+
+/// Why this build folder is touchy, whatever files are in it.
+pub(super) fn notes(part: &Part) -> Vec<Text> {
+    let place = part.folder.display();
+    let mut notes = Vec::new();
+    if part.maybe_program {
         notes.push(t(
             &format!(
                 "Bei {place} deutet nichts auf eigene Entwicklung hin (kein Git, kein Editor). Gehört der Ordner \
@@ -184,9 +195,8 @@ fn measure<'a>(cx: &Context, project: &'a Project, part: &'a Part, now: i64) -> 
     }
     // `terraform workspace select` is only written down here.
     let workspace = read(&part.folder.join("environment")).unwrap_or_default();
-    if rule.title == "Terraform" && !["", "default"].contains(&workspace.trim()) {
+    if part.rule.title == "Terraform" && !["", "default"].contains(&workspace.trim()) {
         let workspace = workspace.trim();
-        risk = Risk::Touchy;
         notes.push(t(
             &format!(
                 "In {place} ist der Workspace „{workspace}“ gewählt. Danach gilt „default“, \
@@ -198,7 +208,16 @@ fn measure<'a>(cx: &Context, project: &'a Project, part: &'a Part, now: i64) -> 
             ),
         ));
     }
-    Some(Measured { part, set, risk, bytes, count, newest, notes })
+    notes
+}
+
+/// Something starts by itself from here, or whenever somebody types its name.
+pub(super) fn leads_to(place: &Path) -> Text {
+    let place = place.display();
+    t(
+        &format!("Der Suchpfad, ein Dienst, eine Aufgabe oder eine Verknüpfung führt nach {place}."),
+        &format!("The search path, a service, a task or a shortcut leads to {place}."),
+    )
 }
 
 /// One finding for each risk: what comes back by itself must not wait for a decision about the rest.
@@ -234,11 +253,7 @@ pub(super) fn findings(cx: &Context, project: &Project, used: &Used, now: i64) -
         let mut what = vec![what(risk, &mine), root_of(project), since(days)];
         let led: Vec<_> = mine.iter().filter(|part| used.leads_to(&key(&part.part.folder))).collect();
         if let Some(part) = led.first() {
-            let place = part.part.folder.display();
-            what.push(t(
-                &format!("Der Suchpfad, ein Dienst, eine Aufgabe oder eine Verknüpfung führt nach {place}."),
-                &format!("The search path, a service, a task or a shortcut leads to {place}."),
-            ));
+            what.push(leads_to(&part.part.folder));
         }
         let unsure = mine.iter().any(|part| !part.part.untracked);
         if unsure {

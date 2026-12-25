@@ -483,6 +483,8 @@ pub(crate) struct Worktree {
     pub gone: bool,
     /// Files that lie only there. The user was told their names.
     pub own: Vec<String>,
+    /// The last change of a file in it, in Unix seconds
+    pub newest: i64,
 }
 
 /// What `sweep` carries out. Nobody outside of this crate can build one.

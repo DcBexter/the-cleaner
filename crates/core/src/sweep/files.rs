@@ -32,6 +32,9 @@ pub(crate) struct Measured {
 pub(crate) const LOCK: &str = if cfg!(windows) { "lockfile" } else { "SingletonLock" };
 pub(crate) const STATE: &str = "Local State";
 
+/// So many kinds [`measure_split`] tells apart.
+pub(crate) const KINDS: usize = 3;
+
 /// The way every source measures: bytes and number of the files that `sweep` would delete. A file that several sets
 /// take counts once, for the first of them. The bytes of a file with several names count when all of them go.
 /// When the search is cancelled there is nothing.
@@ -48,14 +51,26 @@ pub(crate) fn measure_watched(
     stop: &AtomicBool,
     each: &(dyn Fn(&Entry) + Sync),
 ) -> Option<(FileSet, u64, u64)> {
+    let (set, bytes, count) = measure_split(set, now, stop, each, &|_| 0)?;
+    Some((set, bytes.iter().sum(), count))
+}
+
+/// The same, with the bytes by kind. A file with several names counts once here too, so the kinds add up to the whole.
+pub(crate) fn measure_split(
+    set: FileSet,
+    now: i64,
+    stop: &AtomicBool,
+    each: &(dyn Fn(&Entry) + Sync),
+    kind: &(dyn Fn(&Entry) -> usize + Sync),
+) -> Option<(FileSet, [u64; KINDS], u64)> {
     let places = places::now();
     let work = Work::new(&places, context::is_elevated(), now);
     let (_, real) = work.open(&set).ok()??;
     let names = Names::default();
-    let (mut bytes, count, _) = work.measure(&real, &[], &names, stop, each);
+    let (mut bytes, count, _) = work.measure(&real, &[], &names, stop, each, kind);
     // As in `measure_all`: a file with several names turned up late.
     if names.guessed() {
-        (bytes, ..) = work.measure(&real, &[], &Names::exact(), stop, &|_| {});
+        (bytes, ..) = work.measure(&real, &[], &Names::exact(), stop, &|_| {}, kind);
     }
     (!stop.load(Relaxed)).then_some((FileSet { folder: set.folder, ..real }, bytes, count))
 }
@@ -79,11 +94,13 @@ struct Work<'a> {
     /// The recycle bin only takes paths. With administrator rights that is only safe where nobody else can exchange a
     /// folder on the way. The answers of [`Work::closed`], asked for only with these rights.
     closed: RwLock<HashMap<PathBuf, (bool, bool)>>,
+    /// The answers of [`Work::in_copy`]
+    copies: RwLock<HashMap<PathBuf, bool>>,
 }
 
 impl<'a> Work<'a> {
     fn new(places: &'a Places, elevated: bool, now: i64) -> Self {
-        Self { places, elevated, now, closed: RwLock::default() }
+        Self { places, elevated, now, closed: RwLock::default(), copies: RwLock::default() }
     }
 
     /// Does this file go with this set? The one question for measuring and for deleting. `set` comes from
@@ -119,6 +136,23 @@ impl<'a> Work<'a> {
         answer
     }
 
+    /// Tools put working copies of Git among the temporary files, and age says nothing about whether somebody still needs
+    /// what is in there. A finished worktree is a finding of its own, and so are build folders.
+    fn spares_copies(&self, set: &FileSet) -> bool {
+        set.built.is_none() && self.places.meets_temp(set)
+    }
+
+    /// Lies this folder in a working copy, below `top`? Every folder is asked about once.
+    fn in_copy(&self, top: &Path, folder: &Path) -> bool {
+        if let Some(known) = self.copies.read().unwrap_or_else(|e| e.into_inner()).get(folder) {
+            return *known;
+        }
+        let answer =
+            (folder != top && folder.parent().is_some_and(|above| self.in_copy(top, above))) || is_copy(folder);
+        self.copies.write().unwrap_or_else(|e| e.into_inner()).insert(folder.to_path_buf(), answer);
+        answer
+    }
+
     fn measure_all(&self, sets: Vec<FileSet>, stop: &AtomicBool) -> Measured {
         let names = Names::default();
         let found = self.measure_each(sets.clone(), &names, stop);
@@ -131,7 +165,7 @@ impl<'a> Work<'a> {
         let mut before: Vec<FileSet> = Vec::new();
         for set in sets {
             let Ok(Some((_, real))) = self.open(&set) else { continue };
-            let (bytes, count, locks) = self.measure(&real, &before, names, stop, &|_| {});
+            let ([bytes, ..], count, locks) = self.measure(&real, &before, names, stop, &|_| {}, &|_| 0);
             if stop.load(Relaxed) {
                 return Measured::default();
             }
@@ -150,7 +184,8 @@ impl<'a> Work<'a> {
 
     /// Bytes and number of the files `set` takes and none of `before` does, in one walk. Large folders are read by
     /// several threads. All sets come from [`Work::open`]. With `stop` it ends early, and the numbers mean nothing.
-    /// On the way the locks of all programs show whose data lies below, and `each` sees every entry.
+    /// On the way the locks of all programs show whose data lies below, and `each` sees every entry. `kind` says where the
+    /// bytes of a file count.
     fn measure(
         &self,
         set: &FileSet,
@@ -158,31 +193,39 @@ impl<'a> Work<'a> {
         names: &Names,
         stop: &AtomicBool,
         each: &(dyn Fn(&Entry) + Sync),
-    ) -> (u64, u64, Vec<PathBuf>) {
+        kind: &(dyn Fn(&Entry) -> usize + Sync),
+    ) -> ([u64; KINDS], u64, Vec<PathBuf>) {
         // Almost always empty, so nothing is asked for every file.
         let before: Vec<_> =
             before.iter().filter(|b| b.folder.starts_with(&set.folder) || set.folder.starts_with(&b.folder)).collect();
-        let (bytes, count) = (AtomicU64::new(0), AtomicU64::new(0));
+        let (bytes, count): ([AtomicU64; KINDS], _) = (Default::default(), AtomicU64::new(0));
         let locks = Mutex::new(Vec::new());
         // In a temp folder lie the leftovers of many programs, and one that runs must not hold up all of them.
         let is_temp = self.places.temp_root(&set.folder);
+        let spares = self.spares_copies(set);
+        if spares && is_copy(&set.folder) {
+            return Default::default();
+        }
         files::walk(&set.folder, &|entry: &Entry| {
             if stop.load(Relaxed) {
                 return Go::Stop;
             }
             each(entry);
+            if spares && entry.is_folder && is_copy(&entry.folder.join(entry.name)) {
+                return Go::Over;
+            }
             if self.takes(set, entry)
                 && !before.iter().any(|b| entry.folder.starts_with(&b.folder) && self.takes(b, entry))
             {
                 count.fetch_add(1, Relaxed);
-                bytes.fetch_add(names.freed(entry), Relaxed);
+                bytes[kind(entry)].fetch_add(names.freed(entry), Relaxed);
             }
             if !is_temp && entry.name == STATE {
                 lock(&locks).push(entry.folder.join(LOCK));
             }
             if entry.is_folder && !set.deep { Go::Over } else { Go::Into }
         });
-        (bytes.into_inner(), count.into_inner(), locks.into_inner().unwrap_or_else(|e| e.into_inner()))
+        (bytes.map(AtomicU64::into_inner), count.into_inner(), locks.into_inner().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Opens the folder of a set and asks `places` twice: about the folder as it was named and about the place where the
@@ -256,8 +299,15 @@ impl<'a> Work<'a> {
         // Asked before anything in it changes
         let itself = set.whole && set.rested(touched(&set.folder), self.now);
         let all_reached = AtomicBool::new(true);
+        let spares = self.spares_copies(set);
 
         let which = |entry: &Entry| {
+            if spares
+                && (self.in_copy(&set.folder, entry.folder)
+                    || (entry.is_folder && self.in_copy(&set.folder, &entry.folder.join(entry.name))))
+            {
+                return false;
+            }
             if entry.is_link {
                 return set.whole && set.fits(entry, self.now);
             }
@@ -287,6 +337,11 @@ impl<'a> Work<'a> {
         }
         (gone, all_reached.into_inner())
     }
+}
+
+/// A working copy of Git, or a worktree of one
+fn is_copy(folder: &Path) -> bool {
+    fs::symlink_metadata(folder.join(".git")).is_ok()
 }
 
 /// Keeps count of files with several names (hard links). Their bytes are free once the last name is gone, and some names
@@ -641,6 +696,27 @@ mod tests {
         assert!(!root.join("empty").exists() && !root.join("sub").join("deep").exists(), "old and empty");
     }
 
+    /// However old: nobody can tell whether something in it has no commit yet.
+    #[test]
+    fn working_copies_in_temp_folders_stay() {
+        let (_dir, root) = tree();
+        for (name, text) in [("sub/.git", "gitdir: x"), ("main/.git/HEAD", "x"), ("main/a/b.txt", "x")] {
+            fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            fs::write(root.join(name), text).unwrap();
+        }
+        fs::create_dir_all(root.join("main/a/empty")).unwrap();
+        let sets = [FileSet { whole: true, ..all(&root) }];
+        let places = Places::of(Asked { temp: vec![root.clone()], ..Asked::default() });
+        assert_eq!(measure_in(&places, false, sets.to_vec()).count, 2);
+        let gone = clean_in(&places, false, &sets, &Progress::new());
+        assert_eq!((gone.count, gone.open), (2, None));
+        assert!(root.join("sub/deep/d.txt").is_file() && root.join("main/.git/HEAD").is_file());
+        assert!(root.join("main/a/empty").is_dir() && !root.join("a.log").exists() && !root.join("empty").exists());
+        // A rule may also name the copy itself. Anywhere else such a folder is what the rule says it is.
+        assert_eq!(measure_in(&places, false, vec![all(&root.join("main"))]).count, 0);
+        assert_eq!(measure_in(&Places::default(), false, vec![all(&root.join("main"))]).count, 2);
+    }
+
     #[test]
     fn what_was_unpacked_just_now_is_young_whatever_its_date_says() {
         let (_dir, root) = tree();
@@ -943,7 +1019,7 @@ mod tests {
             let (names, progress, cx) = (Names::default(), Progress::new(), Context::default());
             cx.watch(&progress);
             let count = std::thread::scope(|scope| {
-                let measuring = scope.spawn(|| work.measure(&set, &[], &names, &cx.stop(), &|_| {}).1);
+                let measuring = scope.spawn(|| work.measure(&set, &[], &names, &cx.stop(), &|_| {}, &|_| 0).1);
                 while names.small.load(Relaxed) == 0 && !measuring.is_finished() {
                     std::hint::spin_loop();
                 }
