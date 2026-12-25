@@ -115,6 +115,7 @@ fn systemctl(user: bool, args: &[&str]) -> Option<String> {
 /// A unit as `systemctl show` describes it.
 type Shown<'a> = HashMap<&'a str, &'a str>;
 
+const KINDS: &str = "--type=service,timer,socket,path";
 const PROPERTIES: &str = "--property=Id,Names,Description,LoadState,ActiveState,SubState,UnitFileState,ControlGroup,\
                           RequiredBy,RequisiteOf,BoundBy,ExecStart,Before,WantedBy,FragmentPath,DropInPaths";
 
@@ -150,22 +151,53 @@ const ONLY_HELPS: &[&str] = &[
     "logrotate.timer",
 ];
 
+/// The units worth asking about, and which services run. `systemctl list-unit-files` knows this too, but takes over half
+/// a second, longer than everything else together. So the files are read here: what can be switched has an [Install]
+/// section. Links are other names of a unit, or block one.
+fn names(user: bool) -> Option<(HashSet<String>, HashSet<String>)> {
+    #[derive(Deserialize)]
+    struct Loaded {
+        unit: String,
+        active: String,
+        sub: String,
+    }
+    let loaded = systemctl(user, &["list-units", "--all", KINDS, "--output=json"])?;
+    let loaded: Vec<Loaded> = serde_json::from_str(&loaded).ok()?;
+    let running: HashSet<String> =
+        loaded.iter().filter(|one| runs(&one.unit, &one.active, &one.sub)).map(|one| one.unit.clone()).collect();
+    // Units made from a template (`x@y.service`) have no file of their own.
+    let copies = loaded.into_iter().map(|one| one.unit).filter(|name| name.contains('@'));
+
+    let folders = systemctl(user, &["show", "--property=UnitPath"])?;
+    let folders = folders.trim().strip_prefix("UnitPath=")?.split_whitespace();
+    let files = folders.flat_map(|folder| fs::read_dir(folder).into_iter().flatten().flatten());
+    let files = files.filter(|file| file.file_type().is_ok_and(|kind| kind.is_file()));
+    let switchable = files.filter_map(|file| {
+        let name = file.file_name().into_string().ok()?;
+        let is_unit = [".service", ".timer", ".socket", ".path"].iter().any(|end| name.ends_with(end));
+        let wanted = is_unit
+            && !name.contains("@.")
+            && String::from_utf8_lossy(&read_entry(&file.path())?).contains("[Install]");
+        wanted.then_some(name)
+    });
+    Some((switchable.chain(copies).chain(running.iter().cloned()).collect(), running))
+}
+
+fn runs(id: &str, active: &str, sub: &str) -> bool {
+    id.ends_with(".service")
+        && matches!(active, "active" | "activating" | "reloading" | "deactivating")
+        // A service that did its work and only remembers it
+        && sub != "exited"
+}
+
 /// Reports the units of one manager and gives back the cgroups of those that run.
 fn units(user: bool, makers: &Makers, found: &(dyn Fn(Item) + Sync)) -> Vec<String> {
-    #[derive(Deserialize)]
-    struct File {
-        unit_file: String,
-        state: String,
-    }
-    // `show` with a pattern only knows what is loaded. What is off and rests has to be named.
-    let files = systemctl(user, &["list-unit-files", "--type=service,timer,socket,path", "--output=json"]);
-    let files: Vec<File> = files.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-    let mut args = vec!["show", PROPERTIES, "--", "*.service", "*.timer", "*.socket", "*.path"];
-    let switchable = files.iter().filter(|file| matches!(file.state.as_str(), "enabled" | "disabled"));
-    args.extend(switchable.map(|file| file.unit_file.as_str()).filter(|name| !name.contains("@.")));
+    let Some((names, running)) = names(user).filter(|(names, _)| !names.is_empty()) else { return Vec::new() };
+    let mut args = vec!["show", PROPERTIES, "--"];
+    args.extend(names.iter().map(String::as_str));
     let Some(text) = systemctl(user, &args) else { return Vec::new() };
     let mut groups = Vec::new();
-    for (mut item, file, group) in items_of(&text, user) {
+    for (mut item, file, group) in items_of(&text, user, &running) {
         item.publisher = makers.of(&file);
         let Some(group) = group else {
             found(item);
@@ -178,24 +210,18 @@ fn units(user: bool, makers: &Makers, found: &(dyn Fn(Item) + Sync)) -> Vec<Stri
 }
 
 /// Reads the answer of `systemctl show`: the entries worth showing, each with its file and the cgroup when it runs.
-fn items_of(text: &str, user: bool) -> Vec<(Item, PathBuf, Option<String>)> {
+fn items_of(text: &str, user: bool, running: &HashSet<String>) -> Vec<(Item, PathBuf, Option<String>)> {
     // Blocks of `Key=value`, an empty line between them. Units named twice come twice.
     let shown = text.split("\n\n").map(|block| block.lines().filter_map(|l| l.split_once('=')).collect::<Shown>());
     let units: BTreeMap<&str, Shown> = shown.filter_map(|unit| Some((*unit.get("Id")?, unit))).collect();
     let field = |unit: &Shown, name: &str| unit.get(name).copied().unwrap_or_default().to_owned();
-    let runs = |unit: &Shown| {
-        field(unit, "Id").ends_with(".service")
-            && matches!(field(unit, "ActiveState").as_str(), "active" | "activating" | "reloading" | "deactivating")
-            // A service that did its work and only remembers it
-            && field(unit, "SubState") != "exited"
-    };
     let mut out = Vec::new();
     for (id, unit) in &units {
         let state = field(unit, "UnitFileState");
         let switchable = matches!(state.as_str(), "enabled" | "disabled");
         // The manager of a user contains everything that user runs, and autostart files are listed on their own.
         let container = ["user@", "user-runtime-dir@"].iter().any(|start| id.starts_with(start));
-        let shown = field(unit, "LoadState") == "loaded" && (switchable || runs(unit));
+        let shown = field(unit, "LoadState") == "loaded" && (switchable || running.contains(*id));
         if !shown || container || id.ends_with("@autostart.service") {
             continue;
         }
@@ -224,9 +250,13 @@ fn items_of(text: &str, user: bool) -> Vec<(Item, PathBuf, Option<String>)> {
         item.path = program.map(PathBuf::from);
         item.program = id.split(['.', '@']).next().map(str::to_lowercase);
         item.on = !matches!(state.as_str(), "disabled" | "transient" | "");
-        item.running = runs(unit);
+        item.running = running.contains(*id);
         item.admin = !user;
-        if item.advice == Advice::Keep && state == "disabled" {
+        let early = ["Before", "WantedBy", "RequiredBy"]
+            .iter()
+            .any(|when| field(unit, when).split_whitespace().any(|target| FOUNDATION.contains(&target)));
+        let unknown = rule.is_none() && !user && early;
+        if state == "disabled" && (unknown || item.advice == Advice::Keep) {
             item.locked = None;
             if !ONLY_HELPS.contains(id) {
                 (item.advice, item.why) = (Advice::Unknown, None);
@@ -235,11 +265,7 @@ fn items_of(text: &str, user: bool) -> Vec<(Item, PathBuf, Option<String>)> {
                     "Is off on this computer, maybe on purpose. So The Cleaner does not switch it on.",
                 ));
             }
-        }
-        let early = ["Before", "WantedBy", "RequiredBy"]
-            .iter()
-            .any(|when| field(unit, when).split_whitespace().any(|target| FOUNDATION.contains(&target)));
-        if rule.is_none() && !user && early {
+        } else if unknown {
             item.advice = Advice::Keep;
             item.locked = Some(t(
                 "Startet vor dem Netz oder den Laufwerken. Ohne ihn ist der Computer nach dem Neustart vielleicht \
@@ -247,13 +273,21 @@ fn items_of(text: &str, user: bool) -> Vec<(Item, PathBuf, Option<String>)> {
                 "Starts before the network or the drives. Without it the computer may be out of reach after the restart.",
             ));
         }
+        if state == "disabled" && item.advice == Advice::Off {
+            item.locked =
+                Some(t("Ist schon aus, mehr ist nicht nötig.", "Is off already, there is nothing left to do."));
+        }
         let needed: Vec<String> =
             ["RequiredBy", "RequisiteOf", "BoundBy"].iter().map(|name| field(unit, name)).collect();
         let needed_by: Vec<&str> = needed
             .iter()
             .flat_map(|names| names.split_whitespace())
-            // Targets are only milestones of the start. What is not in this list cannot be judged, so it counts.
-            .filter(|other| !other.ends_with(".target") && units.get(other).is_none_or(&runs))
+            // Targets are only milestones of the start. Drives and the like are not in this list and count.
+            .filter(|other| {
+                let kind = other.rsplit('.').next().unwrap_or_default();
+                !matches!(kind, "target" | "socket" | "timer" | "path")
+                    && (kind != "service" || running.contains(*other))
+            })
             .collect();
         if item.locked.is_none() {
             item.locked = lock(&state, item.on, &needed_by);
@@ -659,6 +693,10 @@ fn openrc(cx: &Context, processes: &[Process], taken: &mut HashSet<u32>, found: 
     let names = |folder: &Path| -> HashSet<String> {
         cx.listing(folder).iter().map(|entry| entry.name.to_string_lossy().into_owned()).collect()
     };
+    // The package may be there without being in charge.
+    if !Path::new("/run/openrc").is_dir() {
+        return;
+    }
     let levels = Path::new("/etc/runlevels");
     let on: HashSet<String> = names(levels).iter().flat_map(|level| names(&levels.join(level))).collect();
     let started = names(Path::new("/run/openrc/started"));
@@ -674,6 +712,10 @@ fn openrc(cx: &Context, processes: &[Process], taken: &mut HashSet<u32>, found: 
 
 /// runit: a link to a folder in /etc/sv means that it starts by itself. `runsv` looks after each one.
 fn runit(cx: &Context, processes: &[Process], taken: &mut HashSet<u32>, found: &dyn Fn(Item)) {
+    // Packages of Debian bring their folders along, also where systemd is in charge.
+    if !Path::new("/run/runit").is_dir() {
+        return;
+    }
     let on = cx.listing(Path::new("/var/service"));
     let watchers: HashMap<String, u32> = processes
         .iter()
@@ -714,7 +756,10 @@ mod tests {
 
     #[test]
     fn units_are_read_and_locked_with_a_reason() {
-        let items = items_of(SHOWN, false);
+        let running = ["cups.service", "helper.service"].map(String::from).into();
+        let items = items_of(SHOWN, false, &running);
+        assert!(runs("a.service", "active", "running") && !runs("a.service", "active", "exited"));
+        assert!(!runs("a.service", "inactive", "dead") && !runs("a.socket", "active", "running"));
         let names: Vec<&str> = items.iter().filter_map(|(item, ..)| item.id.rsplit(':').next()).collect();
         assert_eq!(names, ["base.service", "cups.service", "fstrim.timer", "helper.service", "quiet.service"]);
         let one = |name: &str| {
@@ -755,15 +800,19 @@ mod tests {
             on("zfs-mount.service", ""),
             unit("ssh.service", "UnitFileState=disabled"),
             unit("fstrim.timer", "UnitFileState=disabled"),
+            unit("netz-y.service", "UnitFileState=disabled\nBefore=network.target"),
+            unit("debug-shell.service", "UnitFileState=disabled"),
         ]
         .concat();
-        let items = items_of(&text, false);
+        let items = items_of(&text, false, &HashSet::new());
         let one = |id: &str| &items.iter().find(|(item, ..)| item.id.ends_with(&format!(":{id}"))).unwrap().0;
         for id in ["netz-x.service", "daten-x.service", "wicked.service", "zfs-mount.service"] {
             assert!(one(id).advice == Advice::Keep && one(id).locked.is_some(), "{id}");
         }
         assert!(one("app-x.service").advice == Advice::Unknown && one("app-x.service").locked.is_none());
-        assert!(one("ssh.service").locked.is_some(), "one click must not let others in");
+        for id in ["ssh.service", "netz-y.service", "debug-shell.service"] {
+            assert!(one(id).locked.is_some(), "{id}: one click must not let others in");
+        }
         assert!(one("fstrim.timer").locked.is_none());
     }
 
@@ -780,7 +829,7 @@ mod tests {
             on("pipewire-z.service", "/usr/lib/systemd/user/z", "/usr/bin/z", &format!("DropInPaths={home}/z.conf")),
         ]
         .concat();
-        let kept = items_of(&text, true).into_iter().filter(|(item, ..)| item.locked.is_some());
+        let kept = items_of(&text, true, &HashSet::new()).into_iter().filter(|(item, ..)| item.locked.is_some());
         let kept: Vec<String> = kept.map(|(item, ..)| item.id).collect();
         assert_eq!(kept, ["background:service:user:pipewire.service"]);
         assert!(!is_of_system(Path::new("/usr/../home/x")) && !is_of_system(Path::new("/usrx")));

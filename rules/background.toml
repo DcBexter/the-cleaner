@@ -5818,9 +5818,8 @@ source = "https://www.freedesktop.org/software/systemd/man/latest/systemd-networ
 match = "hypervkvpd.service"
 os = "linux"
 kind = "service"
-advice = "optional"
-what = ["Hyper-V Datenaustausch", "Hyper-V KVP"]
-why = ["Nötig nur in Hyper-V-Gästen.", "Needed only in Hyper-V guests."]
+advice = "keep"
+what = ["Verbindet diesen virtuellen Computer mit seinem Host", "Connects this virtual computer with its host"]
 source = "https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/"
 
 [[entry]]
@@ -7343,6 +7342,315 @@ kind = "service"
 advice = "keep"
 what = ["Virenschutz und Überwachung", "Virus protection and monitoring"]
 source = "https://www.eset.com"
+
+[[entry]]
+match = "debug-shell.service"
+os = "linux"
+kind = "service"
+advice = "off"
+what = ["Offener Zugang ohne Kennwort, für die Fehlersuche beim Hochfahren", "Open access without a password, for finding errors at the start"]
+why = ["Wer an Tastatur und Bildschirm sitzt, kann damit alles auf dem Computer ändern.", "Whoever sits at keyboard and screen can change everything on the computer with it."]
+source = "https://www.freedesktop.org/software/systemd/man/latest/systemd-debug-generator.html"
+
+[[entry]]
+match = "sysstat.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Zeichnet auf, wie beschäftigt der Computer ist", "Records how busy the computer is"]
+why = ["Nötig nur, wenn Sie diese Zahlen später ansehen.", "Needed only if you look at these numbers later."]
+source = "https://github.com/sysstat/sysstat"
+
+[[entry]]
+match = "dmesg.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Hebt die Meldungen vom Hochfahren auf", "Keeps the messages of the start"]
+why = ["Nützlich nur bei der Fehlersuche.", "Useful only for finding errors."]
+source = "https://launchpad.net/ubuntu/+source/util-linux"
+
+[[entry]]
+match = "php*-fpm.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["PHP für Webserver", "PHP for web servers"]
+why = ["Nötig nur, wenn Sie Webseiten mit PHP auf diesem Computer betreiben.", "Needed only if you run websites with PHP on this computer."]
+source = "https://www.php.net/manual/en/install.fpm.php"
+
+[[entry]]
+match = "exim4.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Verschickt E-Mails von diesem Computer", "Sends e-mails from this computer"]
+why = ["Nötig nur, wenn Programme auf diesem Computer selbst E-Mails verschicken.", "Needed only if programs on this computer send e-mails themselves."]
+source = "https://www.exim.org"
+
+[[entry]]
+match = "rsync.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Gibt Ordner zum Abgleichen im Netz frei", "Shares folders for syncing over the network"]
+why = ["Nötig nur, wenn andere Computer hier Dateien abholen. Das Programm rsync geht auch ohne ihn.", "Needed only if other computers fetch files here. The program rsync works without it."]
+source = "https://rsync.samba.org"
+
+[[entry]]
+match = "podman.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Container mit Podman", "Containers with Podman"]
+why = ["Nötig nur, wenn Sie Container mit Podman benutzen.", "Needed only if you use containers with Podman."]
+source = "https://podman.io"
+
+[[entry]]
+match = "podman-auto-update.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Container mit Podman", "Containers with Podman"]
+why = ["Nötig nur, wenn Sie Container mit Podman benutzen.", "Needed only if you use containers with Podman."]
+source = "https://podman.io"
+
+[[entry]]
+match = "podman-clean-transient.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Container mit Podman", "Containers with Podman"]
+why = ["Nötig nur, wenn Sie Container mit Podman benutzen.", "Needed only if you use containers with Podman."]
+source = "https://podman.io"
+
+[[entry]]
+match = "podman-auto-update.timer"
+os = "linux"
+kind = "timer"
+advice = "optional"
+what = ["Aktualisiert Container von Podman", "Updates containers of Podman"]
+why = ["Nötig nur, wenn Sie Container mit Podman benutzen.", "Needed only if you use containers with Podman."]
+source = "https://podman.io"
+
+[[entry]]
+match = "lxd-installer.socket"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Installiert LXD, wenn jemand den Befehl aufruft", "Installs LXD when somebody uses the command"]
+why = ["Nötig nur, wenn Sie Container mit LXD benutzen.", "Needed only if you use containers with LXD."]
+source = "https://documentation.ubuntu.com/lxd/"
+
+[[entry]]
+match = "apport-autoreport.path"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Sammelt Berichte über Abstürze", "Collects reports about crashes"]
+why = ["Nötig nur, wenn Sie Abstürze an Ubuntu melden.", "Needed only if you report crashes to Ubuntu."]
+source = "https://wiki.ubuntu.com/Apport"
+
+[[entry]]
+match = "apport-forward.socket"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Sammelt Berichte über Abstürze", "Collects reports about crashes"]
+why = ["Nötig nur, wenn Sie Abstürze an Ubuntu melden.", "Needed only if you report crashes to Ubuntu."]
+source = "https://wiki.ubuntu.com/Apport"
+
+[[entry]]
+match = "hv-*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Verbindet diesen virtuellen Computer mit seinem Host", "Connects this virtual computer with its host"]
+source = "https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/"
+
+[[entry]]
+match = "hyperv*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Verbindet diesen virtuellen Computer mit seinem Host", "Connects this virtual computer with its host"]
+source = "https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/"
+
+[[entry]]
+match = "vgauth.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Verbindet diesen virtuellen Computer mit seinem Host", "Connects this virtual computer with its host"]
+source = "https://github.com/vmware/open-vm-tools"
+
+[[entry]]
+match = "secureboot-db.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Hält den Schutz beim Hochfahren aktuell (Secure Boot)", "Keeps the protection of the start up to date (Secure Boot)"]
+source = "https://wiki.ubuntu.com/UEFI/SecureBoot"
+
+[[entry]]
+match = "tpm-udev.*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Richtet den Sicherheitschip ein (TPM)", "Sets up the security chip (TPM)"]
+source = "https://github.com/tpm2-software/tpm2-tss"
+
+[[entry]]
+match = "ca-certificates.*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Hält die Liste vertrauenswürdiger Zertifikate aktuell", "Keeps the list of trusted certificates up to date"]
+source = "https://github.com/openSUSE/ca-certificates"
+
+[[entry]]
+match = "grub-*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Merkt sich, ob das Hochfahren geklappt hat", "Remembers whether the start worked"]
+source = "https://www.gnu.org/software/grub/"
+
+[[entry]]
+match = "grub2-*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Merkt sich, ob das Hochfahren geklappt hat", "Remembers whether the start worked"]
+source = "https://www.gnu.org/software/grub/"
+
+[[entry]]
+match = "console-setup.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Tastatur und Schrift ohne Oberfläche", "Keyboard and font without a desktop"]
+source = "https://wiki.debian.org/Keyboard"
+
+[[entry]]
+match = "keyboard-setup.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Tastatur und Schrift ohne Oberfläche", "Keyboard and font without a desktop"]
+source = "https://wiki.debian.org/Keyboard"
+
+[[entry]]
+match = "kbdsettings.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Tastatur und Schrift ohne Oberfläche", "Keyboard and font without a desktop"]
+source = "https://wiki.debian.org/Keyboard"
+
+[[entry]]
+match = "console-getty.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Anmeldung ohne Oberfläche", "Sign-in without a desktop"]
+source = "https://www.freedesktop.org/software/systemd/man/latest/systemd-getty-generator.html"
+
+[[entry]]
+match = "rpmdb-rebuild.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Repariert die Liste der installierten Pakete", "Repairs the list of installed packages"]
+source = "https://rpm.org"
+
+[[entry]]
+match = "packagekit-offline-update.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Installiert größere Updates beim Neustart", "Installs larger updates at the restart"]
+source = "https://www.freedesktop.org/software/PackageKit/"
+
+[[entry]]
+match = "dnf5-offline-transaction.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Installiert größere Updates beim Neustart", "Installs larger updates at the restart"]
+source = "https://dnf5.readthedocs.io"
+
+[[entry]]
+match = "ssh-host-keys-migration.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Zugang aus der Ferne (SSH)", "Access from afar (SSH)"]
+source = "https://www.openssh.com"
+
+[[entry]]
+match = "e2scrub_reap.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Räumt nach der Prüfung von Laufwerken auf", "Tidies up after checking drives"]
+source = "https://github.com/tytso/e2fsprogs"
+
+[[entry]]
+match = "snapd.*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Teile von Snap, der Paketverwaltung von Ubuntu", "Parts of Snap, the package manager of Ubuntu"]
+source = "https://snapcraft.io/docs"
+
+[[entry]]
+match = "ua-reboot-cmds.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Sicherheitsupdates mit Ubuntu Pro", "Security updates with Ubuntu Pro"]
+source = "https://ubuntu.com/pro"
+
+[[entry]]
+match = "ubuntu-advantage.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Sicherheitsupdates mit Ubuntu Pro", "Security updates with Ubuntu Pro"]
+source = "https://ubuntu.com/pro"
+
+[[entry]]
+match = "haveged.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Liefert Zufallszahlen für Verschlüsselung", "Provides random numbers for encryption"]
+source = "https://github.com/jirka-h/haveged"
+
+[[entry]]
+match = "pollinate.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Liefert Zufallszahlen für Verschlüsselung", "Provides random numbers for encryption"]
+source = "https://launchpad.net/pollinate"
+
+[[entry]]
+match = "ua-timer.timer"
+os = "linux"
+kind = "timer"
+advice = "keep"
+what = ["Sicherheitsupdates mit Ubuntu Pro", "Security updates with Ubuntu Pro"]
+source = "https://ubuntu.com/pro"
+
+[[entry]]
+match = "phpsessionclean.timer"
+os = "linux"
+kind = "timer"
+advice = "keep"
+what = ["Löscht alte Sitzungen von PHP", "Deletes old sessions of PHP"]
+source = "https://www.php.net/manual/en/session.configuration.php"
 
 # Linux: Timer
 

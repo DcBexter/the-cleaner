@@ -273,13 +273,6 @@ mod tests {
         let shown = item(&service, None, &[], 0, false, same);
         assert!(!shown.on && shown.locked.is_none());
         assert_eq!(shown.what.unwrap().en, "Does things. Starts only when Windows or a program needs it.");
-        assert!(
-            crate::background::switch(&item(&service, None, &[], 0, false, same), true)
-                .unwrap()
-                .what
-                .en
-                .contains("every start")
-        );
         // Nobody needs it, so nobody is offered to let it start always.
         service.name = "RpcLocator".into();
         assert!(item(&service, None, &[], 0, false, same).locked.is_some());

@@ -38,7 +38,8 @@ impl Makers {
                     found = from_rpm(&new);
                 }
                 lock(&KNOWN).extend(new.into_iter().map(|file| {
-                    let maker = found.remove(plain(&file.to_string_lossy()));
+                    // Two of the paths may mean the same file.
+                    let maker = found.get(plain(&file.to_string_lossy())).cloned();
                     (file, maker)
                 }));
                 *lock(&done.0) = true;

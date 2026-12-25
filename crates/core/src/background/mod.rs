@@ -249,14 +249,17 @@ mod tests {
 
     #[test]
     fn the_finding_can_be_undone_and_asks_for_rights() {
-        let mut item = Item::new(Kind::Task, r"\Surely not here", Text::same("x"));
+        let mut item = Item::new(Kind::Service, "x", Text::same("x"));
+        item.id = format!("{DEMO}x");
         (item.on, item.admin) = (true, true);
-        if cfg!(windows) {
-            let finding = switch(&item, false).unwrap();
-            assert!(finding.admin && !finding.ticked && finding.id == item.id);
-            assert_eq!(finding.way_back(), crate::finding::WayBack::History);
-        }
+        let finding = switch(&item, false).unwrap();
+        assert!(finding.admin && !finding.ticked && finding.id == item.id);
+        assert_eq!(finding.way_back(), crate::finding::WayBack::History);
+        assert!(switch(&item, true).is_none(), "already so");
+        item.on = false;
+        // It may never have started by itself before, so not "again".
+        assert_eq!(switch(&item, true).unwrap().what.en, "Then starts with every start of the computer");
         item.locked = Some(of_the_system());
-        assert!(switch(&item, false).is_none(), "locked");
+        assert!(switch(&item, true).is_none(), "locked");
     }
 }
