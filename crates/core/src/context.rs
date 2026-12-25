@@ -26,14 +26,26 @@ pub struct Context {
     running: OnceLock<HashSet<String>>,
 }
 
+/// Somebody else than the one who runs this program: on Windows his token, on Linux the number of his account.
+#[cfg(windows)]
+pub(crate) type User = std::os::windows::io::OwnedHandle;
+#[cfg(unix)]
+pub(crate) type User = libc::uid_t;
+
 /// Only in the helper with administrator rights, see [`act_for`].
-static OF_THE_USER: OnceLock<HashMap<String, String>> = OnceLock::new();
+static CALLER: OnceLock<(User, HashMap<String, String>)> = OnceLock::new();
 
 /// From now on every context knows these variables instead of the environment, and no others. The helper with
-/// administrator rights says here whose folders count; what it starts gets the environment of the helper itself.
-/// Once, before the first context. On Windows with names in upper case.
-pub(crate) fn act_for(vars: HashMap<String, String>) {
-    let _ = OF_THE_USER.set(vars);
+/// administrator rights says here for whom it works and whose folders count; what it starts gets the environment of the
+/// helper itself. Once, before the first context. On Windows with names in upper case.
+pub(crate) fn act_for(user: User, vars: HashMap<String, String>) {
+    let _ = CALLER.set((user, vars));
+}
+
+/// For whom the helper works. A source that asks what "the user" may do has to ask about this one: the helper itself may
+/// do everything. `None` in every other process, there it is the process itself.
+pub(crate) fn caller() -> Option<&'static User> {
+    CALLER.get().map(|(user, _)| user)
 }
 
 impl Context {
@@ -62,10 +74,10 @@ impl Context {
         let mut vars = self.vars.lock().unwrap_or_else(|e| e.into_inner());
         vars.entry(name.to_owned())
             .or_insert_with(|| {
-                let value = match OF_THE_USER.get() {
+                let value = match CALLER.get() {
                     // Windows does not care about the case, the names there are kept in upper case.
-                    Some(known) if cfg!(windows) => known.get(&name.to_uppercase()).cloned(),
-                    Some(known) => known.get(name).cloned(),
+                    Some((_, known)) if cfg!(windows) => known.get(&name.to_uppercase()).cloned(),
+                    Some((_, known)) => known.get(name).cloned(),
                     None => std::env::var(name).ok(),
                 };
                 value.filter(|v| !v.is_empty())

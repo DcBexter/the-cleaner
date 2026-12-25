@@ -3,6 +3,7 @@
 
 use super::{ARGS, Every};
 use crate::context::Context;
+use crate::elevate;
 use crate::journal;
 use crate::run::{self, Limits, Output};
 use crate::text::{Text, t};
@@ -14,18 +15,30 @@ const SERVICE: &str = "the-cleaner.service";
 const TIMER: &str = "the-cleaner.timer";
 /// The end of our line in the crontab
 const MARK: &str = " # the-cleaner";
-const WEEK: (&str, &str) = ("Mon 12:00", "0 12 * * 1 ");
-const MONTH: (&str, &str) = ("*-*-01 12:00", "0 12 1 * * ");
+/// For systemd the date. cron asks every day whether the last run is so many minutes ago, an hour less than 7 or 30 days
+/// so that a slow start does not cost a day.
+const WEEK: (&str, u32) = ("Mon 12:00", 7 * 24 * 60 - 60);
+const MONTH: (&str, u32) = ("*-*-01 12:00", 30 * 24 * 60 - 60);
 
-pub(super) fn current(program: &Path) -> Option<Every> {
+pub(super) fn program() -> Result<PathBuf, Text> {
+    elevate::program(elevate::CLI)
+}
+
+pub(super) fn current() -> Option<Every> {
     let cx = Context::new();
-    units(&cx).and_then(|units| timer_of(&units, program)).or_else(|| line_of(&crontab().ok()??, program))
+    let from_cron = || line_of(&crontab().ok()??).filter(|_| stamp(&cx).is_some_and(|stamp| stamp.is_file()));
+    let found = units(&cx).and_then(|units| timer_of(&units)).or_else(from_cron);
+    found.filter(|(program, _)| program.is_file()).map(|(_, every)| every)
 }
 
 pub(super) fn set(program: &Path, every: Every) -> Result<(), Text> {
-    // systemd takes no program with one of these in its path.
-    let text = program.to_str().filter(|text| !text.contains(|c: char| c.is_control() || "\"'\\".contains(c)));
-    let text = text.ok_or_else(|| t("Dieser Pfad geht nicht im Zeitplan", "This path does not work in a schedule"))?;
+    // systemd takes no program with one of these in its path, and in the crontab they would end the quotes.
+    let plain = |path: &Path| {
+        let text = path.to_str().filter(|text| !text.contains(|c: char| c.is_control() || "\"'\\".contains(c)));
+        let why = || t("Dieser Pfad geht nicht im Zeitplan", "This path does not work in a schedule");
+        text.map(str::to_owned).ok_or_else(why)
+    };
+    let text = &plain(program)?;
     let cx = Context::new();
     if let Some(units) = units(&cx).filter(|_| systemctl(&["show", "--property=Version"]).is_ok()) {
         // Only one of the two, otherwise it would run twice.
@@ -41,7 +54,11 @@ pub(super) fn set(program: &Path, every: Every) -> Result<(), Text> {
     if let Some(units) = units(&cx) {
         remove_timer(&units)?;
     }
-    write_crontab(&cx, &format!("{}{}", without_line(&old), line(text, every)))
+    let stamp = stamp(&cx).ok_or_else(|| t("Kein Ort zum Schreiben", "No place to write"))?;
+    let line = line(text, &plain(&stamp)?, every);
+    // The first run is due when this time has passed once, as with systemd.
+    journal::replace_file(&stamp, b"").map_err(failed)?;
+    write_crontab(&cx, &format!("{}{line}", without_line(&old)))
 }
 
 pub(super) fn remove() -> Result<(), Text> {
@@ -84,20 +101,23 @@ fn units(cx: &Context) -> Option<PathBuf> {
 }
 
 /// Reads the files instead of asking `systemctl`, that is at once. The link is what makes a timer start.
-fn timer_of(units: &Path, program: &Path) -> Option<Every> {
+fn timer_of(units: &Path) -> Option<(PathBuf, Every)> {
     std::fs::symlink_metadata(units.join("timers.target.wants").join(TIMER)).ok()?;
     let service = std::fs::read_to_string(units.join(SERVICE)).ok()?;
-    if !service.contains(&format!("\n{}\n", exec(program.to_str()?))) {
-        return None;
-    }
+    let program = service.lines().find_map(|line| line.strip_prefix(EXEC)?.strip_suffix(ARGS)?.strip_suffix("\" "))?;
+    let program = program.replace("%%", "%").into();
     let timer = std::fs::read_to_string(units.join(TIMER)).ok()?;
     let when = timer.lines().find_map(|line| line.strip_prefix("OnCalendar="))?;
-    [(WEEK.0, Every::Week), (MONTH.0, Every::Month)].into_iter().find(|(text, _)| *text == when).map(|(_, every)| every)
+    [(WEEK.0, Every::Week), (MONTH.0, Every::Month)]
+        .into_iter()
+        .find(|(text, _)| *text == when)
+        .map(|(_, every)| (program, every))
 }
 
 fn set_timer(units: &Path, program: &str, every: Every) -> Result<(), Text> {
     let when = if every == Every::Week { WEEK.0 } else { MONTH.0 };
-    journal::replace_file(&units.join(SERVICE), service(program).as_bytes()).map_err(failed)?;
+    let plugged_in = AC_POWER.into_iter().find(|program| Path::new(program).is_file());
+    journal::replace_file(&units.join(SERVICE), service(program, plugged_in).as_bytes()).map_err(failed)?;
     journal::replace_file(&units.join(TIMER), timer(when).as_bytes()).map_err(failed)?;
     // `restart`, so a timer that runs already takes over the new time.
     let done = systemctl(&["daemon-reload"])
@@ -118,6 +138,8 @@ fn remove_timer(units: &Path) -> Result<(), Text> {
     // Without a running systemd of the user the files are all there is, and they go below. What is left of the link
     // then goes too, it would lead nowhere.
     let _ = systemctl(&["disable", "--now", TIMER]);
+    // The time of the last run: found again after months, it would start a run at once to catch up.
+    let _ = systemctl(&["clean", "--what=state", TIMER]);
     for file in files.iter().chain([&link]) {
         journal::drop_file(file).map_err(failed)?;
     }
@@ -125,19 +147,22 @@ fn remove_timer(units: &Path) -> Result<(), Text> {
     Ok(())
 }
 
-/// The `:` in front leaves `$` alone, and the quotes have to go around it. `%` would be a specifier of systemd.
-fn exec(program: &str) -> String {
-    format!("ExecStart=\":{}\" {ARGS}", program.replace('%', "%%"))
-}
+/// The `:` leaves `$` alone, and the `-` makes every end of ours a good one: only the question before it may fail. The
+/// quotes have to go around both.
+const EXEC: &str = "ExecStart=\"-:";
+/// Ends with 0 when the computer is plugged in or has no battery. Older versions of systemd keep it elsewhere.
+const AC_POWER: [&str; 2] = ["/usr/bin/systemd-ac-power", "/usr/lib/systemd/systemd-ac-power"];
 
-// ponytail: On battery this run is left out and the next one comes at the next date. Trying again until the cable is
-// in would need a unit that fails and restarts.
-fn service(program: &str) -> String {
+/// On battery the start fails and is tried again every hour. A condition of systemd would leave the run out until the
+/// next date, a month later when it comes to the worst.
+fn service(program: &str, plugged_in: Option<&str>) -> String {
+    // `%` would be a specifier of systemd.
     let path = program.replace('%', "%%");
+    let wait = plugged_in.map(|by| format!("ExecStartPre={by}\nRestart=on-failure\nRestartSec=1h\n"));
     format!(
-        "[Unit]\nDescription=The Cleaner\nConditionACPower=true\nConditionFileIsExecutable={path}\n\n\
-         [Service]\nType=oneshot\n{}\nTimeoutStartSec=1h\nNice=19\nIOSchedulingClass=idle\n",
-        exec(program)
+        "[Unit]\nDescription=The Cleaner\nConditionFileIsExecutable={path}\n\n\
+         [Service]\nType=oneshot\n{}{EXEC}{path}\" {ARGS}\nTimeoutStartSec=1h\nNice=19\nIOSchedulingClass=idle\n",
+        wait.unwrap_or_default()
     )
 }
 
@@ -184,10 +209,17 @@ fn write_crontab(cx: &Context, text: &str) -> Result<(), Text> {
 }
 
 fn remove_line(cx: &Context) -> Result<(), Text> {
-    match crontab()? {
-        Some(old) if old.lines().any(is_ours) => write_crontab(cx, &without_line(&old)),
-        _ => Ok(()),
+    if let Some(old) = crontab()?
+        && old.lines().any(is_ours)
+    {
+        write_crontab(cx, &without_line(&old))?;
     }
+    stamp(cx).map_or(Ok(()), |stamp| journal::drop_file(&stamp).map_err(failed))
+}
+
+/// An empty file, as old as the last run that cron started
+fn stamp(cx: &Context) -> Option<PathBuf> {
+    Some(journal::Journal::default_dir(cx)?.join("last-schedule"))
 }
 
 fn is_ours(line: &str) -> bool {
@@ -199,43 +231,51 @@ fn without_line(crontab: &str) -> String {
     crontab.lines().filter(|line| !is_ours(line)).map(|line| format!("{line}\n")).collect()
 }
 
-/// The command as a shell reads it. cron starts one in any case, and `%` would be a new line for it.
-fn command(program: &str) -> String {
-    format!("'{program}' {ARGS} >/dev/null 2>&1{MARK}").replace('%', r"\%")
+const PROGRAM: &str = "-exec '";
+
+/// cron knows neither a missed run nor a battery. So it asks every noon: is the computer plugged in, and is the last run
+/// long enough ago? Then `find` starts ours, and when that went well the time counts anew. Otherwise the next day is as
+/// good. The power supplies of a mouse or a phone have other names than `A…`.
+///
+/// In quotes as a shell reads it, cron starts one in any case. `%` would be a new line for it.
+fn line(program: &str, stamp: &str, every: Every) -> String {
+    let minutes = if every == Every::Week { WEEK.1 } else { MONTH.1 };
+    let command = format!(
+        "/usr/bin/grep -sqx 0 /sys/class/power_supply/A*/online || \
+         /usr/bin/find '{stamp}' -mmin +{minutes} {PROGRAM}{program}' {ARGS} \\; -exec /usr/bin/touch '{{}}' \\; \
+         >/dev/null 2>&1{MARK}\n"
+    );
+    format!("0 12 * * * {}", command.replace('%', r"\%"))
 }
 
-// ponytail: cron does not catch up on a run that was missed while the computer was off, and does not know about
-// batteries. Only computers without systemd get here.
-fn line(program: &str, every: Every) -> String {
-    let when = if every == Every::Week { WEEK.1 } else { MONTH.1 };
-    format!("{when}{}\n", command(program))
-}
-
-fn line_of(crontab: &str, program: &Path) -> Option<Every> {
-    let command = command(program.to_str()?);
-    [(WEEK.1, Every::Week), (MONTH.1, Every::Month)]
-        .into_iter()
-        .find(|(when, _)| crontab.lines().any(|line| line.strip_prefix(when) == Some(command.as_str())))
-        .map(|(_, every)| every)
+fn line_of(crontab: &str) -> Option<(PathBuf, Every)> {
+    let line = crontab.lines().find(|line| is_ours(line))?;
+    let program = line.split_once(PROGRAM)?.1.split_once('\'')?.0.replace(r"\%", "%").into();
+    let has = |minutes: u32| line.contains(&format!(" -mmin +{minutes} "));
+    let every = if has(WEEK.1) { Every::Week } else { has(MONTH.1).then_some(Every::Month)? };
+    Some((program, every))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const PROGRAM: &str = "/opt/100% $HOME/the-cleaner-cli";
+    const OURS: &str = "/opt/100% $HOME/the-cleaner-cli";
+    const STAMP: &str = "/home/100% me/last";
 
     #[test]
     fn a_line_comes_and_goes_and_the_rest_stays() {
         let old = "# mine\nMAILTO=me\n5 4 * * * /usr/bin/true # the-cleaner";
         for every in [Every::Week, Every::Month] {
-            let new = format!("{old}\n{}", line(PROGRAM, every));
-            assert_eq!(line_of(&new, Path::new(PROGRAM)), Some(every));
-            assert_eq!(line_of(&new, Path::new("/usr/bin/the-cleaner-cli")), None);
+            let new = format!("{old}\n{}", line(OURS, STAMP, every));
+            assert_eq!(line_of(&new), Some((OURS.into(), every)));
             assert_eq!(without_line(&new), format!("{old}\n"));
         }
-        assert_eq!(line_of(old, Path::new(PROGRAM)), None);
-        assert!(command(PROGRAM).starts_with(r"'/opt/100\% $HOME/the-cleaner-cli' clean"), "{}", command(PROGRAM));
+        assert_eq!(line_of(old), None);
+        let line = line(OURS, STAMP, Every::Week);
+        assert!(
+            line.contains(r"find '/home/100\% me/last' -mmin +10020 -exec '/opt/100\% $HOME/the-cleaner-cli' clean")
+        );
         assert!(set(Path::new("/opt/it's/the-cleaner-cli"), Every::Week).is_err(), "before anything is changed");
     }
 
@@ -243,14 +283,16 @@ mod tests {
     fn a_timer_is_read_from_its_files() {
         let dir = tempfile::tempdir().unwrap();
         let units = dir.path();
-        let program = Path::new(PROGRAM);
-        journal::write_fixture(&units.join(SERVICE), &service(PROGRAM));
-        journal::write_fixture(&units.join(TIMER), &timer(MONTH.0));
-        assert_eq!(timer_of(units, program), None, "not switched on");
-        journal::replace_file(&units.join("timers.target.wants").join(TIMER), b"").unwrap();
-        assert_eq!(timer_of(units, program), Some(Every::Month));
-        assert_eq!(timer_of(units, Path::new("/usr/bin/the-cleaner-cli")), None);
-        assert!(service(PROGRAM).contains(r#"ExecStart=":/opt/100%% $HOME/the-cleaner-cli" clean --yes"#));
+        for ac in [None, Some(AC_POWER[0])] {
+            journal::write_fixture(&units.join(SERVICE), &service(OURS, ac));
+            journal::write_fixture(&units.join(TIMER), &timer(MONTH.0));
+            assert_eq!(timer_of(units), None, "not switched on");
+            let link = units.join("timers.target.wants").join(TIMER);
+            journal::replace_file(&link, b"").unwrap();
+            assert_eq!(timer_of(units), Some((OURS.into(), Every::Month)));
+            journal::drop_file(&link).unwrap();
+        }
+        assert!(service(OURS, None).contains(r#"ExecStart="-:/opt/100%% $HOME/the-cleaner-cli" clean --yes"#));
     }
 
     /// Only on the runners of GitHub: the real crontab, then the timer.
@@ -268,15 +310,24 @@ mod tests {
         }
         let before = crontab().unwrap().expect("cron");
         let text = program.to_str().unwrap();
+        let stamp = &folder.join("100% stamp");
+        journal::write_fixture(stamp, "");
         for every in [Every::Week, Every::Month] {
             let old = crontab().unwrap().unwrap();
-            let new = format!("{}{}", without_line(&old), line(text, every));
+            let new = format!("{}{}", without_line(&old), line(text, stamp.to_str().unwrap(), every));
             write_crontab(&Context::new(), &new).unwrap();
             assert_eq!(crontab().unwrap().unwrap(), new);
-            assert_eq!(line_of(&new, program), Some(every));
+            assert_eq!(line_of(&new), Some((program.clone(), every)));
         }
-        // As cron hands it to the shell
-        assert!(start("/bin/sh", &["-c", &command(text).replace(r"\%", "%")]).unwrap().success());
+        // As cron hands it to the shell, right after a run, a week later, and when ours fails
+        let age = || stamp.metadata().unwrap().modified().unwrap().elapsed().unwrap().as_secs() / (24 * 60 * 60);
+        for (program, days, after) in [(text, 6, 6), (text, 7, 0), ("/usr/bin/false", 9, 9)] {
+            let old = format!("{days} days ago");
+            assert!(start("/usr/bin/touch", &["-d", &old, stamp.to_str().unwrap()]).unwrap().success());
+            let line = line(program, stamp.to_str().unwrap(), Every::Week).replace(r"\%", "%");
+            start("/bin/sh", &["-c", line.strip_prefix("0 12 * * * ").unwrap()]).unwrap();
+            assert_eq!(age(), after, "{days} days after the last run");
+        }
 
         // Where systemd works, the line moves over to it.
         // SAFETY: getuid takes nothing and cannot fail.
@@ -284,10 +335,10 @@ mod tests {
         let with_systemd = std::env::var("XDG_RUNTIME_DIR").is_ok_and(|dir| dir == place);
         for every in [Every::Week, Every::Month] {
             set(program, every).unwrap();
-            assert_eq!(current(program), Some(every));
+            assert_eq!(current(), Some(every));
             // Only one of the two, never both.
-            let timer = units(&Context::new()).and_then(|units| timer_of(&units, program));
-            let line = line_of(&crontab().unwrap().unwrap(), program);
+            let timer = units(&Context::new()).and_then(|units| timer_of(&units));
+            let line = line_of(&crontab().unwrap().unwrap());
             assert_eq!((timer.is_some(), line.is_some()), (with_systemd, !with_systemd));
             if with_systemd {
                 systemctl(&["is-active", TIMER]).unwrap();
@@ -297,6 +348,17 @@ mod tests {
                 assert!(shown.contains("ConditionResult=yes") && shown.contains("Result=success"), "{shown}");
                 assert!(!shown.contains("ExecMainPID=0"), "{shown}");
             }
+        }
+        if with_systemd {
+            // On battery: `false` says so. Then it waits for the next try instead of the next date.
+            let place = units(&Context::new()).unwrap().join(SERVICE);
+            journal::replace_file(&place, service(text, Some("/usr/bin/false")).as_bytes()).unwrap();
+            systemctl(&["daemon-reload"]).unwrap();
+            assert!(systemctl(&["start", SERVICE]).is_err());
+            let shown = start("/usr/bin/systemctl", &["--user", "show", "--property=SubState,ExecStart", SERVICE]);
+            let shown = shown.unwrap().stdout;
+            assert!(shown.contains("SubState=auto-restart"), "{shown}");
+            systemctl(&["stop", SERVICE]).unwrap();
         }
         if !with_systemd {
             // A job without a session. Its own systemd has to be started first, then all of this again with it. The
@@ -316,7 +378,10 @@ mod tests {
             assert!(again.success(), "{}", again.stdout);
         }
         remove().unwrap();
-        assert_eq!(current(program), None);
+        assert_eq!(current(), None);
+        let times = Path::new(&std::env::var("HOME").unwrap()).join(".local/share/systemd/timers");
+        assert!(!times.join("stamp-the-cleaner.timer").exists(), "the time of the last run");
+        assert!(!super::stamp(&Context::new()).unwrap().exists());
         assert_eq!(crontab().unwrap().unwrap(), without_line(&before));
         remove().unwrap();
     }

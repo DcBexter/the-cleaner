@@ -223,6 +223,36 @@ fn level(set: &FileSet, folder: &Path, now: i64) -> (Vec<Hit>, Vec<PathBuf>) {
     (hits, below)
 }
 
+/// May this thread delete in this folder? Windows and Linux are asked, nothing is changed. Only asked here, because the
+/// open call for it belongs here.
+#[cfg(windows)]
+pub(crate) fn may_delete_in(folder: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    use windows::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
+    // The files in a folder inherit its rights. Whoever may delete the folder may delete them, and nobody is promised
+    // more: a single file with other rights is reported when it stays.
+    let opened = fs::OpenOptions::new()
+        .access_mode(DELETE.0)
+        .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+        .open(folder);
+    match opened {
+        Ok(_) => true,
+        // The rights are checked first. In use by somebody else means that they were enough.
+        Err(e) => e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32),
+    }
+}
+
+/// May this thread delete in this folder? Windows and Linux are asked, nothing is changed.
+#[cfg(unix)]
+pub(crate) fn may_delete_in(folder: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else { return false };
+    // AT_EACCESS: with the rights that count for deleting too, and that the helper changes to ask for its caller.
+    // SAFETY: the text ends with NUL and lives through the call.
+    unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::W_OK | libc::X_OK, libc::AT_EACCESS) == 0 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,6 +316,16 @@ mod tests {
         }
         let outcome = clean(&[FileSet::all(root.clone(), Way::ForGood)], &Progress::new());
         assert!(outcome.count == 0 || !places::temp_root(&root));
+    }
+
+    #[test]
+    fn asking_for_the_right_to_delete_changes_nothing() {
+        let (_dir, root) = tree();
+        assert!(may_delete_in(&root.join("empty")) && root.join("empty").is_dir());
+        assert!(!may_delete_in(&root.join("missing")));
+        if !context::is_elevated() {
+            assert!(!may_delete_in(Path::new(if cfg!(windows) { r"C:\Windows" } else { "/usr" })));
+        }
     }
 
     #[test]

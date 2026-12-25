@@ -5,9 +5,10 @@
 //! The helper takes the folders of the user from the token of the process that asked. Its own environment would come
 //! from the registry of whoever said yes, where every program of that user can write.
 
-use super::{CLI, Link, lost};
-use crate::context;
+use super::{CLI, Link, WINDOW, closed_folder, lost, no_rights};
+use crate::context::{self, User};
 use crate::run::{self, RunError};
+use crate::sweep::rights;
 use crate::text::{Text, t};
 use std::collections::HashMap;
 use std::ffi::{OsString, c_void};
@@ -16,17 +17,16 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_CANCELLED, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE,
     HLOCAL, LocalFree, WAIT_OBJECT_0,
 };
-use windows::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
+use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows::Win32::Security::{
-    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ACCESS_MASK, TOKEN_DUPLICATE,
-    TOKEN_IMPERSONATE, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    GetTokenInformation, ImpersonateLoggedOnUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ACCESS_MASK,
+    TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_IMPERSONATE, TOKEN_QUERY, TokenElevation,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING,
@@ -38,6 +38,7 @@ use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
     PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
+use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetProcessId, INFINITE, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForMultipleObjects,
@@ -53,13 +54,8 @@ use windows::core::{GUID, HRESULT, HSTRING, PCWSTR, PWSTR};
 const PIPE: &str = r"\\.\pipe\the-cleaner-";
 /// After the yes of the user the helper connects at once. A virus scanner may look at it before.
 const PATIENCE: Duration = Duration::from_secs(60);
-/// The window, which may ask the helper as well as the terminal program
-const WINDOW: &str = "the-cleaner.exe";
-
-/// Who asked: its token
-pub(super) struct Caller {
-    token: OwnedHandle,
-}
+/// What the helper may do with the token of the process that asked: read it, and take on its rights
+const TOKEN: TOKEN_ACCESS_MASK = TOKEN_ACCESS_MASK(TOKEN_QUERY.0 | TOKEN_DUPLICATE.0 | TOKEN_IMPERSONATE.0);
 
 pub(super) fn asks_in_terminal() -> bool {
     false
@@ -106,13 +102,14 @@ fn call_with(program: &Path, start: &dyn Fn(&str) -> Result<OwnedHandle, RunErro
     let wait = move || {
         // SAFETY: the handle is ours and open. After the end of the pipe the helper is done with its work.
         unsafe { WaitForSingleObject(HANDLE(helper.as_raw_handle()), 5000) };
+        no_rights()
     };
     Ok(Some(Link { end: Box::new(wait), ..link(pipe) }))
 }
 
 fn link(pipe: Arc<Pipe>) -> Link {
     let reader = BufReader::new(Half(Arc::clone(&pipe)));
-    Link { reader: Box::new(reader), writer: Box::new(Half(pipe)), end: Box::new(|| ()) }
+    Link { reader: Box::new(reader), writer: Box::new(Half(pipe)), end: Box::new(no_rights) }
 }
 
 /// Is the process at the other end the one we started, and is it our program?
@@ -127,16 +124,38 @@ fn is_our_helper(pipe: &Pipe, helper: &OwnedHandle, program: &Path) -> bool {
 }
 
 /// The helper: finds the pipe that was named, and refuses to talk to any other program than ours.
-pub(super) fn accept(args: &[String]) -> Result<(Link, Caller), Text> {
+pub(super) fn accept(args: &[String]) -> Result<(Link, User), Text> {
     let (pipe, process) = connect(args)?;
+    let user = token_of(HANDLE(process.as_raw_handle())).map_err(super::failed)?;
+    Ok((link(Arc::new(pipe)), user))
+}
+
+/// `process` must be open.
+fn token_of(process: HANDLE) -> io::Result<User> {
     let mut token = HANDLE::default();
-    let access: TOKEN_ACCESS_MASK = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE;
-    // SAFETY: the process handle is ours and open, `token` is valid memory for the result.
-    unsafe { OpenProcessToken(HANDLE(process.as_raw_handle()), access, &mut token) }
-        .map_err(|e| Text::same(e.message()))?;
+    // SAFETY: the caller holds the process, `token` is valid memory for the result.
+    unsafe { OpenProcessToken(process, TOKEN, &mut token) }.map_err(io_error)?;
     // SAFETY: the token was just given to us, and nobody else closes it.
-    let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
-    Ok((link(Arc::new(pipe)), Caller { token }))
+    Ok(unsafe { OwnedHandle::from_raw_handle(token.0) })
+}
+
+/// Has the caller administrator rights himself?
+pub(super) fn has_rights(user: &User) -> bool {
+    let mut elevation = TOKEN_ELEVATION::default();
+    let (size, mut len) = (size_of::<TOKEN_ELEVATION>() as u32, 0);
+    // SAFETY: the token is open, `elevation` is valid memory of the size that is passed.
+    let asked = unsafe {
+        let answer = Some((&raw mut elevation).cast());
+        GetTokenInformation(HANDLE(user.as_raw_handle()), TokenElevation, answer, size, &mut len)
+    };
+    asked.is_ok() && elevation.TokenIsElevated != 0
+}
+
+/// Runs `f` with the rights of this user, on a thread of its own that ends with it. `None` when that does not work.
+pub(super) fn as_caller<T: Send>(user: &User, f: impl FnOnce() -> T + Send) -> Option<T> {
+    // SAFETY: the token is open, and only this one thread changes.
+    let less = || unsafe { ImpersonateLoggedOnUser(HANDLE(user.as_raw_handle())) }.is_ok();
+    thread::scope(|scope| scope.spawn(|| less().then(f)).join().ok().flatten())
 }
 
 fn connect(args: &[String]) -> Result<(Pipe, OwnedHandle), Text> {
@@ -190,11 +209,9 @@ fn connect(args: &[String]) -> Result<(Pipe, OwnedHandle), Text> {
     Ok((pipe, process))
 }
 
-/// Our window or our terminal program, and right beside the helper
+/// Our window or our terminal program right beside the helper, or the same file: one of them alone is both sides.
 fn is_ours(program: &Path, own: &Path) -> bool {
-    // The tests are both sides themselves.
-    let test = cfg!(test) && same(program, own);
-    test || [CLI, WINDOW].iter().any(|name| same(program, &own.with_file_name(name)))
+    same(program, own) || [CLI, WINDOW].iter().any(|name| same(program, &own.with_file_name(name)))
 }
 
 fn same(a: &Path, b: &Path) -> bool {
@@ -203,35 +220,86 @@ fn same(a: &Path, b: &Path) -> bool {
 
 /// Searches with the folders of the caller. The process itself, and with it what we start, gets an environment that
 /// comes from the system alone.
-pub(super) fn act_for(caller: Caller) -> Result<(), Text> {
+pub(super) fn act_for(caller: User) -> Result<(), Text> {
+    let failed = super::failed;
     if !context::is_elevated() {
         return Err(t("Der Helfer braucht Adminrechte", "The helper needs administrator rights"));
     }
-    let failed = |e: io::Error| Text::same(e.to_string());
-    let shared = of_the_system().map_err(failed)?;
-    let user = of_the_user(Some(HANDLE(caller.token.as_raw_handle()))).map_err(failed)?;
+    let shared = only_the_system().map_err(failed)?;
+    let user = of_the_user(Some(HANDLE(caller.as_raw_handle()))).map_err(failed)?;
     let mut own = of_the_user(None).map_err(failed)?;
-    // Uninstallers go on in a copy of themselves in the temp folder. In the one of the user any program could swap it.
-    let temp = format!(r"{}\Temp", shared["WINDIR"]);
+    let temp = temp(&shared)?;
     own.extend([("TEMP".into(), temp.clone()), ("TMP".into(), temp)]);
-    own.extend(shared.clone());
-
-    // SAFETY: on Windows the environment may be changed at any time, the system guards it.
-    unsafe {
-        for (name, _) in std::env::vars_os() {
-            // "=C:" is the folder of a drive, no variable
-            if !name.to_string_lossy().starts_with('=') {
-                std::env::remove_var(name);
-            }
-        }
-        own.iter().for_each(|(name, value)| std::env::set_var(name, value));
-    }
+    set(&own);
     std::env::set_current_dir(&shared["WINDIR"]).map_err(failed)?;
-    context::act_for(user.into_iter().chain(shared).collect());
+    context::act_for(caller, user.into_iter().chain(shared).collect());
     Ok(())
 }
 
-/// The variables that name folders of the computer, and what programs need to start
+/// Sets variables of this process.
+fn set(vars: &HashMap<String, String>) {
+    // SAFETY: on Windows the environment may be changed at any time, the system guards it.
+    vars.iter().for_each(|(name, value)| unsafe { std::env::set_var(name, value) });
+}
+
+/// Empties the environment, and fills it with what the system says about itself.
+fn only_the_system() -> io::Result<HashMap<String, String>> {
+    for (name, _) in std::env::vars_os() {
+        // "=C:" is the folder of a drive, no variable
+        if !name.to_string_lossy().starts_with('=') {
+            // SAFETY: as in `set`.
+            unsafe { std::env::remove_var(name) };
+        }
+    }
+    set(&base()?);
+    let shared = of_the_system()?;
+    set(&shared);
+    Ok(shared)
+}
+
+/// Where Windows itself is. It puts the paths of all other folders together with these variables, takes them from the
+/// environment of the process, and keeps the first answer until the process ends. Every program of the user can preset
+/// them, so with administrator rights they are set from here before the first question.
+fn base() -> io::Result<HashMap<String, String>> {
+    let mut buf = [0u16; 260];
+    // SAFETY: `buf` is passed with its length.
+    let len = unsafe { GetSystemWindowsDirectoryW(Some(&mut buf)) } as usize;
+    let windows = buf.get(..len).filter(|text| !text.is_empty()).ok_or_else(io::Error::last_os_error)?;
+    let windows = String::from_utf16(windows).map_err(io::Error::other)?;
+    let drive = windows.chars().take(2).collect();
+    let vars = [("SYSTEMDRIVE", drive), ("SYSTEMROOT", windows.clone()), ("WINDIR", windows)];
+    Ok(vars.map(|(name, value)| (name.to_owned(), value)).into())
+}
+
+/// For a process that has administrator rights without being the helper: the folders of the computer come from the
+/// system, not from the environment. The rest of it stays.
+pub(super) fn know_the_system() {
+    let Ok(base) = base() else { return };
+    set(&base);
+    if let Ok(mut shared) = of_the_system() {
+        shared.retain(|name, _| !FOR_PROGRAMS.contains(&name.as_str()));
+        set(&shared);
+    }
+}
+
+/// The temp folder for the helper and what it starts. DISM and uninstallers go on with files they put there, so nobody
+/// else may put any there: in the one of the user every program could, in `C:\Windows\Temp` every user.
+fn temp(system: &HashMap<String, String>) -> Result<String, Text> {
+    let of_windows = format!(r"{}\SystemTemp", system["WINDIR"]);
+    if rights::only_admins(Path::new(&of_windows)).unwrap_or(false) {
+        return Ok(of_windows);
+    }
+    let ours = format!(r"{}\The Cleaner", system["PROGRAMDATA"]);
+    closed_folder(Path::new(&ours), true)?;
+    let temp = format!(r"{ours}\temp");
+    closed_folder(Path::new(&temp), false)?;
+    Ok(temp)
+}
+
+/// Those from [`of_the_system`] that are no folder
+const FOR_PROGRAMS: [&str; 4] = ["COMSPEC", "PATH", "PATHEXT", "OS"];
+
+/// The variables that name folders of the computer, and what programs need to start. [`base`] has to be set.
 fn of_the_system() -> io::Result<HashMap<String, String>> {
     let windows = folder(&FOLDERID_Windows, None)?;
     let system = folder(&FOLDERID_System, None)?;
@@ -304,35 +372,10 @@ fn path_of(process: HANDLE) -> io::Result<PathBuf> {
     Ok(OsString::from_wide(&buf[..len as usize]).into())
 }
 
-/// The ID of the account this process runs as (`S-1-5-21-…`)
-pub(crate) fn own_sid() -> io::Result<String> {
-    let mut token = HANDLE::default();
-    // SAFETY: the pseudo handle of this process is always valid, `token` is valid memory for the result.
-    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.map_err(io_error)?;
-    // SAFETY: the token was just given to us, and nobody else closes it.
-    let _close = unsafe { OwnedHandle::from_raw_handle(token.0) };
-    // u64, so the structure at the start is aligned. Larger than any account needs.
-    let mut user = [0u64; 32];
-    let mut len = 0;
-    // SAFETY: `user` is valid memory of the size that is passed.
-    unsafe {
-        GetTokenInformation(token, TokenUser, Some(user.as_mut_ptr().cast()), size_of_val(&user) as u32, &mut len)
-    }
-    .map_err(io_error)?;
-    // SAFETY: the call above filled in this structure, `user` is aligned for it and lives on.
-    let account = unsafe { user.as_ptr().cast::<TOKEN_USER>().as_ref() }.ok_or(io::ErrorKind::InvalidData)?;
-    let mut text = PWSTR::null();
-    // SAFETY: the SID points into `user`, `text` is valid memory for the result.
-    unsafe { ConvertSidToStringSidW(account.User.Sid, &mut text) }.map_err(io_error)?;
-    let _free = Local(text.0.cast());
-    // SAFETY: Windows returned a text that ends with zero.
-    unsafe { text.to_string() }.map_err(io::Error::other)
-}
-
 /// One pipe for one connection. Only this user and administrators may open it, and nobody from another computer. The
 /// helper may belong to another account, when an administrator typed in his password.
 fn create(name: &str) -> io::Result<Pipe> {
-    let rules = HSTRING::from(format!("D:P(A;;GA;;;{})(A;;GA;;;BA)", own_sid()?));
+    let rules = HSTRING::from(format!("D:P(A;;GA;;;{})(A;;GA;;;BA)", rights::account()));
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
     // SAFETY: `rules` ends with zero, `descriptor` is valid memory for the result.
     unsafe {
@@ -464,9 +507,95 @@ fn io_error(error: windows::core::Error) -> io::Error {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::{Job, ask, serve};
     use super::*;
+    use crate::run::{Limits, run};
+    use crate::sweep::files::may_delete_in;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::AtomicBool;
+    use windows::Win32::Security::{CreateRestrictedToken, LUA_TOKEN};
+
+    /// Us without administrator rights, whether we have any or not.
+    pub(in super::super) fn ordinary_user(_folder: &Path) -> Option<User> {
+        // SAFETY: the pseudo handle of this process is always valid.
+        let own = token_of(unsafe { GetCurrentProcess() }).unwrap();
+        let mut less = HANDLE::default();
+        // SAFETY: the token is open, `less` is valid memory for the result.
+        unsafe { CreateRestrictedToken(HANDLE(own.as_raw_handle()), LUA_TOKEN, None, None, None, &mut less) }.unwrap();
+        // SAFETY: the token was just given to us, and nobody else closes it.
+        Some(unsafe { OwnedHandle::from_raw_handle(less.0) })
+    }
+
+    /// Runs one test of this program again with a changed environment, and returns what it printed. cmd sets the
+    /// variables, because `run` hands on ours.
+    fn again(vars: &[(&str, &str)], test: &str) -> String {
+        let own = own_path().unwrap();
+        let set: Vec<String> = vars.iter().flat_map(|(k, v)| ["set".into(), format!("{k}={v}&&")]).collect();
+        let mut args = vec!["/D", "/C"];
+        args.extend(set.iter().map(String::as_str));
+        args.extend([own.to_str().unwrap(), "--exact", test, "--nocapture"]);
+        let limits = Limits { timeout: Duration::from_secs(60), max_output: 64 * 1024 };
+        let cmd = std::env::var("COMSPEC").unwrap();
+        let out = run(Path::new(&cmd), &args, limits, &AtomicBool::new(false)).unwrap();
+        assert!(out.success(), "{}", out.stdout);
+        out.stdout
+    }
+
+    /// Every program of the user can write to `HKCU\Environment`, and what is started with administrator rights gets it.
+    #[test]
+    fn the_folders_do_not_come_from_a_preset_environment() {
+        const EVIL: &str = r"X:\evil";
+        const RIGHT: &str = "the folders are right";
+        if std::env::var("SYSTEMDRIVE").is_ok_and(|drive| drive == EVIL) {
+            if std::env::var_os("CLEANER_TEST_HELPER").is_some() {
+                only_the_system().unwrap();
+            } else {
+                know_the_system();
+            }
+            let vars = ["SYSTEMDRIVE", "PROGRAMDATA", "PUBLIC", "WINDIR"].map(|name| std::env::var(name).unwrap());
+            assert!(vars.iter().all(|value| !value.starts_with(EVIL)), "{vars:?}");
+            assert_eq!(folder(&FOLDERID_ProgramData, None).unwrap(), vars[1]);
+            println!("{RIGHT}");
+            return;
+        }
+        let test = "elevate::system::tests::the_folders_do_not_come_from_a_preset_environment";
+        let preset = [("SYSTEMDRIVE", EVIL), ("ProgramData", EVIL)];
+        assert!(again(&preset, test).contains(RIGHT));
+        assert!(again(&[preset[0], preset[1], ("CLEANER_TEST_HELPER", "1")], test).contains(RIGHT));
+    }
+
+    #[test]
+    fn nobody_else_can_put_something_into_the_temp_folder() {
+        let system = of_the_system().unwrap();
+        let shared = PathBuf::from(format!(r"{}\Temp", system["WINDIR"]));
+        assert!(!rights::only_admins(&shared).unwrap_or(false), "open to every user");
+        // Where Windows has none of its own, one is made, and that only with administrator rights.
+        if context::is_elevated() || rights::only_admins(Path::new(r"C:\Windows\SystemTemp")).unwrap_or(false) {
+            assert!(rights::only_admins(Path::new(&temp(&system).unwrap())).unwrap());
+        }
+    }
+
+    /// The folder for history and backups, on the runners of GitHub: ours is closed, one that others can write to is
+    /// refused.
+    #[test]
+    fn system_a_folder_open_to_others_is_refused() {
+        if std::env::var_os("CLEANER_SYSTEM_TESTS").is_none() {
+            return;
+        }
+        let data = PathBuf::from(folder(&FOLDERID_ProgramData, None).unwrap());
+        let ours = data.join(format!("The Cleaner Test {}", crate::journal::new_run()));
+        closed_folder(&ours, true).unwrap();
+        closed_folder(&ours, true).unwrap();
+        let user = ordinary_user(&ours).unwrap();
+        assert!(!super::as_caller(&user, || may_delete_in(&ours)).unwrap());
+        let limits = Limits { timeout: Duration::from_secs(60), max_output: 1000 };
+        let icacls = PathBuf::from(folder(&FOLDERID_System, None).unwrap()).join("icacls.exe");
+        let args = [ours.to_str().unwrap(), "/grant", "*S-1-5-32-545:(OI)(CI)M"];
+        assert!(run(&icacls, &args, limits, &AtomicBool::new(false)).unwrap().success());
+        assert!(closed_folder(&ours, true).is_err_and(|why| why.en.contains("Delete it")));
+        assert!(super::as_caller(&user, || may_delete_in(&ours)).unwrap(), "that is what it is about");
+    }
     use crate::finding::{Done, Report};
     use crate::progress::Progress;
     use crate::scan::Wanted;
@@ -491,7 +620,7 @@ mod tests {
             return;
         }
         // The same token as ours, so the same folders.
-        let user = of_the_user(Some(HANDLE(caller.token.as_raw_handle()))).unwrap();
+        let user = of_the_user(Some(HANDLE(caller.as_raw_handle()))).unwrap();
         let check = |job, progress: &Progress| {
             let Job::Undo { run } = job else { panic!("another job") };
             progress.follow((0, 0), (run, 1));
@@ -541,13 +670,21 @@ mod tests {
         let dump = dumps.join("the-cleaner-test.dmp");
         crate::journal::write_fixture(&dump, "x");
         let ids = ["own:minidump-system", "own:surely-not-here", "background:service:Surely Not Here=off"];
-        let job = Job::Sweep { ids: ids.map(str::to_owned).to_vec(), wanted: Wanted::all(), log: true };
+        let stamps = BTreeMap::new();
+        let job = Job::Sweep { ids: ids.map(str::to_owned).to_vec(), stamps, wanted: Wanted::all(), log: true };
         let progress = Progress::new();
         let report = ask(link, &job, &progress).unwrap().expect("a report");
         assert_eq!(report.done.iter().map(|done| done.id.as_str()).collect::<Vec<_>>(), ids[..1], "{report:?}");
         assert!(!dump.exists() && progress.done().1 == 1);
         assert_eq!(report.open.iter().map(|open| open.id.as_str()).collect::<Vec<_>>(), ids[1..], "{report:?}");
         assert!(report.open.iter().all(|open| open.why.en.contains("Not found again")), "{report:?}");
+
+        let log =
+            PathBuf::from(folder(&FOLDERID_ProgramData, None).unwrap()).join(r"The Cleaner\history\history.jsonl");
+        assert!(log.is_file(), "the history of the administrators");
+        let link = call_with(&own_path().unwrap(), &|args| start(args, "runas")).unwrap().expect("a yes");
+        let report = ask(link, &Job::Clear, &progress).unwrap().expect("a report");
+        assert!(report.open.is_empty() && !log.exists(), "{report:?}");
     }
 
     #[test]

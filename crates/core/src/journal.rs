@@ -258,20 +258,10 @@ impl Journal {
     }
 }
 
-/// Replaces a file of our own whole: first a second one beside it, then swap. For places of the user, never for a
-/// folder of others.
+/// Replaces a file of our own whole or not at all, even when two of us write at the same time. On Linux only its owner
+/// can read it, also in between.
 pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder)?;
-    }
-    let mut name = path.file_name().unwrap_or_default().to_owned();
-    // Two of us may write at the same time, so the name is not fixed.
-    name.push(format!(".{}.tmp", std::process::id()));
-    let tmp = path.with_file_name(name);
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })
+    rust_bausteine::settings::write(path, bytes)
 }
 
 /// Removes a file of our own, such as the units of `schedule`. One that is gone already is fine.

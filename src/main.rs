@@ -205,6 +205,11 @@ fn shot_path(args: &[String]) -> Option<PathBuf> {
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Der Helfer mit Adminrechten und der geplante Lauf sind auch dieses Programm: Unter Windows hat es keine Konsole,
+    // die aufblitzt, und ohne Installation gibt es kein anderes.
+    if cleaner_core::elevate::start(&args).is_some() || cleaner_core::schedule::start(&args) {
+        return Ok(());
+    }
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../packaging/icon.png")).expect("icon.png");
     // Wayland ordnet das Fenster über diese Kennung der Datei the-cleaner.desktop zu
     let viewport = egui::ViewportBuilder::default()

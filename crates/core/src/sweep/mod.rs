@@ -8,6 +8,9 @@ mod changes;
 mod command;
 pub(crate) mod files;
 pub(crate) mod registry;
+// The same file as in the area kern-aenderungen, which uses all of it. This line without the exception then.
+#[allow(dead_code, unused_imports, reason = "kern-aenderungen uses the rest")]
+pub(crate) mod rights;
 mod rows;
 mod services;
 mod tasks;

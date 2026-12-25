@@ -3,8 +3,9 @@
 
 use super::{ARGS, Every};
 use crate::elevate;
+use crate::sweep::rights;
 use crate::text::{Text, t};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{E_UNEXPECTED, ERROR_FILE_NOT_FOUND};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
@@ -16,8 +17,8 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::core::BSTR;
 
 /// Every user has his own, so two of them on one computer do not get in each other's way.
-fn name() -> Result<String, Text> {
-    elevate::own_sid().map(|sid| format!("The Cleaner {sid}")).map_err(|e| Text::same(e.to_string()))
+fn name() -> String {
+    format!("The Cleaner {}", rights::account())
 }
 
 fn failed(error: windows::core::Error) -> Text {
@@ -49,19 +50,25 @@ fn with_folder<T: Send>(work: impl FnOnce(&ITaskFolder) -> windows::core::Result
         .map_err(failed)
 }
 
-pub(super) fn current(program: &Path) -> Option<Every> {
-    current_of(&name().ok()?, program)
+/// The window has no console, so nothing flashes up at noon. It hands the run on, see [`super::start`].
+pub(super) fn program() -> Result<PathBuf, Text> {
+    elevate::program(elevate::WINDOW).or_else(|_| elevate::program(elevate::CLI))
+}
+
+pub(super) fn current() -> Option<Every> {
+    let (program, every) = current_of(&name())?;
+    program.is_file().then_some(every)
 }
 
 pub(super) fn set(program: &Path, every: Every) -> Result<(), Text> {
-    set_to(&name()?, program, every)
+    set_to(&name(), program, every)
 }
 
 pub(super) fn remove() -> Result<(), Text> {
-    remove_of(&name()?)
+    remove_of(&name())
 }
 
-fn current_of(name: &str, program: &Path) -> Option<Every> {
+fn current_of(name: &str) -> Option<(PathBuf, Every)> {
     let task = with_folder(|folder| {
         // SAFETY: `folder` is connected.
         unsafe {
@@ -69,24 +76,25 @@ fn current_of(name: &str, program: &Path) -> Option<Every> {
             Ok(task.Enabled()?.as_bool().then_some(task.Xml()?.to_string()))
         }
     });
-    read(&task.ok()??, program)
+    read(&task.ok()??)
 }
 
-/// What the task says, `None` when it starts another program.
-fn read(xml: &str, program: &Path) -> Option<Every> {
+/// What the task starts, and when.
+fn read(xml: &str) -> Option<(PathBuf, Every)> {
     let command = xml.split_once("<Command>")?.1.split_once("</Command>")?.0;
-    if !command.eq_ignore_ascii_case(&escaped(&program.to_string_lossy())) {
+    let command = command.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    let every = if xml.contains("<ScheduleByWeek>") {
+        Every::Week
+    } else if xml.contains("<ScheduleByMonth>") {
+        Every::Month
+    } else {
         return None;
-    }
-    [("<ScheduleByWeek>", Every::Week), ("<ScheduleByMonth>", Every::Month)]
-        .into_iter()
-        .find(|(mark, _)| xml.contains(mark))
-        .map(|(_, every)| every)
+    };
+    Some((command.into(), every))
 }
 
 fn set_to(name: &str, program: &Path, every: Every) -> Result<(), Text> {
-    let sid = elevate::own_sid().map_err(|e| Text::same(e.to_string()))?;
-    let xml = definition(program, every, &sid);
+    let xml = definition(program, every, rights::account());
     with_folder(|folder| {
         let none = VARIANT::default();
         // SAFETY: `folder` is connected, all values live through the call. The user is in the definition.
@@ -192,16 +200,15 @@ fn definition(program: &Path, every: Every, sid: &str) -> String {
 mod tests {
     use super::*;
 
-    const PROGRAM: &str = r"C:\Programs\Tom & Jerry\the-cleaner-cli.exe";
+    const PROGRAM: &str = r"C:\Programs\Tom & Jerry\the-cleaner.exe";
 
     #[test]
-    fn a_task_for_another_place_counts_as_none() {
+    fn a_task_says_what_it_starts_and_when() {
         for every in [Every::Week, Every::Month] {
             let xml = definition(Path::new(PROGRAM), every, "S-1-5-21-1");
-            assert_eq!(read(&xml, Path::new(PROGRAM)), Some(every));
-            assert_eq!(read(&xml, Path::new(r"C:\Other\the-cleaner-cli.exe")), None);
+            assert_eq!(read(&xml), Some((PROGRAM.into(), every)));
         }
-        assert_eq!(read("", Path::new(PROGRAM)), None);
+        assert_eq!(read(""), None);
     }
 
     /// Only on the runners of GitHub: sets up a real task, under a name of its own.
@@ -211,14 +218,13 @@ mod tests {
             return;
         }
         let name = format!("The Cleaner Test {}", crate::journal::new_run());
-        let program = Path::new(PROGRAM);
-        assert_eq!(current_of(&name, program), None);
+        assert_eq!(current_of(&name), None);
         for every in [Every::Week, Every::Month] {
-            set_to(&name, program, every).unwrap();
-            assert_eq!(current_of(&name, program), Some(every), "also a second time");
+            set_to(&name, Path::new(PROGRAM), every).unwrap();
+            assert_eq!(current_of(&name), Some((PROGRAM.into(), every)), "also a second time");
         }
         remove_of(&name).unwrap();
-        assert_eq!(current_of(&name, program), None);
+        assert_eq!(current_of(&name), None);
         remove_of(&name).unwrap();
     }
 }

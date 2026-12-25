@@ -458,6 +458,24 @@ pub fn matching(cx: &Context) -> Vec<String> {
     with_active(cx, |list| matching_entries(cx, rules, list).iter().map(|e| e.name.clone()).collect())
 }
 
+/// The fingerprints of the entries these IDs come from, without those of other sources. The same ID can mean something
+/// else in a newer list, and the helper with administrator rights only has the one in the program: both sides compare.
+pub fn stamps(cx: &Context, ids: &[String]) -> BTreeMap<String, String> {
+    let ours: Vec<_> = ids.iter().filter_map(|id| Some((id, id.strip_prefix("winapp2:")?))).collect();
+    if ours.is_empty() {
+        return BTreeMap::new();
+    }
+    with_active(cx, |list| {
+        let entries: HashMap<&str, &Entry> = list.entries.iter().map(|entry| (entry.name.as_str(), entry)).collect();
+        let stamp = |rest: &str| {
+            // Behind the name comes "#" and the class. A name may have a "#" too, so the longest one counts.
+            let mut ends = std::iter::once(rest.len()).chain(rest.rmatch_indices('#').map(|(at, _)| at));
+            ends.find_map(|end| entries.get(&rest[..end])).map(|entry| fingerprint(entry))
+        };
+        ours.iter().filter_map(|(id, rest)| Some(((*id).clone(), stamp(rest)?))).collect()
+    })
+}
+
 /// Erkennen zuerst: nur Einträge, die passen und nicht übersprungen werden.
 fn matching_entries<'a>(cx: &Context, rules: &Rules, list: &'a List) -> Vec<&'a Entry> {
     par_map(&list.entries, |entry| (!rules.skip.contains(&entry.name) && applies(cx, entry)).then_some(entry))
