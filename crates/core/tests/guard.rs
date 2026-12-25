@@ -37,6 +37,8 @@ const FORBIDDEN: &[&str] = &[
     "RegSetKeyValue",
     "RegSetKeySecurity",
     "NtDeleteKey",
+    // Apps from the Store
+    "RemovePackage",
     // Services
     "DeleteService",
     "ChangeServiceConfig",

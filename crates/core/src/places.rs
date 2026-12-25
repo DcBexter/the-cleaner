@@ -4,7 +4,7 @@
 //! The system is asked once per run. After that every question is only a comparison of texts.
 
 use crate::context;
-use crate::finding::FileSet;
+use crate::finding::{FileSet, Way};
 use crate::sweep;
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -152,7 +152,6 @@ const OPEN_WINDOWS: &[&str] = &[
     "Panther",
     "pchealth/ERRORREP",
     "Prefetch",
-    "SoftwareDistribution/DataStore/Logs",
     "SoftwareDistribution/Download",
     "ServiceProfiles/LocalService/AppData/Local/CrashDumps",
     "ServiceProfiles/LocalService/AppData/Local/FontCache",
@@ -397,6 +396,7 @@ impl Places {
             // Many people keep their projects in Documents. What a tool has built there may go.
             Level::Inside if set.built.is_some() => {}
             Level::Inside if real_pattern => set.whole = false,
+            Level::Inside if set.leftover && set.way == Way::Bin && self.is_of_a_program(&set.folder) => {}
             Level::Windir if flat && !set.only.is_empty() && set.only.iter().all(|p| ends_with(p, WINDIR_ENDINGS)) => {}
             _ if flat && self.orphaned_installers(&set) => {}
             _ => return None,
@@ -410,6 +410,12 @@ impl Places {
         }
         set.whole &= !self.temp.contains(&key);
         Some(set)
+    }
+
+    /// Below the folder programs are installed in, and in no library
+    fn is_of_a_program(&self, folder: &Path) -> bool {
+        let key = norm(folder);
+        self.programs.iter().any(|place| is_in(&key, place)) && !self.in_library(folder)
     }
 
     /// Single packages in %WinDir%\Installer, each by its full name: the ones Windows no longer knows.
@@ -484,6 +490,12 @@ pub fn protected(real: &Path) -> bool {
     now().protected(real)
 }
 
+/// Is this a folder many programs share, such as the profile, `AppData` or the one programs are installed in? What lies
+/// right below belongs to one of them.
+pub(crate) fn shared(real: &Path) -> bool {
+    !matches!(now().level(real), Level::Free | Level::Inside)
+}
+
 /// Is this a temp folder or anything below one? Files there need to be some days old.
 pub fn temp_root(real: &Path) -> bool {
     now().temp_root(real)
@@ -511,7 +523,6 @@ pub(crate) type User = libc::uid_t;
 static USER: OnceLock<User> = OnceLock::new();
 
 /// The helper with administrator rights says once, at its start, whose folders count.
-#[allow(dead_code, reason = "for the area helfer")]
 pub(crate) fn work_for(user: User) {
     let _ = USER.set(user);
     forget();
@@ -538,10 +549,15 @@ pub(crate) fn desktop(user_dirs: &[u8], home: &Path) -> PathBuf {
 pub(crate) fn var(name: &str) -> Option<PathBuf> {
     let name = if cfg!(windows) { name.to_uppercase() } else { name.to_owned() };
     if context::is_elevated() {
-        return system::folder(&name);
+        return from_system(&name);
     }
     let value = PathBuf::from(std::env::var_os(&name).filter(|value| !value.is_empty())?);
     (!matches!(name.as_str(), "TEMP" | "TMP" | "TMPDIR") || is_temp(&value, &system::homes_of_temp())).then_some(value)
+}
+
+/// The same from the system alone, whoever asks. `name` in upper case on Windows.
+pub(crate) fn from_system(name: &str) -> Option<PathBuf> {
+    system::folder(name)
 }
 
 /// A variable for temporary files that leads somewhere else would have that emptied.
@@ -552,7 +568,10 @@ fn is_temp(folder: &Path, homes: &[PathBuf]) -> bool {
         || homes.iter().map(|home| norm(home)).any(|home| key != home && is_in(&key, &home))
 }
 
-use system::{ask, is_remote, long_name};
+#[cfg(windows)]
+pub(crate) use system::known_folder;
+pub(crate) use system::long_name;
+use system::{ask, is_remote};
 
 #[cfg(windows)]
 mod system {
@@ -708,7 +727,7 @@ mod system {
     }
 
     /// Where Windows has this folder now, also when it was moved to another drive, to OneDrive or to a server.
-    pub(super) fn known_folder(id: &GUID) -> Option<PathBuf> {
+    pub(crate) fn known_folder(id: &GUID) -> Option<PathBuf> {
         let user = USER.get().map(|token| HANDLE(token.as_raw_handle()));
         // SAFETY: `id` lives through the call, and so does the token, which nobody ever closes. The text belongs to us
         // and is freed once, after it was copied. The flag says not to look whether the folder exists, which could wait
@@ -738,7 +757,7 @@ mod system {
     }
 
     /// The path with every short name (`LONGNA~1`) written out. Links are not followed.
-    pub(super) fn long_name(path: &Path) -> Option<PathBuf> {
+    pub(crate) fn long_name(path: &Path) -> Option<PathBuf> {
         if !path.to_string_lossy().contains('~') {
             return None;
         }
@@ -883,7 +902,7 @@ mod system {
         false
     }
 
-    pub(super) fn long_name(_: &Path) -> Option<PathBuf> {
+    pub(crate) fn long_name(_: &Path) -> Option<PathBuf> {
         None
     }
 }
@@ -958,7 +977,6 @@ fn mount_points(text: &[u8]) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::finding::Way;
 
     fn home() -> PathBuf {
         std::env::home_dir().expect("a profile")
@@ -1146,6 +1164,12 @@ mod tests {
         assert!(places.guard(only(programs.join("Tool"), "*.log")).is_some());
         assert!(places.guard(FileSet::all(programs.join("Tool"), Way::Bin)).is_none());
         assert!(places.protected(programs.parent().unwrap()) && places.protected(&programs));
+        let left = |folder: PathBuf, way| {
+            let set = FileSet { whole: true, leftover: true, ..FileSet::all(folder, way) };
+            places.guard(set).is_some_and(|set| set.whole)
+        };
+        assert!(left(programs.join("Tool"), Way::Bin) && left(programs.join("Maker/Tool"), Way::Bin));
+        assert!(!left(programs.clone(), Way::Bin) && !left(programs.join("Tool"), Way::ForGood));
         let real = if cfg!(windows) { system::folder("PROGRAMFILES").unwrap() } else { "/opt".into() };
         assert!(protected(&real) && protected(&real.join("Common Files")) && !protected(&real.join("x/cache")));
     }

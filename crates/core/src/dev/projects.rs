@@ -312,7 +312,7 @@ fn starts(cx: &Context) -> Starts {
 /// look like projects.
 #[cfg(windows)]
 fn programs() -> Vec<PathBuf> {
-    use crate::orphans::Key;
+    use crate::key::Key;
     let list = r"Microsoft\Windows\CurrentVersion\Uninstall";
     let hives = [r"HKLM\SOFTWARE", r"HKLM\SOFTWARE\WOW6432Node", r"HKCU\SOFTWARE"];
     let place = |list: &Key, name: &String| list.child(name)?.text("InstallLocation");

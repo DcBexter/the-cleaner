@@ -4,11 +4,10 @@ use super::{Computer, Hit, System};
 use crate::finding::Change;
 use crate::orphans::command::missing_file;
 use crate::sweep::rights;
-use crate::sweep::tasks::Com;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use crate::sweep::tasks::{Com, connect};
 use windows::Win32::System::TaskScheduler::{
-    IExecAction, IRegisteredTask, ITaskFolder, ITaskService, TASK_ACTION_EXEC, TASK_ACTION_TYPE, TASK_ENUM_HIDDEN,
-    TASK_LOGON_INTERACTIVE_TOKEN_OR_PASSWORD, TASK_LOGON_PASSWORD, TASK_LOGON_TYPE, TaskScheduler,
+    IExecAction, IRegisteredTask, ITaskFolder, TASK_ACTION_EXEC, TASK_ACTION_TYPE, TASK_ENUM_HIDDEN,
+    TASK_LOGON_INTERACTIVE_TOKEN_OR_PASSWORD, TASK_LOGON_PASSWORD, TASK_LOGON_TYPE,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BSTR, Interface, Result};
@@ -26,13 +25,9 @@ pub fn find(computer: &Computer) -> Vec<Hit> {
 }
 
 fn tasks(each: &mut dyn FnMut(&IRegisteredTask)) -> Result<()> {
-    // SAFETY: COM runs on this thread. Empty values mean this computer and this user.
-    let root = unsafe {
-        let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
-        let none = VARIANT::default();
-        service.Connect(&none, &none, &none, &none)?;
-        service.GetFolder(&BSTR::from("\\"))?
-    };
+    let service = connect()?;
+    // SAFETY: `service` is connected.
+    let root = unsafe { service.GetFolder(&BSTR::from("\\")) }?;
     walk(&root, each)
 }
 

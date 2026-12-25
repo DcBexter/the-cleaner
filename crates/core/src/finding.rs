@@ -4,10 +4,11 @@
 use crate::context::Context;
 use crate::places;
 use crate::sweep;
-use crate::text::Text;
+use crate::text::{Text, t};
 use rust_bausteine::files;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 const DAY: i64 = 24 * 60 * 60;
@@ -71,8 +72,25 @@ pub struct FileSet {
     /// Files and empty subfolders that were created, changed or put there later than that stay.
     pub older_than_days: Option<u32>,
     pub way: Way,
+    /// Parts below the folder that stay, also when they only appear after the search
+    pub spared: Vec<Spared>,
+    /// What a program left that is gone. Only such a folder may go as a whole where programs are installed, and only into
+    /// the recycle bin. Whoever installed the program again since the search keeps it: `sweep` looks for programs in it.
+    pub leftover: bool,
     /// Only for build folders of projects
     pub built: Option<Built>,
+}
+
+/// What a [`FileSet`] leaves alone in one of its subfolders.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spared {
+    /// The way there from the folder of the set, one pattern for each folder. Empty is the folder itself. With `**` in
+    /// front the rest may begin at any depth.
+    pub below: Vec<String>,
+    /// Patterns for file names. Empty means all.
+    pub only: Vec<String>,
+    /// With everything below it
+    pub deep: bool,
 }
 
 /// The folder carries the marks of the tool that built it. So it may go as a whole, also in a library, but only while it
@@ -92,8 +110,18 @@ pub struct Built {
 impl FileSet {
     /// Everything in a folder with all subfolders. The folder itself stays. Start from here and change fields.
     pub(crate) fn all(folder: PathBuf, way: Way) -> Self {
-        let (only, keep) = (Vec::new(), Vec::new());
-        Self { folder, only, keep, deep: true, whole: false, older_than_days: None, way, built: None }
+        Self {
+            folder,
+            only: Vec::new(),
+            keep: Vec::new(),
+            deep: true,
+            whole: false,
+            older_than_days: None,
+            way,
+            spared: Vec::new(),
+            leftover: false,
+            built: None,
+        }
     }
 
     /// One single file.
@@ -132,6 +160,46 @@ impl FileSet {
             && !entry.special()
             && (self.deep || entry.folder == self.folder)
             && self.takes(&entry.name.to_string_lossy(), entry.touched(), now)
+            && !self.spares(entry.folder, Some(entry.name))
+    }
+
+    /// Does everything in `folder` stay, or the file `name` in it?
+    pub(crate) fn spares(&self, folder: &Path, name: Option<&OsStr>) -> bool {
+        if self.spared.is_empty() {
+            return false;
+        }
+        let Some(way) = way_below(folder, &self.folder) else { return false };
+        let fits = |below: &[String], way: &[String], deep: bool| {
+            (way.len() == below.len() || (deep && way.len() > below.len()))
+                && below.iter().zip(way).all(|(pattern, name)| wildcard(pattern, name))
+        };
+        self.spared.iter().any(|spared| {
+            let is_there = match spared.below.split_first() {
+                Some((first, rest)) if first == "**" => {
+                    (0..way.len()).any(|from| fits(rest, &way[from..], spared.deep))
+                }
+                _ => fits(&spared.below, &way, spared.deep),
+            };
+            is_there
+                && match name {
+                    Some(name) => {
+                        let name = name.to_string_lossy();
+                        spared.only.is_empty() || spared.only.iter().any(|only| wildcard(only, &name))
+                    }
+                    None => spared.deep && spared.only.is_empty(),
+                }
+        })
+    }
+
+    /// The same set for one of its subfolders.
+    pub(crate) fn inside(&self, name: &OsStr) -> Self {
+        let plain = name.to_string_lossy();
+        let spared = self.spared.iter().filter_map(|spared| match spared.below.split_first() {
+            Some((first, _)) if first == "**" => Some(spared.clone()),
+            Some((first, rest)) => wildcard(first, &plain).then(|| Spared { below: rest.to_vec(), ..spared.clone() }),
+            None => spared.deep.then(|| spared.clone()),
+        });
+        Self { folder: self.folder.join(name), spared: spared.collect(), ..self.clone() }
     }
 
     /// The part of [`FileSet::accepts`] about one file: name and age. `touched` is the latest time there is, not only
@@ -142,13 +210,42 @@ impl FileSet {
             && self.rested(touched, now)
             && match &self.built {
                 Some(built) if built.proven => touched <= built.newest,
-                _ => !places::is_secret(name),
+                // Together with its database it may go, alone it takes the last changes with it.
+                _ => !places::is_secret(name) && (self.only.is_empty() || !is_database_log(name)),
             }
     }
 
     /// Was it left alone for long enough?
     pub(crate) fn rested(&self, touched: i64, now: i64) -> bool {
         self.older_than_days.is_none_or(|days| touched < now - i64::from(days) * DAY)
+    }
+}
+
+/// The folders between `above` and `folder`, or `None` when it is somewhere else. On Windows case does not matter.
+pub(crate) fn way_below(folder: &Path, above: &Path) -> Option<Vec<String>> {
+    let mut parts = folder.components();
+    let same = |a: &OsStr, b: &OsStr| if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b };
+    above
+        .components()
+        .all(|part| parts.next().is_some_and(|own| same(own.as_os_str(), part.as_os_str())))
+        .then(|| parts.map(|part| part.as_os_str().to_string_lossy().into_owned()).collect())
+}
+
+/// `000003.log` of LevelDB (in every Chromium and Electron program) and `edb.log`, `edb006E4.log`, `V01.log` of the
+/// database engine of Windows look like logs. They hold what is not in the database yet, without them it is damaged.
+fn is_database_log(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let Some((stem, ending)) = name.rsplit_once('.') else { return false };
+    let (digits, hex) = (
+        |text: &str| text.bytes().all(|b| b.is_ascii_digit()),
+        |text: &str| matches!(text.len(), 0 | 5 | 8) && text.bytes().all(|b| b.is_ascii_hexdigit()),
+    );
+    match ending {
+        "jrs" | "jtx" | "jcp" | "jfm" => true,
+        "log" => {
+            (stem.len() == 6 && digits(stem)) || stem.strip_prefix("edb").or(stem.strip_prefix("v01")).is_some_and(hex)
+        }
+        _ => false,
     }
 }
 
@@ -193,6 +290,21 @@ pub struct Fixed {
     /// Folders and files that get smaller by it. They are measured before and after, and the difference is what counts
     /// as freed. Empty: the size of the finding counts.
     pub frees: Vec<PathBuf>,
+    /// For a command that changes nothing and only says whether the next one may start: what its no means. What it said
+    /// itself follows. It does not count as done.
+    pub refused: Option<Text>,
+}
+
+impl Fixed {
+    /// Asks a package manager whether the packages can go, before the command that removes them.
+    #[cfg_attr(windows, allow(dead_code, reason = "package managers are only on Linux"))]
+    pub(crate) fn asks(self) -> Self {
+        let refused = t(
+            "Nichts wurde entfernt, meist braucht noch etwas anderes diese Pakete",
+            "Nothing was removed, usually something else still needs these packages",
+        );
+        Self { refused: Some(refused), ..self }
+    }
 }
 
 /// The proof that a command did its work.
@@ -253,7 +365,8 @@ pub enum Change {
     /// One of the others, but only when everything is still as the search saw it, and all of `missing` are still missing.
     /// Made by `sweep::if_still`. For everything that depends on what was found: a program may be installed again between
     /// search and cleaning, and then its entry has to stay. `keys` are other keys the search went by, such as the class
-    /// that an entry in a menu names, each with its state. They may be gone by now, but not be different.
+    /// that an entry in a menu names, or files, such as the service that a timer starts. Each with its state. They may
+    /// be gone by now, but not be different.
     IfStill { change: Box<Change>, seen: String, missing: Vec<PathBuf>, keys: Vec<(String, String)> },
 }
 
@@ -377,8 +490,10 @@ pub(crate) struct Worktree {
 pub(crate) enum Plan {
     Files(Vec<FileSet>),
     /// One after the other, the first failure stops the rest. Cancelling works before the next one.
-    #[allow(dead_code, reason = "built by the areas regeln, system, programme and entwickler")]
     Command(Vec<Fixed>),
+    /// Parts of the disk cleanup of Windows, by their names in the registry.
+    #[cfg_attr(unix, allow(dead_code, reason = "only Windows has it"))]
+    DiskCleanup(Vec<&'static str>),
     /// One database after the other, the first is the one the user is told about.
     Rows(Vec<Rows>),
     /// Each one whole or not at all. One that is not possible does not hold up the others.
@@ -386,17 +501,21 @@ pub(crate) enum Plan {
     /// Each one whole or not at all. Not among the files: its build folders are findings of their own, and nobody shall
     /// lose the one for the other.
     Worktrees(Vec<Worktree>),
+    /// An app from the Store, by the full name of its package. It goes for this user only, together with its data.
+    #[cfg(windows)]
+    App(String),
     /// Makes the file of a virtual disk smaller. What is in it stays.
     #[cfg(windows)]
     Shrink(PathBuf),
 }
 
 /// What is left to get something back after `sweep`. The interface says it beforehand.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WayBack {
     /// "Undo" in the history
     History,
     Bin,
+    #[default]
     None,
 }
 
@@ -416,7 +535,7 @@ pub struct Finding {
     pub source: Option<String>,
     pub bytes: u64,
     pub count: u64,
-    /// Of files the largest first, at most [`MAX_PARTS`]. Of changes all of them, see [`Part`].
+    /// Of files the largest first, at most [`MAX_PARTS`]. Of commands and changes all of them, see [`Part`].
     pub parts: Vec<Part>,
     /// Chosen beforehand: only what is safe, never traces, projects after 14 quiet days, never when `fresh`
     pub ticked: bool,
@@ -475,6 +594,9 @@ impl Finding {
         after: Text,
         mut sets: Vec<FileSet>,
     ) -> Option<Self> {
+        if !cx.wants(|asked| asked.starts_with(id)) {
+            return None;
+        }
         let careful = choose_way(id, area, &mut sets, &places::in_library);
         let found = sweep::files::measure_all(cx, sets);
         if found.count == 0 {
@@ -484,15 +606,19 @@ impl Finding {
         let mut finding = Self::new(id, area, risk, title, what, after, Plan::Files(found.sets));
         finding.admin = admin;
         finding.ticked &= !careful;
+        finding.locks = found.locks;
         Some(finding.measured(found.bytes, found.count, found.parts))
     }
 
-    /// Sets size and parts. Those of files are sorted, the largest first, and cut. Those of changes stay as they are.
+    /// Sets size and parts. They are sorted, the largest first, only those of changes stay as they are. Files are cut:
+    /// they are examples, but what a command removes cannot be seen anywhere else.
     pub(crate) fn measured(mut self, bytes: u64, count: u64, mut parts: Vec<Part>) -> Self {
         self.bytes = bytes;
         self.count = count;
         if !matches!(self.plan, Plan::Changes(_)) {
             parts.sort_by_key(|part| std::cmp::Reverse(part.bytes));
+        }
+        if matches!(self.plan, Plan::Files(_)) {
             parts.truncate(MAX_PARTS);
         }
         let sets: HashSet<String> = self.plan_files().into_iter().flatten().map(FileSet::name).collect();
@@ -519,8 +645,9 @@ impl Finding {
     }
 
     /// Takes out what the user does not want to be suggested again, by the ID of the finding or of single parts. A part
-    /// goes together with its change or its folder. `None` when nothing is left.
-    pub(crate) fn without(mut self, cx: &Context, ignored: &BTreeSet<String>) -> Option<Self> {
+    /// goes together with its change or its folder. `None` when nothing is left. Of files the rest is measured again, so
+    /// this may take a moment.
+    pub fn without(mut self, cx: &Context, ignored: &BTreeSet<String>) -> Option<Self> {
         if ignored.contains(&self.id) {
             return None;
         }
@@ -541,8 +668,9 @@ impl Finding {
             return (found.count > 0).then(|| self.measured(found.bytes, found.count, found.parts));
         }
         let Plan::Changes(changes) = &mut self.plan else { return Some(self) };
-        // Only where every change has its part. Otherwise nobody knows which one is meant.
-        if changes.len() != self.parts.len() || !self.parts.iter().any(|part| ignored.contains(&part.id)) {
+        // Only where every change has its part. Otherwise nobody knows which one is meant. The sample data has no changes.
+        let apart = changes.is_empty() || changes.len() == self.parts.len();
+        if !apart || !self.parts.iter().any(|part| ignored.contains(&part.id)) {
             return Some(self);
         }
         let mut stays = self.parts.iter().map(|part| !ignored.contains(&part.id));
@@ -622,7 +750,6 @@ pub struct Open {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::text::t;
 
     fn make(area: Area, risk: Risk) -> Finding {
         let sets = vec![FileSet::all("x".into(), Way::Bin)];
@@ -737,6 +864,44 @@ mod tests {
         assert_eq!(way("winapp2:x", Area::Programs, "Logs"), ([Way::ForGood; 2], false));
         assert_eq!(way("own:x", Area::Programs, "Documents/Logs"), ([Way::ForGood; 2], false), "reviewed by us");
         assert_eq!(way("winapp2:x", Area::Traces, "Documents/Logs"), ([Way::ForGood; 2], false));
+    }
+
+    #[test]
+    fn what_is_spared_stays_wherever_it_is_and_whenever_it_came() {
+        let spared = |below: &[&str], only: &[&str], deep| Spared {
+            below: below.iter().map(|s| (*s).to_owned()).collect(),
+            only: only.iter().map(|s| (*s).to_owned()).collect(),
+            deep,
+        };
+        let list = vec![spared(&["virtualenvs"], &[], true), spared(&["a", "b*"], &["x.txt"], false)];
+        let set = FileSet { spared: list, ..FileSet::all("/r".into(), Way::Bin) };
+        let file = |set: &FileSet, folder: &str, name: &str| set.spares(Path::new(folder), Some(OsStr::new(name)));
+        assert!(file(&set, "/r/virtualenvs", "a") && file(&set, "/r/virtualenvs/one/two", "a"));
+        assert!(!file(&set, "/r", "virtualenvs") && !file(&set, "/r/other/virtualenvs", "a"));
+        assert!(file(&set, "/r/a/bc", "x.txt") && !file(&set, "/r/a/bc", "y.txt") && !file(&set, "/r/a/bc/d", "x.txt"));
+        assert!(set.spares(Path::new("/r/virtualenvs"), None), "the empty folder too");
+        assert!(!set.spares(Path::new("/r/a/bc"), None) && !set.spares(Path::new("/r"), None));
+
+        let anywhere = FileSet { spared: vec![spared(&["**", "TokenBroker"], &[], true)], ..set.clone() };
+        assert!(file(&anywhere, "/r/TokenBroker", "a") && file(&anywhere, "/r/AC/TokenBroker/Cache", "a"));
+        assert!(!file(&anywhere, "/r", "a") && !file(&anywhere, "/r/AC", "TokenBroker"));
+        assert!(file(&anywhere.inside(OsStr::new("AC")), "/r/AC/TokenBroker", "a"));
+
+        let inside = set.inside(OsStr::new("a"));
+        assert!(file(&inside, "/r/a/bc", "x.txt") && !file(&inside, "/r/a/virtualenvs", "a"));
+        assert!(file(&set.inside(OsStr::new("virtualenvs")), "/r/virtualenvs/one", "a"));
+    }
+
+    #[test]
+    fn the_write_log_of_a_database_is_no_log() {
+        let logs = FileSet { only: vec!["*.log".into(), "*.j*".into()], ..FileSet::all("x".into(), Way::Bin) };
+        for name in ["000003.log", "edb.log", "edb006E4.log", "V01.log", "V0100012.LOG", "edbres00001.jrs", "x.jfm"] {
+            assert!(!logs.takes(name, 0, i64::MAX / 2), "{name}");
+            assert!(FileSet::all("x".into(), Way::Bin).takes(name, 0, i64::MAX / 2), "{name} goes with its folder");
+        }
+        for name in ["a.log", "server.log", "20260101.log", "edbnotes.log", "x.json"] {
+            assert!(logs.takes(name, 0, i64::MAX / 2), "{name}");
+        }
     }
 
     #[test]

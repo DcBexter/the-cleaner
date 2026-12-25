@@ -1,18 +1,17 @@
 # Entwicklerwerkzeuge: JavaScript, Python, Go, Gradle, KI-Modelle (belegt aus Herstellerdoku)
 # Nur Orte, die eine Anleitung nennt. Projektordner (node_modules, .next, .venv, __pycache__ und dergleichen) stehen nicht hier, sie gehören in projects.toml.
-# Nicht enthalten: Yarn Classic, pnpm, deno, node-gyp, Volta, pipx, Hatch, Rye, conda, Julia, renv, Keras, PyTorch Hub, Whisper, LM Studio, Maven, Expo, uv-Python (Pfad nicht belegt).
+# Fassungen (Node, Python, uv python, Volta) gehören in versions.toml. Expo fehlt, weil keine Anleitung den Ort nennt.
 
 [[rule]]
 id = "yarn-berry-cache"
-title = "Yarn (ab Version 2)"
+title = ["Yarn (ab Version 2)", "Yarn (version 2 and later)"]
 area = "developer"
 risk = "safe"
 what = ["Globaler Paket-Cache von Yarn ab Version 2", "Global package cache of Yarn version 2 and later"]
 after = ["Pakete werden beim nächsten yarn install neu geladen.", "Packages are loaded again on the next yarn install."]
-windows = ["%LOCALAPPDATA%/Yarn/zpm"]
-linux = ["~/.yarn/zpm"]
+windows = ["%LOCALAPPDATA%/Yarn/Berry/cache", "%LOCALAPPDATA%/Yarn/zpm"]
+linux = ["~/.yarn/berry/cache", "~/.yarn/zpm"]
 env = ["YARN_CACHE_FOLDER"]
-command = ["yarn", "cache", "clean"]
 source = "https://yarnpkg.com/configuration/yarnrc"
 
 [[rule]]
@@ -22,6 +21,7 @@ area = "developer"
 risk = "safe"
 what = ["Paket-Cache von bun install", "Package cache of bun install"]
 after = ["Pakete werden beim nächsten bun install neu geladen.", "Packages are loaded again on the next bun install."]
+windows = ["%USERPROFILE%/.bun/install/cache"]
 linux = ["~/.bun/install/cache"]
 env = ["BUN_INSTALL_CACHE_DIR"]
 source = "https://bun.sh/docs/install/cache"
@@ -40,7 +40,7 @@ source = "https://github.com/nodejs/corepack#readme"
 
 [[rule]]
 id = "playwright-browsers"
-title = "Playwright Browser"
+title = ["Playwright Browser", "Playwright browsers"]
 area = "developer"
 risk = "costs"
 what = ["Browser für Tests: Chromium, Firefox, WebKit", "Test browsers: Chromium, Firefox, WebKit"]
@@ -48,17 +48,18 @@ after = ["Vor dem nächsten Testlauf lädt npx playwright install sie neu.", "Be
 windows = ["%USERPROFILE%/AppData/Local/ms-playwright"]
 linux = ["~/.cache/ms-playwright"]
 env = ["PLAYWRIGHT_BROWSERS_PATH"]
-command = ["npx", "playwright", "uninstall"]
 source = "https://playwright.dev/docs/browsers"
 
 [[rule]]
 id = "puppeteer-browsers"
-title = "Puppeteer Browser"
+title = ["Puppeteer Browser", "Puppeteer browsers"]
 area = "developer"
 risk = "costs"
 what = ["Von Puppeteer geladene Chrome-Browser", "Chrome browsers downloaded by Puppeteer"]
 after = ["Der Browser wird beim nächsten Start neu geladen, mehrere hundert MB.", "The browser is downloaded again at the next start, several hundred MB."]
+windows = ["%USERPROFILE%/.cache/puppeteer"]
 linux = ["~/.cache/puppeteer"]
+env = ["PUPPETEER_CACHE_DIR"]
 source = "https://pptr.dev/guides/configuration"
 
 [[rule]]
@@ -71,7 +72,6 @@ after = ["Es wird beim nächsten cypress install oder Lauf neu geladen.", "It is
 windows = ["%LOCALAPPDATA%/Cypress/Cache"]
 linux = ["~/.cache/Cypress"]
 env = ["CYPRESS_CACHE_FOLDER"]
-command = ["npx", "cypress", "cache", "clear"]
 source = "https://docs.cypress.io/app/references/advanced-installation"
 
 [[rule]]
@@ -84,12 +84,11 @@ after = ["Treiber werden beim nächsten Lauf neu geladen.", "Drivers are downloa
 windows = ["%USERPROFILE%/.cache/selenium"]
 linux = ["~/.cache/selenium"]
 env = ["SE_CACHE_PATH"]
-command = ["selenium-manager", "--clear-cache"]
 source = "https://www.selenium.dev/documentation/selenium_manager/"
 
 [[rule]]
 id = "electron-cache"
-title = "Electron Binaries"
+title = ["Electron Binaries", "Electron binaries"]
 area = "developer"
 risk = "costs"
 what = ["Heruntergeladene Electron-Programme", "Downloaded Electron binaries"]
@@ -109,52 +108,8 @@ linux = ["~/.nx/*/cache"]
 source = "https://nx.dev/docs/reference/nx-json"
 
 [[rule]]
-id = "nvm-versions"
-title = "nvm Node-Versionen"
-area = "developer"
-risk = "touchy"
-what = ["Installierte Node-Versionen von nvm", "Installed Node versions of nvm"]
-after = ["Die Version ist weg, Projekte mit ihr müssen sie neu installieren. Globale Pakete dieser Version gehen mit verloren.", "The version is gone, projects using it must install it again. Global packages of that version are lost too."]
-linux = ["~/.nvm/versions/node"]
-env = ["NVM_DIR/versions/node"]
-source = "https://github.com/nvm-sh/nvm"
-
-[[rule]]
-id = "fnm-versions"
-title = "fnm Node-Versionen"
-area = "developer"
-risk = "touchy"
-what = ["Installierte Node-Versionen von fnm", "Installed Node versions of fnm"]
-after = ["Die Version ist weg, Projekte mit ihr müssen sie neu installieren.", "The version is gone, projects using it must install it again."]
-linux = ["~/.local/share/fnm"]
-env = ["XDG_DATA_HOME/fnm"]
-source = "https://github.com/Schniz/fnm"
-
-[[rule]]
-id = "n-download-cache"
-title = "n Node-Downloads"
-area = "developer"
-risk = "safe"
-what = ["Heruntergeladene Node-Versionen von n", "Downloaded Node versions of n"]
-after = ["Eine Version wird bei Bedarf neu geladen.", "A version is downloaded again when needed."]
-linux = ["/usr/local/n/versions"]
-env = ["N_CACHE_PREFIX/n/versions"]
-source = "https://github.com/tj/n"
-
-[[rule]]
-id = "nodenv-versions"
-title = "nodenv Node-Versionen"
-area = "developer"
-risk = "touchy"
-what = ["Installierte Node-Versionen von nodenv", "Installed Node versions of nodenv"]
-after = ["Die Version ist weg, Projekte mit ihr müssen sie neu installieren.", "The version is gone, projects using it must install it again."]
-linux = ["~/.nodenv/versions"]
-env = ["NODENV_ROOT/versions"]
-source = "https://github.com/nodenv/nodenv"
-
-[[rule]]
 id = "poetry-cache"
-title = "Poetry Cache"
+title = ["Poetry Cache", "Poetry cache"]
 area = "developer"
 risk = "safe"
 what = ["Paketinfos und Archive von Poetry", "Package info and archives of Poetry"]
@@ -167,7 +122,7 @@ source = "https://python-poetry.org/docs/configuration/"
 
 [[rule]]
 id = "poetry-virtualenvs"
-title = "Poetry Umgebungen"
+title = ["Poetry Umgebungen", "Poetry environments"]
 area = "developer"
 risk = "costs"
 what = ["Virtuelle Umgebungen, die Poetry angelegt hat", "Virtual environments Poetry created"]
@@ -179,7 +134,7 @@ source = "https://python-poetry.org/docs/configuration/"
 
 [[rule]]
 id = "pipenv-virtualenvs"
-title = "pipenv Umgebungen"
+title = ["pipenv Umgebungen", "pipenv environments"]
 area = "developer"
 risk = "costs"
 what = ["Virtuelle Umgebungen, die pipenv pro Projekt angelegt hat", "Virtual environments pipenv created per project"]
@@ -191,18 +146,19 @@ source = "https://pipenv.pypa.io/en/latest/virtualenv.html"
 
 [[rule]]
 id = "pdm-cache"
-title = "PDM Cache"
+title = ["PDM Cache", "PDM cache"]
 area = "developer"
 risk = "safe"
 what = ["Heruntergeladene Pakete von PDM", "Downloaded packages of PDM"]
 after = ["Pakete werden beim nächsten pdm install neu geladen.", "Packages are downloaded again on the next pdm install."]
+windows = ["%LOCALAPPDATA%/pdm/pdm/Cache"]
 linux = ["~/.cache/pdm"]
 env = ["PDM_CACHE_DIR"]
 source = "https://pdm-project.org/latest/reference/configuration/"
 
 [[rule]]
 id = "pdm-venvs"
-title = "PDM Umgebungen"
+title = ["PDM Umgebungen", "PDM environments"]
 area = "developer"
 risk = "costs"
 what = ["Virtuelle Umgebungen, die PDM anlegt", "Virtual environments PDM creates"]
@@ -211,29 +167,8 @@ linux = ["~/.local/share/pdm/venvs"]
 source = "https://pdm-project.org/latest/reference/configuration/"
 
 [[rule]]
-id = "pyenv-win-versions"
-title = "pyenv-win Python-Versionen"
-area = "developer"
-risk = "touchy"
-what = ["Installierte Python-Versionen von pyenv-win", "Installed Python versions of pyenv-win"]
-after = ["Die Version ist weg, Projekte mit ihr brauchen eine andere oder eine neue Installation.", "The version is gone, projects using it need another or a new installation."]
-windows = ["%USERPROFILE%/.pyenv/pyenv-win/versions"]
-source = "https://github.com/pyenv-win/pyenv-win"
-
-[[rule]]
-id = "pyenv-versions"
-title = "pyenv Python-Versionen"
-area = "developer"
-risk = "touchy"
-what = ["Installierte Python-Versionen von pyenv", "Installed Python versions of pyenv"]
-after = ["Die Version ist weg, Projekte mit ihr brauchen eine andere oder eine neue Installation.", "The version is gone, projects using it need another or a new installation."]
-linux = ["~/.pyenv/versions"]
-env = ["PYENV_ROOT/versions"]
-source = "https://github.com/pyenv/pyenv/blob/master/README.md"
-
-[[rule]]
 id = "go-modcache"
-title = "Go Modul-Cache"
+title = ["Go Modul-Cache", "Go module cache"]
 area = "developer"
 risk = "safe"
 what = ["Heruntergeladene Go-Module", "Downloaded Go modules"]
@@ -246,7 +181,7 @@ source = "https://go.dev/ref/mod"
 
 [[rule]]
 id = "hf-hub-cache"
-title = "Hugging Face Modelle"
+title = ["Hugging Face Modelle", "Hugging Face models"]
 area = "developer"
 risk = "costs"
 what = ["Heruntergeladene KI-Modelle und Datensätze", "Downloaded AI models and datasets"]
@@ -254,12 +189,11 @@ after = ["Modelle werden beim nächsten Laden neu geladen.", "Models are downloa
 windows = ["%USERPROFILE%/.cache/huggingface/hub"]
 linux = ["~/.cache/huggingface/hub"]
 env = ["HF_HUB_CACHE"]
-command = ["hf", "cache", "prune"]
 source = "https://huggingface.co/docs/huggingface_hub/guides/manage-cache"
 
 [[rule]]
 id = "hf-xet-staging"
-title = "Hugging Face Upload-Reste"
+title = ["Hugging Face Upload-Reste", "Hugging Face upload leftovers"]
 area = "developer"
 risk = "touchy"
 what = ["Zwischenstand unterbrochener Hugging-Face-Uploads", "Staging data of interrupted Hugging Face uploads"]
@@ -270,7 +204,7 @@ source = "https://huggingface.co/docs/huggingface_hub/guides/manage-cache"
 
 [[rule]]
 id = "nltk-data"
-title = "NLTK Sprachdaten"
+title = ["NLTK Sprachdaten", "NLTK language data"]
 area = "developer"
 risk = "costs"
 what = ["Sprachdaten, die nltk.download geladen hat", "Language data downloaded by nltk.download"]
@@ -281,11 +215,208 @@ source = "https://www.nltk.org/data.html"
 
 [[rule]]
 id = "ollama-models"
-title = "Ollama Modelle"
+title = ["Ollama Modelle", "Ollama models"]
 area = "developer"
 risk = "costs"
 what = ["Heruntergeladene KI-Modelle von Ollama", "Downloaded AI models from Ollama"]
 after = ["Die Modelle fehlen, bis ollama pull sie neu lädt.", "The models are missing until ollama pull loads them again."]
 windows = ["%USERPROFILE%/.ollama/models"]
+linux = ["~/.ollama/models"]
 env = ["OLLAMA_MODELS"]
 source = "https://docs.ollama.com/faq"
+
+[[rule]]
+id = "yarn-classic-cache"
+title = ["Yarn (Version 1)", "Yarn (version 1)"]
+area = "developer"
+risk = "safe"
+what = ["Paket-Cache von Yarn 1", "Package cache of Yarn 1"]
+after = ["Pakete werden beim nächsten Installieren neu geladen.", "Packages are downloaded again with the next install."]
+windows = ["%LOCALAPPDATA%/Yarn/Cache"]
+linux = ["$XDG_CACHE_HOME/yarn"]
+source = "https://raw.githubusercontent.com/yarnpkg/yarn/master/src/util/user-dirs.js"
+
+[[rule]]
+id = "pnpm-store"
+title = ["pnpm (Pakete)", "pnpm (packages)"]
+area = "developer"
+risk = "costs"
+what = ["Gemeinsamer Paketspeicher von pnpm", "Shared package store of pnpm"]
+after = ["Projekte und mit pnpm installierte Programme laufen weiter. Das nächste „pnpm install“ lädt fehlende Pakete neu.", "Projects and programs installed with pnpm keep working. The next “pnpm install” downloads missing packages again."]
+windows = ["%LOCALAPPDATA%/pnpm/store"]
+linux = ["$XDG_DATA_HOME/pnpm/store"]
+env = ["PNPM_HOME/store"]
+# Programs installed for everything (pnpm add -g) and projects with a global virtual store run from "links", and
+# "projects" says who uses it: https://pnpm.io/global-virtual-store
+keep = ["v*/links", "v*/projects"]
+command = ["pnpm", "store", "prune"]
+source = "https://pnpm.io/settings#storedir"
+
+[[rule]]
+id = "pnpm-cache"
+title = ["pnpm (Paketlisten)", "pnpm (package lists)"]
+area = "developer"
+risk = "safe"
+what = ["Zwischengespeicherte Paketlisten von pnpm", "Cached package lists of pnpm"]
+after = ["pnpm fragt sie beim nächsten Mal neu ab.", "pnpm asks for them again the next time."]
+windows = ["%LOCALAPPDATA%/pnpm-cache"]
+linux = ["$XDG_CACHE_HOME/pnpm"]
+source = "https://pnpm.io/settings#cachedir"
+
+[[rule]]
+id = "node-gyp-cache"
+title = "node-gyp"
+area = "developer"
+risk = "safe"
+what = ["Header und Bibliotheken von Node.js zum Übersetzen von Erweiterungen", "Headers and libraries of Node.js for compiling extensions"]
+after = ["node-gyp lädt sie beim nächsten Übersetzen neu.", "node-gyp downloads them again for the next build."]
+windows = ["%LOCALAPPDATA%/node-gyp/Cache"]
+linux = ["$XDG_CACHE_HOME/node-gyp"]
+env = ["npm_config_devdir"]
+busy = ["node"]
+source = "https://raw.githubusercontent.com/nodejs/node-gyp/main/bin/node-gyp.js"
+
+[[rule]]
+id = "deno-cache"
+title = "Deno"
+area = "developer"
+risk = "safe"
+what = ["Geladene Module und übersetzte Dateien von Deno", "Downloaded modules and compiled files of Deno"]
+after = ["Deno lädt sie beim nächsten Lauf neu. Gespeicherte Daten der Programme bleiben.", "Deno downloads them again on the next run. Data saved by programs stays."]
+windows = ["%LOCALAPPDATA%/deno/remote", "%LOCALAPPDATA%/deno/deps", "%LOCALAPPDATA%/deno/npm", "%LOCALAPPDATA%/deno/jsr", "%LOCALAPPDATA%/deno/gen"]
+linux = ["$XDG_CACHE_HOME/deno/remote", "$XDG_CACHE_HOME/deno/deps", "$XDG_CACHE_HOME/deno/npm", "$XDG_CACHE_HOME/deno/jsr", "$XDG_CACHE_HOME/deno/gen"]
+env = ["DENO_DIR/remote", "DENO_DIR/deps", "DENO_DIR/npm", "DENO_DIR/jsr", "DENO_DIR/gen"]
+busy = ["deno"]
+source = "https://docs.deno.com/runtime/reference/cli/info/"
+
+# Beside them lie state.json with the login and the keys in codesigning. Those stay.
+[[rule]]
+id = "expo-cache"
+title = "Expo"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Fassungen von Expo Go und Listen der Versionen", "Downloaded versions of Expo Go and lists of versions"]
+after = ["Expo lädt sie beim nächsten Start eines Projekts neu. Die Anmeldung bleibt.", "Expo downloads them again when a project starts the next time. You stay signed in."]
+windows = ["%USERPROFILE%/.expo/android-apk-cache", "%USERPROFILE%/.expo/ios-simulator-app-cache", "%USERPROFILE%/.expo/expo-go", "%USERPROFILE%/.expo/versions-cache", "%USERPROFILE%/.expo/schema-cache", "%USERPROFILE%/.expo/native-modules-cache"]
+linux = ["~/.expo/android-apk-cache", "~/.expo/ios-simulator-app-cache", "~/.expo/expo-go", "~/.expo/versions-cache", "~/.expo/schema-cache", "~/.expo/native-modules-cache"]
+source = "https://raw.githubusercontent.com/expo/expo/main/packages/@expo/cli/src/utils/downloadExpoGoAsync.ts"
+
+[[rule]]
+id = "volta-cache"
+title = "Volta"
+area = "developer"
+risk = "safe"
+what = ["Zwischengespeicherte Versionslisten von Volta", "Cached version lists of Volta"]
+after = ["Volta lädt sie bei Bedarf neu.", "Volta downloads them again when needed."]
+windows = ["%LOCALAPPDATA%/Volta/cache"]
+linux = ["~/.volta/cache"]
+env = ["VOLTA_HOME/cache"]
+source = "https://raw.githubusercontent.com/volta-cli/volta/main/crates/volta-layout/src/v4.rs"
+
+[[rule]]
+id = "conda-archives"
+title = ["conda (Archive)", "conda (archives)"]
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Archive von conda, die schon entpackt sind", "Downloaded archives of conda that are already unpacked"]
+after = ["Die Umgebungen laufen weiter. conda lädt ein Archiv nur bei einer neuen Installation wieder.", "The environments keep working. conda downloads an archive again only for a new install."]
+windows = ["%USERPROFILE%/miniconda3/pkgs", "%USERPROFILE%/anaconda3/pkgs", "%USERPROFILE%/miniforge3/pkgs", "%USERPROFILE%/mambaforge/pkgs", "%USERPROFILE%/.conda/pkgs"]
+linux = ["~/miniconda3/pkgs", "~/anaconda3/pkgs", "~/miniforge3/pkgs", "~/mambaforge/pkgs", "~/.conda/pkgs"]
+only = ["*.conda", "*.tar.bz2"]
+busy = ["conda", "mamba"]
+source = "https://docs.conda.io/projects/conda/en/stable/commands/clean.html"
+
+[[rule]]
+id = "hatch-cache"
+title = "Hatch"
+area = "developer"
+risk = "safe"
+what = ["Zwischenspeicher von Hatch", "Cache of Hatch"]
+after = ["Hatch legt ihn beim nächsten Lauf neu an.", "Hatch creates it again on the next run."]
+windows = ["%LOCALAPPDATA%/hatch/Cache"]
+linux = ["$XDG_CACHE_HOME/hatch"]
+env = ["HATCH_CACHE_DIR"]
+source = "https://hatch.pypa.io/latest/config/hatch/"
+
+[[rule]]
+id = "pipx-cache"
+title = "pipx"
+area = "developer"
+risk = "safe"
+what = ["Kurzlebige Umgebungen von pipx run", "Short-lived environments of pipx run"]
+after = ["pipx run lädt das Programm beim nächsten Mal neu. Installierte Programme bleiben.", "pipx run downloads the program again the next time. Installed programs stay."]
+windows = ["%LOCALAPPDATA%/pipx/pipx/Cache", "%USERPROFILE%/pipx/.cache"]
+linux = ["$XDG_CACHE_HOME/pipx", "~/.local/pipx/.cache"]
+env = ["PIPX_HOME/.cache"]
+source = "https://raw.githubusercontent.com/pypa/pipx/main/src/pipx/paths.py"
+
+[[rule]]
+id = "julia-compiled"
+title = ["Julia (vorübersetzt)", "Julia (precompiled)"]
+area = "developer"
+risk = "safe"
+what = ["Vorübersetzte Pakete von Julia", "Precompiled packages of Julia"]
+after = ["Julia übersetzt sie beim nächsten Laden neu. Das dauert einmal länger.", "Julia compiles them again when they are loaded. That takes longer once."]
+windows = ["%USERPROFILE%/.julia/compiled"]
+linux = ["~/.julia/compiled"]
+busy = ["julia"]
+source = "https://docs.julialang.org/en/v1/manual/environment-variables/"
+
+[[rule]]
+id = "renv-cache"
+title = ["R: renv (Pakete)", "R: renv (packages)"]
+area = "developer"
+risk = "costs"
+what = ["Gemeinsame Pakete aller Projekte mit renv", "Shared packages of all projects with renv"]
+after = ["Projekte mit renv brauchen danach einmal renv::restore().", "Projects with renv need renv::restore() once afterwards."]
+windows = ["%LOCALAPPDATA%/R/cache/R/renv"]
+linux = ["$XDG_CACHE_HOME/R/renv"]
+env = ["RENV_PATHS_CACHE"]
+source = "https://rstudio.github.io/renv/reference/paths.html"
+
+[[rule]]
+id = "torch-hub"
+title = ["PyTorch Hub (Modelle)", "PyTorch Hub (models)"]
+area = "developer"
+risk = "costs"
+what = ["Heruntergeladene Modelle von PyTorch Hub", "Downloaded models of PyTorch Hub"]
+after = ["Modelle werden beim nächsten Laden neu geladen.", "Models are downloaded again the next time they load."]
+windows = ["%USERPROFILE%/.cache/torch/hub"]
+linux = ["$XDG_CACHE_HOME/torch/hub"]
+env = ["TORCH_HOME/hub"]
+source = "https://docs.pytorch.org/docs/stable/hub.html"
+
+[[rule]]
+id = "whisper-models"
+title = ["Whisper (Modelle)", "Whisper (models)"]
+area = "developer"
+risk = "costs"
+what = ["Heruntergeladene Sprachmodelle von Whisper", "Downloaded speech models of Whisper"]
+after = ["Modelle werden beim nächsten Laden neu geladen.", "Models are downloaded again the next time they load."]
+windows = ["%USERPROFILE%/.cache/whisper"]
+linux = ["$XDG_CACHE_HOME/whisper"]
+source = "https://raw.githubusercontent.com/openai/whisper/main/whisper/__init__.py"
+
+[[rule]]
+id = "keras-models"
+title = ["Keras (Modelle und Datensätze)", "Keras (models and datasets)"]
+area = "developer"
+risk = "costs"
+what = ["Heruntergeladene Modelle und Datensätze von Keras", "Downloaded models and datasets of Keras"]
+after = ["Modelle werden beim nächsten Laden neu geladen.", "Models are downloaded again the next time they load."]
+windows = ["%USERPROFILE%/.keras/models", "%USERPROFILE%/.keras/datasets"]
+linux = ["~/.keras/models", "~/.keras/datasets"]
+env = ["KERAS_HOME/models", "KERAS_HOME/datasets"]
+source = "https://keras.io/getting_started/faq/"
+
+[[rule]]
+id = "lm-studio-models"
+title = ["LM Studio (Modelle)", "LM Studio (models)"]
+area = "developer"
+risk = "costs"
+what = ["Heruntergeladene KI-Modelle von LM Studio", "Downloaded AI models of LM Studio"]
+after = ["Die Modelle fehlen, bis LM Studio sie neu lädt. Selbst hinzugefügte sind weg.", "The models are missing until LM Studio downloads them again. Ones you added yourself are gone."]
+windows = ["%USERPROFILE%/.lmstudio/models"]
+linux = ["~/.lmstudio/models"]
+busy = ["LM Studio"]
+source = "https://lmstudio.ai/docs/app/advanced/import-model"

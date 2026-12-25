@@ -1,0 +1,30 @@
+┌ The Cleaner [1 Aufräumen] 2 Programme  3 Hintergrund  4 Tempo  5 Verlauf ────────────────────────────────────────────┐
+│ Gewählt: 25,6 GB · 23 von 61 Funden, 162,5 GB                                                                        │
+│ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │
+│   [-] Sicher  23 von 27 gewählt                                                                              29,4 GB │
+│   [x] wetterstation (Rust)  Ergebnisse vom Bauen, seit Wochen unberührt                 Entwickler            6,5 GB │
+│ ► [ ] schachuhr (Rust)  Ergebnisse vom Bauen, seit Wochen unberührt                     Entwickler            3,7 GB │
+│   [x] Temporäre Dateien  Reste von Installationen und Updates                           System                3,2 GB │
+│   [x] npm  Heruntergeladene Pakete                                                      Entwickler            2,6 GB │
+│   [x] Chrome: Zwischenspeicher  Zwischenspeicher von Chrome                             Programme             2,1 GB │
+│   [x] Cargo  Heruntergeladene Pakete                                                    Entwickler            1,9 GB │
+│   [x] vereinsseite (Node)  Ergebnisse vom Bauen, seit Wochen unberührt                  Entwickler            1,4 GB │
+│   [x] Firefox: Zwischenspeicher  firefox läuft noch  Zwischenspeicher von Firefox       Programme             1,4 GB │
+│   [x] pip  Heruntergeladene Pakete                                                      Entwickler            1,1 GB │
+│   [x] Musikbox  Zwischenspeicher von Musikbox                                           Programme             1,1 GB │
+│   [x] Teams  Zwischenspeicher von Teams                                                 Programme           869,1 MB │
+│   [x] Temporäre Dateien des Systems  Adminrechte  Reste von Installationen und Updates  System              761,7 MB │
+│   [x] Spielekiste Launcher, eingebauter Browser und Vorschaubilder der Bibliothek  Zwis Programme           716,8 MB │
+│   [x] Kastanie Foto  Zwischenspeicher von Kastanie Foto                                 Programme           625,0 MB │
+│   [x] Absturzberichte  Berichte über Abstürze                                           System              595,7 MB │
+│ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │
+│ schachuhr (Rust)                                                                                                     │
+│ Ergebnisse vom Bauen, seit Wochen unberührt                                                                          │
+│ Danach: Der nächste Bau dauert einmal länger.                                                                        │
+│ C:\Users\Alex\Projekte\schachuhr\target\data_1                                                                       │
+│ Lässt sich nicht zurückholen.                                                                                        │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└ Leer Haken  Enter aufräumen  a alle  d mehr  f Bereich  / suchen  s Einstellungen  ? Hilfe  q Ende ──────────── 3/30 ┘

@@ -8,16 +8,15 @@ mod classes;
 mod entries;
 mod environment;
 mod installer;
-pub mod key;
 pub mod shortcuts;
 mod tasks;
 
 use super::command::{Missing, Presence, Probe};
 use crate::context::Context;
 use crate::finding::{Area, Change, Finding, Part, Plan, RegData, Risk};
+use crate::key::{self, Key};
 use crate::sweep::{self, rights};
 use crate::text::{Text, t};
-use key::Key;
 use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
@@ -643,6 +642,7 @@ mod tests {
         assert!(sweep::possible(&alive).is_err(), "still works");
 
         let cx = Context::new();
+        let _shared = crate::journal::REAL.read();
         for (id, expected) in [
             ("orphan:services", 2),
             ("orphan:tasks", 1),

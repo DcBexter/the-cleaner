@@ -18,9 +18,7 @@ pub(super) fn clean(list: &[Worktree], progress: &Progress) -> Outcome {
             all.open = Some(t("Abgebrochen, nichts mehr angefasst", "Cancelled, nothing more touched"));
             break;
         }
-        let Outcome { bytes, count, open } = remove(one, progress);
-        (all.bytes, all.count) = (all.bytes + bytes, all.count + count);
-        all.open = open.or(all.open);
+        add(&mut all, remove(one, progress));
     }
     all
 }
@@ -44,17 +42,24 @@ fn remove(one: &Worktree, progress: &Progress) -> Outcome {
     }
     let mut all = Outcome::default();
     for sets in steps {
-        let Outcome { bytes, count, open } = files::clean(&sets, progress);
-        (all.bytes, all.count) = (all.bytes + bytes, all.count + count);
-        if open.is_some() || progress.cancelled() {
-            return Outcome { open: open.or_else(|| Some(left())), ..all };
+        add(&mut all, files::clean(&sets, progress));
+        if all.open.is_some() || progress.cancelled() {
+            all.open.get_or_insert_with(left);
+            return all;
         }
     }
-    if !is_gone(&one.folder) {
-        return Outcome { open: Some(left()), ..all };
+    if is_gone(&one.folder) {
+        add(&mut all, files::clean(&[checked.entry], progress));
+    } else {
+        all.open = Some(left());
     }
-    let Outcome { bytes, count, open } = files::clean(&[checked.entry], progress);
-    Outcome { bytes: all.bytes + bytes, count: all.count + count, open }
+    all
+}
+
+fn add(all: &mut Outcome, more: Outcome) {
+    all.bytes += more.bytes;
+    all.count += more.count;
+    all.open = more.open.or(all.open.take());
 }
 
 fn left() -> crate::text::Text {
@@ -181,9 +186,9 @@ mod tests {
 
         fn offer(&self) -> Finding {
             let mut all = self.look();
-            assert_eq!(all.len(), 1, "{:?}", all.iter().map(|one| &one.what.en).collect::<Vec<_>>());
+            assert_eq!(all.len(), 1);
             let one = all.remove(0);
-            assert!(matches!(one.plan, Plan::Worktrees(_)), "{}", one.what.en);
+            assert!(matches!(one.plan, Plan::Worktrees(_)));
             one
         }
 
@@ -191,8 +196,8 @@ mod tests {
         fn stays(&self, why: &str) {
             let all = self.look();
             assert_eq!(all.len(), 1);
-            assert!(matches!(&all[0].plan, Plan::Command(list) if list.is_empty()), "{}", all[0].what.en);
-            assert!(all[0].what.en.contains(why), "{}", all[0].what.en);
+            assert!(matches!(&all[0].plan, Plan::Command(list) if list.is_empty()));
+            assert!(all[0].what.en.contains(why));
         }
 
         fn clean(&self, finding: &Finding) -> Report {
@@ -201,7 +206,7 @@ mod tests {
 
         fn is_clean(&self, finding: &Finding) {
             let report = self.clean(finding);
-            assert!(report.open.is_empty(), "{:?}", report.open.iter().map(|open| &open.why.en).collect::<Vec<_>>());
+            assert!(report.open.is_empty());
         }
     }
 
@@ -230,15 +235,10 @@ mod tests {
             let main = all_in(&bed.shop.join("src"));
 
             let one = bed.offer();
-            assert_eq!(
-                (one.risk, one.ticked, one.title.en.as_str()),
-                (Risk::Costs, false, "shop, Worktree fix-7"),
-                "{}",
-                one.what.en
-            );
+            assert_eq!((one.risk, one.ticked, one.title.en.as_str()), (Risk::Costs, false, "shop, Worktree fix-7"));
             assert_eq!((one.way_back(), one.admin), (WayBack::None, false));
             for part in ["branch “fix-7”", "not in the main branch yet", "for 30 days", "in build folders"] {
-                assert!(one.what.en.contains(part), "{part}: {}", one.what.en);
+                assert!(one.what.en.contains(part), "{part}");
             }
             assert!(one.after.en.contains("The branch stays") && one.after.en.contains("git worktree add \""));
 
@@ -306,7 +306,7 @@ mod tests {
         plant(&tree, "own/deep/notes.txt", "mine");
         let one = bed.offer();
         assert_eq!((one.risk, one.ticked, one.way_back()), (Risk::Touchy, false, WayBack::Bin));
-        assert!(one.what.en.contains("Only here are: .env, own/deep/notes.txt."), "{}", one.what.en);
+        assert!(one.what.en.contains("Only here are: .env, own/deep/notes.txt."));
 
         // Told about both, but not about a third
         let Plan::Worktrees(list) = &one.plan else { panic!() };
@@ -484,7 +484,7 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert_eq!((seen, report.done.len(), all_in(&tree)), (0, 0, all));
-        assert!(report.open[0].why.en.contains("is working in it"), "{}", report.open[0].why.en);
+        assert!(report.open[0].why.en.contains("is working in it"));
         bed.is_clean(&one);
     }
 
@@ -496,7 +496,7 @@ mod tests {
         plant(&outside, "precious.txt", "x");
         link_fixture(&tree.join("link"), &outside);
         let one = bed.offer();
-        assert!(one.risk == Risk::Touchy && one.what.en.contains("Only here are: link → "), "{}", one.what.en);
+        assert!(one.risk == Risk::Touchy && one.what.en.contains("Only here are: link → "));
         fs::remove_file(tree.join("link")).or_else(|_| fs::remove_dir(tree.join("link"))).unwrap();
         link_fixture(&tree.join("link"), &tree.join("src"));
         assert_eq!(bed.offer().risk, Risk::Costs, "it only leads to another place in the same worktree");
@@ -630,16 +630,31 @@ mod tests {
         assert!(!tree.exists());
     }
 
-    /// An earlier cleaning was interrupted, or somebody deleted files: Git still has them.
+    /// Deleting is work too. Only when nothing is left it was an earlier cleaning that somebody interrupted.
     #[test]
-    fn missing_files_are_told() {
+    fn deleted_files_are_a_change_until_all_are_gone() {
         let bed = Bed::new();
         let tree = bed.tree("fix-7");
         fs::remove_file(tree.join("src/a.txt")).unwrap();
+        bed.stays("1 file without a commit");
+        fs::remove_file(tree.join("Cargo.toml")).unwrap();
+        fs::remove_file(tree.join(".gitignore")).unwrap();
         let one = bed.offer();
-        assert!(one.risk == Risk::Touchy && one.what.en.contains("missing here already: 1."), "{}", one.what.en);
+        assert!(one.risk == Risk::Touchy && one.what.en.contains("All 3 files of the repository are missing"));
         bed.is_clean(&one);
         assert!(!tree.exists() && !bed.entry("fix-7").exists());
+    }
+
+    #[test]
+    fn many_own_files_in_a_build_folder_are_told_as_more() {
+        let bed = Bed::new();
+        let tree = bed.tree("fix-7");
+        build(&tree, 5);
+        (0..9).for_each(|number| plant(&tree, &format!("target/debug/save-{number}.dat"), "x"));
+        let one = bed.offer();
+        assert!(one.risk == Risk::Touchy && one.what.en.contains("target/…"));
+        bed.is_clean(&one);
+        assert!(!tree.exists());
     }
 
     /// A command for a setting. It leaves a file behind when somebody runs it.

@@ -789,12 +789,19 @@ fn command(cx: &Context, tool: &Tool, item: &Item) -> Option<Vec<Fixed>> {
         let program = paths::below(cx, &item.path, uninstaller).pop()?;
         // It removes itself last.
         let gone = Some(Gone::Path(program.clone()));
-        return Some(vec![Fixed { program, args: Vec::new(), interactive: true, gone, frees }]);
+        return Some(vec![Fixed { program, args: Vec::new(), interactive: true, gone, frees, refused: None }]);
     }
     if let Some(entry) = &tool.setup {
         let (key, program) = setup(&fill(entry))?;
         let gone = Some(Gone::Key(key));
-        return Some(vec![Fixed { program, args: vec!["/uninstall".to_owned()], interactive: true, gone, frees }]);
+        return Some(vec![Fixed {
+            program,
+            args: vec!["/uninstall".to_owned()],
+            interactive: true,
+            gone,
+            frees,
+            refused: None,
+        }]);
     }
     let Some((name, args)) = tool.remove.split_first() else { return Some(Vec::new()) };
     let program = if context::is_elevated() { None } else { program(cx, name) };
@@ -819,7 +826,7 @@ fn command(cx: &Context, tool: &Tool, item: &Item) -> Option<Vec<Fixed>> {
 /// The setup program Windows keeps for an installed program with this name, and its key in the list. It can uninstall as well.
 #[cfg(windows)]
 fn setup(entry: &str) -> Option<(String, PathBuf)> {
-    use crate::orphans::Key;
+    use crate::key::Key;
     [r"HKLM\SOFTWARE\WOW6432Node", r"HKLM\SOFTWARE"].iter().find_map(|hive| {
         let list = format!(r"{hive}\Microsoft\Windows\CurrentVersion\Uninstall");
         let all = Key::open(&list)?;

@@ -11,6 +11,8 @@ use crate::sweep::failed;
 use crate::text::{Text, t};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+#[cfg(any(unix, test))]
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -35,6 +37,12 @@ const NEVER: &[&str] = &[
     "networkd-dispatcher",
     "networking",
     "netplan*",
+    "wicked*",
+    "dnsmasq",
+    "unbound",
+    "named",
+    "bind9",
+    "mullvad*",
     "cloud-*",
     "wg-quick@*",
     "wpa_supplicant*",
@@ -73,6 +81,7 @@ const NEVER: &[&str] = &[
     "ntpsec",
     "fstrim",
     "lvm2-*",
+    "cryptsetup*",
     "zfs*",
     "multipathd",
     "iscsi*",
@@ -137,8 +146,8 @@ fn reported(said: &str) -> Text {
 
 /// What systemd knows about a unit.
 struct Shown {
-    /// `None` for one that is neither simply on nor off: without an [Install] section, generated, linked, or masked by
-    /// somebody else.
+    /// `None` for one that is neither simply on nor off: without an [Install] section, generated, or masked by somebody
+    /// else.
     on: Option<bool>,
     names: Vec<String>,
     /// The units under `Also=`
@@ -147,7 +156,11 @@ struct Shown {
 
 fn show(name: &str, user: bool) -> Result<Shown, Text> {
     let what = "--property=UnitFileState,Names,FragmentPath,DropInPaths";
-    let shown = systemctl(user, &["show", what, "--", name])?;
+    read(&systemctl(user, &["show", what, "--", name])?, name, user)
+}
+
+/// Reads the answer of `systemctl show` for one unit.
+fn read(shown: &str, name: &str, user: bool) -> Result<Shown, Text> {
     let field = |field: &str| {
         shown.lines().find_map(|line| line.strip_prefix(field)?.strip_prefix('=')).unwrap_or_default().to_owned()
     };
@@ -164,7 +177,8 @@ fn show(name: &str, user: bool) -> Result<Shown, Text> {
         on: match field("UnitFileState").as_str() {
             _ if own_mask => for_everybody(&[name.to_owned()].into()).then_some(false),
             "enabled" => Some(true),
-            "disabled" => Some(false),
+            // Linked: its file lies elsewhere, and nothing starts it.
+            "disabled" | "linked" => Some(false),
             _ => None,
         },
         names: words(field("Names")),
@@ -210,6 +224,10 @@ struct Family {
 }
 
 fn family(name: &str, user: bool) -> Result<Family, Text> {
+    family_of(name, |name| show(name, user))
+}
+
+fn family_of(name: &str, show: impl Fn(&str) -> Result<Shown, Text>) -> Result<Family, Text> {
     if !may(name, true) {
         return Err(refused(name));
     }
@@ -223,7 +241,7 @@ fn family(name: &str, user: bool) -> Result<Family, Text> {
         if !may(&next, true) {
             continue;
         }
-        let shown = show(&next, user)?;
+        let shown = show(&next)?;
         if next == name {
             on = shown.on;
         }
@@ -247,15 +265,45 @@ pub(super) struct State {
     pub links: Vec<Link>,
 }
 
-/// The state before a switch, when that is allowed. For off, all it takes along has to be allowed as well: an alias such
-/// as `display-manager.service` or something under `Also=` must not get past the list.
+/// The state before a switch, when that is allowed.
 pub(super) fn before(name: &str, user: bool, on: bool) -> Result<State, Text> {
-    let Family { on: now, all, .. } = family(name, user)?;
+    let family = family(name, user)?;
+    may_all(name, user, on, &family.all)?;
+    state_of(name, family.on, user, &family.all)
+}
+
+/// The answer of one `systemctl show` for many units. Says the same as [`super::possible`], which would have to start
+/// `systemctl` again for each of them.
+#[cfg(any(unix, test))]
+pub(crate) struct Asked<'a> {
+    user: bool,
+    units: HashMap<&'a str, &'a str>,
+}
+
+#[cfg(any(unix, test))]
+impl<'a> Asked<'a> {
+    pub(crate) fn new(text: &'a str, user: bool) -> Self {
+        let names = |block: &'a str| block.lines().find_map(|line| line.strip_prefix("Names=")).unwrap_or_default();
+        let named = |block: &'a str| names(block).split_whitespace().map(move |name| (name, block));
+        Self { user, units: text.split("\n\n").flat_map(named).collect() }
+    }
+
+    pub(crate) fn possible(&self, name: &str, on: bool) -> Result<(), Text> {
+        let known = |name: &str| self.units.get(name).map(|block| read(block, name, self.user));
+        let family = family_of(name, |name| known(name).unwrap_or_else(|| show(name, self.user)))?;
+        may_all(name, self.user, on, &family.all)?;
+        family.on.map(|_| ()).ok_or_else(|| cannot(name))
+    }
+}
+
+/// For off, all it takes along has to be allowed as well: an alias such as `display-manager.service` or something under
+/// `Also=` must not get past the list.
+fn may_all(name: &str, user: bool, on: bool, all: &BTreeSet<String>) -> Result<(), Text> {
     // Everything that talks over D-Bus has such an alias, only the bus itself is needed.
     if let Some(other) = all.iter().find(|other| !may(other, on) && !other.starts_with("dbus-org.")) {
         return Err(refused(other));
     }
-    if user && !on && for_everybody(&all) {
+    if user && !on && for_everybody(all) {
         let own = folder(user)?;
         let is_file = |unit: &&String| fs::symlink_metadata(own.join(unit)).is_ok_and(|meta| meta.is_file());
         if let Some(unit) = all.iter().find(is_file) {
@@ -267,7 +315,7 @@ pub(super) fn before(name: &str, user: bool, on: bool) -> Result<State, Text> {
             ));
         }
     }
-    state_of(name, now, user, &all)
+    Ok(())
 }
 
 fn state(name: &str, user: bool) -> Result<State, Text> {
@@ -276,8 +324,11 @@ fn state(name: &str, user: bool) -> Result<State, Text> {
 }
 
 fn state_of(name: &str, on: Option<bool>, user: bool, all: &BTreeSet<String>) -> Result<State, Text> {
-    let cannot = || t(&format!("{name} lässt sich nicht schalten"), &format!("{name} cannot be switched"));
-    Ok(State { on: on.ok_or_else(cannot)?, links: links(folder(user)?, all) })
+    Ok(State { on: on.ok_or_else(|| cannot(name))?, links: links(folder(user)?, all) })
+}
+
+fn cannot(name: &str) -> Text {
+    t(&format!("{name} lässt sich nicht schalten"), &format!("{name} cannot be switched"))
 }
 
 /// Where `systemctl` sets its links: `/etc/systemd/system`, `~/.config/systemd/user`.
@@ -289,7 +340,7 @@ fn folder(user: bool) -> Result<&'static Path, Text> {
 }
 
 /// All folders with units, the first one with a file for a unit counts. Asked once, lists have hundreds of units.
-fn unit_path(user: bool) -> Result<&'static [PathBuf], Text> {
+pub(crate) fn unit_path(user: bool) -> Result<&'static [PathBuf], Text> {
     static PATHS: [OnceLock<Vec<PathBuf>>; 2] = [OnceLock::new(), OnceLock::new()];
     let known = &PATHS[usize::from(user)];
     if let Some(paths) = known.get() {
@@ -319,6 +370,15 @@ fn links(folder: &Path, units: &BTreeSet<String>) -> Vec<Link> {
     found
 }
 
+/// The file of a unit that lies outside of these folders, when this is a link to one. Other links in them are only a
+/// second name, or a mask.
+pub(crate) fn linked(link: &Path, folders: &[PathBuf]) -> Option<PathBuf> {
+    fs::read_link(link).ok()?;
+    let file = fs::canonicalize(link).ok().filter(|file| file.is_file())?;
+    let inside = |folder: &PathBuf| fs::canonicalize(folder).is_ok_and(|folder| file.starts_with(folder));
+    (!folders.iter().any(inside)).then_some(file)
+}
+
 /// From the next start on, what runs now keeps running.
 pub(super) fn switch(name: &str, user: bool, on: bool) -> Result<(), Text> {
     if on {
@@ -331,7 +391,15 @@ pub(super) fn switch(name: &str, user: bool, on: bool) -> Result<(), Text> {
             systemctl_change(user, &["enable", "--", name])?;
         }
     } else {
+        // `disable` also takes out what is only linked here. Then systemd no longer knows the unit, and nobody could
+        // switch it on again, so those links come back.
+        let (own, folders) = (folder(user)?, unit_path(user)?);
+        let elsewhere = |unit: &String| linked(&own.join(unit), folders).map(|file| (own.join(unit), file));
+        let elsewhere: Vec<_> = family(name, user)?.all.iter().filter_map(elsewhere).collect();
         systemctl_change(user, &["disable", "--", name])?;
+        let gone = elsewhere.into_iter().filter(|(link, _)| fs::symlink_metadata(link).is_err());
+        let gone: Vec<String> = gone.map(|(_, file)| file.to_string_lossy().into_owned()).collect();
+        change("link", user, gone.iter())?;
         if user {
             // What is still on is on for everybody.
             change("mask", user, family(name, user)?.active.iter())?;
@@ -415,6 +483,32 @@ mod tests {
         {
             assert!(!may(odd, true), "{odd}");
         }
+    }
+
+    /// One answer for all: the same rules, and nobody is asked again.
+    #[test]
+    fn many_units_are_judged_by_one_answer() {
+        let folder = tempfile::tempdir().unwrap();
+        let unit = |name: &str, state: &str, names: &str, also: &str| {
+            let file = folder.path().join(name);
+            std::fs::write(&file, format!("[Install]\nAlso={also}\n")).unwrap();
+            format!("Id={name}\nNames={name} {names}\nUnitFileState={state}\nFragmentPath={}\n\n", file.display())
+        };
+        let text = [
+            unit("a.service", "enabled", "dbus-org.a.service", "a.socket"),
+            unit("a.socket", "enabled", "", ""),
+            unit("b.service", "enabled", "", "c.service"),
+            unit("c.service", "disabled", "display-manager.service", ""),
+            unit("d.timer", "linked", "", ""),
+            unit("e.service", "static", "", ""),
+        ]
+        .concat();
+        let asked = Asked::new(&text, false);
+        assert_eq!(asked.possible("a.service", false), Ok(()));
+        assert_eq!(asked.possible("d.timer", true), Ok(()));
+        assert!(asked.possible("b.service", false).unwrap_err().en.contains("display-manager.service"));
+        assert_eq!(asked.possible("c.service", true), Ok(()));
+        assert!(asked.possible("e.service", true).is_err());
     }
 
     #[test]

@@ -31,7 +31,7 @@ impl Drop for Open {
 
 pub(super) fn shrink(path: &Path, progress: &Progress) -> Outcome {
     match compact(path, progress) {
-        Ok(bytes) => Outcome { bytes, count: 1, open: None },
+        Ok(bytes) => Outcome { bytes, count: 1, ..Outcome::default() },
         Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32) => Outcome::stuck(t(
             "WSL oder Docker benutzt die Festplatte noch. Bitte vorher beenden.",
             "WSL or Docker still uses the disk. Please close it first.",

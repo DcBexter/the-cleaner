@@ -1,61 +1,32 @@
 # winapp2 Überschreibungen / Overrides
 #
-# skip: Abschnitte, die The Cleaner nicht aus winapp2 nimmt. Jeder Eintrag
-#   hat einen Grund darüber. Muster: Name des Abschnitts, "*" am Ende
-#   steht für die Nummer, die winapp2 anhängt.
+# skip: Abschnitte, die The Cleaner nicht aus winapp2 nimmt, mit ganzem Namen.
+#   Jeder Eintrag hat einen Grund. Der Stern am Ende gehört zum Namen.
+# skip_like: dasselbe mit Muster, "*" steht für beliebige Zeichen.
+# own_module: Muster für Abschnitte, um die sich src/browsers/ kümmert, mit Ausnahmen in own_module_not.
 # [rule."Name *"]: Feste Angaben für alle Teile eines Abschnitts.
-#   risk:     safe | costs | touchy (überschreibt die Klasse)
-#   reviewed: true, wenn jeder Schlüssel des Abschnitts angesehen wurde.
-#             Dann löscht The Cleaner endgültig statt in den Papierkorb.
-#   what, after: eigener Text in [deutsch, englisch], ersetzt den Klassentext.
+#   risk:     costs | touchy, für alle Teile, die ihre Klasse sicher nennt
+#   touchy:   Nummern der Schlüssel (FileKey und RegKey), die Eigenes enthalten können. Nur sie sind heikel.
+#             Braucht reviewed: Ändert sich der Abschnitt, stimmen die Nummern nicht mehr, dann ist er ganz heikel.
+#   reviewed: Fingerabdruck des Abschnitts, in dem jeder Schlüssel angesehen wurde.
+#             Klassen mit forever löschen dann endgültig statt in den Papierkorb.
 #
-# skip: sections The Cleaner does not take from winapp2. Each group has a reason.
-# [rule."Name *"]: fixed values for all parts of a section (see above).
+# skip: sections The Cleaner does not take from winapp2, by their whole name, each with a reason.
+# skip_like: the same with a pattern.
+# own_module: patterns for sections src/browsers/ takes care of, with exceptions in own_module_not.
+# [rule."Name *"]: fixed values for a section. risk: for all parts their class calls safe. touchy: numbers of the keys
+#   that may hold something of one's own, only for the wording in reviewed. Otherwise all of the section is touchy.
 #
 # Stand / as of: winapp2.ini Version 261121, Commit f967330a5cf0e701954fb51726e85722d0d36487
 
-# ---------------------------------------------------------------------------
-# skip: Browser. Eigenes Modul (src/browsers/), dort je Profil, Cookie und Seite.
-# skip: browsers. Own module (src/browsers/), per profile, cookie and site.
-# ---------------------------------------------------------------------------
+# Browser mit eigenem Modul stehen nicht hier: src/browsers/list.rs weiß, welche Stellen es selbst übernimmt.
+# Browsers are not in here: src/browsers/list.rs knows which places it takes care of itself.
+
+# Gespeicherte Passwörter löscht nichts, und nichts schwächt den Schutz eines Browsers (HSTS, Safe Browsing,
+# Sperrlisten, Zertifikate). / Nothing deletes saved passwords or weakens the protection of a browser.
+skip_like = ["* Saved Usernames & Passwords *", "* Saved Credentials *", "* Security & Threat Detection *"]
 
 skip = [
-  # Chromium-Familie / Chromium family
-  "Google Chrome *",
-  "Chromium *",
-  "Microsoft Edge *",
-  "Brave *",
-  "Opera *",
-  "Vivaldi *",
-  "Yandex *",
-  "Maxthon *",
-  "Sleipnir *",
-  "360 Secure Browser *",
-  "Iridium *",
-  "Helium *",
-  "Comodo Dragon *",
-  "Coc Coc *",
-  "Cent Browser *",
-  "Avast Secure Browser *",
-  "Epic Privacy Browser *",
-  "Arc *",
-  "Samsung Internet *",
-  "1Browser *",
-  # Firefox-Familie / Firefox family
-  "Mozilla Firefox *",
-  "Waterfox *",
-  "Pale Moon *",
-  "SeaMonkey *",
-  "LibreWolf *",
-  "Floorp *",
-  "Basilisk *",
-  "Midori *",
-  "Lunascape Phoebe *",
-
-  # Mail: Konten, Zertifikate und Verlauf liegen im Profil (nicht als Zwischenspeicher).
-  # Mail: accounts, certificates and history live in the profile, not in a cache.
-  "Thunderbird *",
-
   # Gespeicherte Anmeldungen, Verbindungen und Schlüssel: nie anfassen.
   # Saved credentials, connections and keys: never touch.
   "Windows Credential Manager Saved Credentials *",
@@ -66,115 +37,57 @@ skip = [
   "Windows Installer *",
   "Windows Event Logs *",
   "Windows Password Reset Audit *",
-  "1Browser Security & Threat Detection *",  # löscht Sperrlisten für Zertifikate, Safe-Browsing-Daten und HSTS, schwächt die Sicherheit
-  "360 Secure Browser Security & Threat Detection *",  # löscht Sperrlisten für Zertifikate, Safe-Browsing-Daten und HSTS, schwächt die Sicherheit
-  "Arc Security & Threat Detection *",  # Löscht HSTS, Safe-Browsing-, Sperrlisten- und Zertifikatsdaten: schwächt die Sicherheit des Browsers
-  "AOL Shield Security & Threat Detection *",  # Löscht HSTS, Safe-Browsing-, Sperrlisten- und Zertifikatsdaten: schwächt die Sicherheit des Browsers
   "Autodesk Revit *",  # löscht LDF-Dateien der LocalDB: Datenbankinstanz wird beschädigt
-  "Avast Secure Browser Security & Threat Detection *",  # löscht HSTS-Status, Safe-Browsing- und Zertifikats-/Sperrdaten: schwächt die Sicherheit
-  "AVG Secure Browser Security & Threat Detection *",  # löscht HSTS-Status, Safe-Browsing- und Zertifikats-/Sperrdaten: schwächt die Sicherheit
-  "Avira Secure Browser Security & Threat Detection *",  # löscht HSTS-Status, Safe-Browsing- und Zertifikats-/Sperrdaten: schwächt die Sicherheit
   "Be My Eyes *",  # löscht Zertifikatssperrlisten, SmartScreen, Safe Browsing, HSTS und Client-Zertifikate
-  "Brave Origin Security & Threat Detection *",  # löscht HSTS, Sperrlisten, Safe Browsing und Client-Zertifikate
-  "Brave Security & Threat Detection *",  # löscht HSTS, Sperrlisten, Safe Browsing und Client-Zertifikate
   "Basilisk Caches *",  # löscht cert9.db, Client-Zertifikatsauswahl und HSTS-Zustand
   "BlackBeltPrivacy DarkNet *",  # löscht 3rdParty (mitgelieferte Programmteile) und Docs
-  "BriskBard Security & Threat Detection *",  # löscht HSTS, Sperrlisten, Safe Browsing und Client-Zertifikate
-  "BrowserOS Security & Threat Detection *",  # löscht HSTS (TransportSecurity), Safe Browsing, Sperrlisten und PKI-Daten: schwächt Sicherheit
-  "Cent Browser Security & Threat Detection *",  # löscht HSTS (TransportSecurity), Safe Browsing, Sperrlisten und PKI-Daten: schwächt Sicherheit
-  "CCleaner Browser Security & Threat Detection *",  # löscht HSTS (TransportSecurity), Safe Browsing, Sperrlisten und PKI-Daten: schwächt Sicherheit
-  "Chromium Security & Threat Detection *",  # löscht HSTS (TransportSecurity), Safe Browsing, Sperrlisten und PKI-Daten: schwächt Sicherheit
   "CorelDRAW Graphics Suite X7 *",  # löscht Setup-Ordner im Programmverzeichnis; Reparatur und Deinstallation brechen
-  "Comet Security & Threat Detection *",  # löscht HSTS-Zustand, Safe Browsing, Zertifikatssperrlisten und Client-Zertifikate; schwächt Sicherheit
-  "Coc Coc Security & Threat Detection *",  # löscht HSTS-Zustand, Safe Browsing, Zertifikatssperrlisten und Client-Zertifikate; schwächt Sicherheit
-  "Comodo Dragon Security & Threat Detection *",  # löscht HSTS-Zustand, Safe Browsing, Zertifikatssperrlisten und Client-Zertifikate; schwächt Sicherheit
-  "Cromite Security & Threat Detection *",  # löscht HSTS-Liste, Zertifikatssperren, Client-Zertifikate und Safe-Browsing-Daten; schwächt die Sicherheit
-  "Ecosia Browser Security & Threat Detection *",  # entfernt Safe Browsing, Zertifikats- und HSTS-Daten: schwächt Sicherheit
   "DuckDuckGo Caches *",  # löscht *.ldb, CURRENT, MANIFEST, Journale: zerstört Browser-Datenbanken
   "Dropbox *",  # löscht Sync-Datenbanken, SQLite-WAL/Journal und ganz LocalAppData\Dropbox: Beschädigung, Neuverknüpfung
-  "DuckDuckGo Security & Threat Detection *",  # entfernt Safe Browsing, Sperrlisten, HSTS, Client-Zertifikate: schwächt Sicherheit
-  "Epic Privacy Browser Security & Threat Detection *",  # löscht Sperrlisten, Safe-Browsing-Daten und Client-Zertifikate: schwächt die Sicherheit
   "FlashPeak SlimJet Caches *",  # LevelDB-Dateien, Journale und LOCK im Profil: kann Datenbanken beschädigen
-  "FlashPeak SlimJet Security & Threat Detection *",  # löscht Sperrlisten, Safe-Browsing-Daten und Client-Zertifikate: schwächt die Sicherheit
   "FLEXnet *",  # Sicherung des Lizenzspeichers: Lizenzen können unwiederbringlich sein
   "Epic Privacy Browser Caches *",  # LevelDB-Dateien, Journale und LOCK im Profil: kann Datenbanken beschädigen
   "ESET *",  # Updfiles/Oldfiles eines Virenscanners: kann Updates und Rollback stören
   "Floorp Caches *",  # cert9.db, security_state, Sperrdatei: Zertifikate und Sicherheitszustand gehen verloren
   "Foxit PhantomPDF *",  # löscht CMap-Ressourcen (*.lst) des OCR-Plugins im Programmordner
-  "Ghost Browser Security & Threat Detection *",  # schwächt Sicherheit: Safe Browsing, Sperrlisten, HSTS, Client-Zertifikate
   "GoldKey Acellus *",  # löscht Safe Browsing, Zertifikatsperrlisten, HSTS und Client-Zertifikate der App
   "GEAR DIFx *",  # Downloaded Installations (MSI-Quellen fremder Programme) und unbekannte GUID-Ordner komplett
-  "Genspark Browser Security & Threat Detection *",  # schwächt Sicherheit: Safe Browsing, Sperrlisten, HSTS, Client-Zertifikate
-  "Google Chrome Security & Threat Detection *",  # löscht HSTS-Status, Safe-Browsing- und Sperrlisten, Client-Zertifikate: schwächt Sicherheit
-  "Helium Security & Threat Detection *",  # löscht HSTS-Status, Safe-Browsing- und Sperrlisten, Client-Zertifikate: schwächt Sicherheit
   "IceCat Caches *",  # löscht cert9.db (Zertifikate), HSTS-Status und security_state (Sperrdaten)
-  "Jatter Security & Threat Detection *",  # Löscht HSTS, Sperrlisten für Zertifikate, Safe-Browsing-Daten und Client-Zertifikate: schwächt die Sicherheit
-  "Iridium Security & Threat Detection *",  # Löscht HSTS, Sperrlisten für Zertifikate, Safe-Browsing-Daten und Client-Zertifikate: schwächt die Sicherheit
   "Kaspersky *",  # greift in Datenbanken (-wal, -shm, strg*) des Virenschutzes ein; kann Schutz beschädigen
   "Lexware *",  # Löschen der Datenbank-Transaktionsprotokolle kann die Buchhaltung unbrauchbar machen
   "Lexmark Inkjet *",  # entfernt Installationspfade aus der Registry
   "Logitech LogiOptions *",  # löscht die Programmdateien von LogiBolt unter Program Files
   "Microsoft HTML Help *",  # löscht mitgelieferte Hilfedateien (*.chw, *.cnt) in %WinDir%\Help
-  "Microsoft Edge Security & Threat Detection *",  # löscht Safe-Browsing-Listen, Sperrlisten, HSTS-Status und Client-Zertifikate
   "McAfee *",  # löscht Firewall-Daten (MPF\data) und Daten des Virenschutzes
-  "Maxthon Security & Threat Detection *",  # löscht Safe-Browsing-Listen, Sperrlisten, HSTS-Status und Client-Zertifikate
   "Malwarebytes *",  # löscht Registry-Hives, Konfigurationssicherungen und Daten des Schutzdienstes
-  "NAVER Whale Security & Threat Detection *",  # löscht HSTS, Zertifikatssperrlisten, Safe Browsing, Client-Zertifikate; schwächt Sicherheit
   "Mullvad Caches *",  # als Cache benannt, löscht aber Zertifikate (cert9.db), HSTS- und Sperrlistenstatus
   "Mozilla Firefox Caches *",  # als Cache benannt, löscht aber Zertifikate (cert9.db), HSTS- und Sperrlistenstatus
   "Mypal Caches *",  # als Cache benannt, löscht aber Zertifikate (cert9.db), HSTS- und Sperrlistenstatus
   "Multi Password Recovery *",  # löscht Treiberdienst, Enum-, CLSID- und Dateityp-Schlüssel in HKLM; beschädigt das Programm
   "Nuclear Dawn Developer Files *",  # Löscht Skripte für Einheiten und Fahrzeuge sowie SDK-Werkzeuge; Spieldateien fehlen danach
-  "Norton Secure Browser Security & Threat Detection *",  # Löscht HSTS-Status, Sperrlisten für Zertifikate, Safe-Browsing-Daten und Client-Zertifikate und schwächt so den Schutz
   "Nuclear Dawn SK Gamemode *",  # Entfernt die Karten eines Spielmodus aus der Installation
-  "Norton Neo Security & Threat Detection *",  # Löscht HSTS-Status, Sperrlisten für Zertifikate, Safe-Browsing-Daten und Client-Zertifikate und schwächt so den Schutz
   "Nuclear Dawn Custom Content *",  # Löscht ganze Modell- und Materialordner sowie Karten nach weiten Mustern; das Spiel wird beschädigt
   "Nuclear Dawn Tutorials *",  # Entfernt Tutorial-Karten, Medien und Stimmen; das Tutorial ist danach kaputt
   "PC Trek Advanced Password Recovery Suite *",  # löscht eine exe aus dem Programmordner
-  "Opera GX Security & Threat Detection *",  # löscht HSTS-Zustand, Sperrlisten, Safe-Browsing-Daten und Client-Zertifikate: schwächt Sicherheit
   "Pet Pals: Animal Doctor *",  # löscht die mitgelieferte Java-Laufzeit (jre) des Spiels
-  "Opera Security & Threat Detection *",  # löscht HSTS-Zustand, Sperrlisten, Safe-Browsing-Daten und Client-Zertifikate: schwächt Sicherheit
-  "QQBrowser Security & Threat Detection *",  # loescht HSTS, Safe Browsing, Sperrlisten, Client-Zertifikate: schwaecht Sicherheit
-  "Samsung Internet Security & Threat Detection *",  # loescht HSTS-, Safe-Browsing-, PKI- und Sperrlisten-Daten des Browsers, schwaecht die Sicherheit
-  "Shift Security & Threat Detection *",  # löscht HSTS-Status, Sperrlisten für Zertifikate, Safe-Browsing-Daten und Clientzertifikate; schwächt die Sicherheit
-  "Sigma Security & Threat Detection *",  # löscht HSTS-Status, Sperrlisten für Zertifikate, Safe-Browsing-Daten und Clientzertifikate; schwächt die Sicherheit
-  "Sleipnir Security & Threat Detection *",  # löscht HSTS-Status, Sperrlisten für Zertifikate, Safe-Browsing-Daten und Clientzertifikate; schwächt die Sicherheit
   "Steam Installers *",  # Löscht in allen Spielordnern *setup*.exe, DSETUP*.DLL, Hilfs-DLLs, *.ini u. a.; Spiele können danach defekt sein
-  "Supermium Security & Threat Detection *",  # Löscht HSTS-Zustand, Zertifikatssperrlisten, Safe-Browsing-Daten und Client-Zertifikate; schwächt die Sicherheit
   "Thorium Caches *",  # Löscht LevelDB-Dateien (CURRENT, MANIFEST, *.ldb), beschädigt Profil
   "Thunderbird Caches *",  # Löscht cert9.db und Sicherheitszustand
   "The Dream Machine *",  # Löscht Spieldateien
   "System Mechanic *",  # Löscht XML/TXT im Programmordner und Systemdateien
-  "Thorium Security & Threat Detection *",  # Entfernt HSTS, Sperrlisten, Safe Browsing, Client-Zertifikate
-  "UC Security & Threat Detection *",  # entfernt HSTS, Sperrlisten, Safe-Browsing-Daten und Clientzertifikate: schwächt Sicherheit
   "TVersity *",  # löscht *.1/*.2/*.3 in System32 und alle *.exe im Codec-Pack-Ordner
-  "Ulaa Security & Threat Detection *",  # entfernt HSTS, Sperrlisten, Safe-Browsing-Daten und Clientzertifikate: schwächt Sicherheit
   "Windows Mail *",  # Löschen von Prüfpunkt und Transaktionsprotokollen kann die Mail-Datenbank zerstören
   "Waterfox Caches *",  # löscht cert9.db, SiteSecurityServiceState und ClientAuthRememberList: Zertifikate und HSTS gehen verloren
   "WinAce *",  # *.cnt sind Inhaltsdateien der Programmhilfe von WinAce
-  "Wavebox Security & Threat Detection *",  # löscht HSTS, Safe-Browsing-, Sperr- und Zertifikatsdaten; schwächt die Sicherheit
-  "Vivaldi Security & Threat Detection *",  # löscht HSTS, Safe-Browsing-, Sperr- und Zertifikatsdaten; schwächt die Sicherheit
   "Windows Logs *",  # catroot2/CatRoot (Signaturprüfung) und BITS-Warteschlange; kann Windows Update beschädigen
   "Windows Subsystems *",  # Sammeleintrag löscht Windows-Konfiguration (MIME, Datenträgerbereinigung, Installationsquellen, SRU)
-  "Yandex Security & Threat Detection *",  # schwächt Sicherheit: HSTS, Sperrlisten, Safe Browsing, Client-Zertifikate
   "Yandex Caches *",  # löscht *.ldb, CURRENT, MANIFEST und beschädigt so Datenbanken des Profils
   "Zen Caches *",  # löscht cert9.db, SiteSecurityServiceState und security_state: Zertifikate und Schutz weg
   "Windows Recycle Bin *",  # Von windows-system.toml abgedeckt (recycle-bin). / Covered by windows-system.toml (recycle-bin).
   "32bit Web Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "AVG Secure Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "ArtisBrowser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "Avira Secure Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "BrowserOS *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "CCleaner Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "Ecosia Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "FlashPeak SlimJet *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
   "Gainedge Better Explorer *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "Genspark Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "Ghost Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
   "Lynx Web Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
   "NetSurf Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "Norton Secure Browser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
-  "QQBrowser *",  # Browser: eigenes Modul (src/browsers/). / Browser: own module (src/browsers/).
 ]
 
 # Hinweis: "Windows Error Reporting *" bleibt drin. Nur ReportArchive und
@@ -200,2129 +113,2824 @@ reviewed = "bf83cb81351f1b65"
 [rule."Notepad++ *"]
 reviewed = "a9693fb18d3fe3f8"
 
-
 [rule."WinRAR *"]
 reviewed = "83d6d90cef2bcd35"
 
-
 [rule."Adobe Acrobat Reader *"]
-risk = "touchy"  # Cookies, AC-Ordner, Einstellungen, Symbolleisten, Review-Ordner, Sitzungsfenster, Identitaet, Sync, Benachrichtigungs-DB (Schlüssel 1, 2, 3, 4, 6, 7, 14, 15, 16, 19, 21, 22, 23, 24, 25, 27, 28, 30, 36)
-
+touchy = [1, 2, 3, 4, 6, 7, 14, 15, 16, 19, 21, 22, 23, 24, 25, 27, 28, 30, 36]  # Cookies, AC-Ordner, Einstellungen, Symbolleisten, Review-Ordner, Sitzungsfenster, Identitaet, Sync, Benachrichtigungs-DB
+reviewed = "0320fdf3a3d4ab15"
 
 [rule."Adobe Acrobat *"]
-risk = "touchy"  # Cookies/Anmeldung, Konvertierungseinstellungen, Symbolleisten/Layout, Binder, Ansichten, Identitaet, Sync, Benachrichtigungs-DB (Schlüssel 10, 11, 12, 15, 19, 20, 21, 23, 27, 29)
-
+touchy = [10, 11, 12, 15, 19, 20, 21, 23, 27, 29]  # Cookies/Anmeldung, Konvertierungseinstellungen, Symbolleisten/Layout, Binder, Ansichten, Identitaet, Sync, Benachrichtigungs-DB
+reviewed = "dc5f86bfc267d51c"
 
 [rule."Microsoft Office *"]
-risk = "touchy"  # FileKey 5,8,14,19,22,33,62: Symbolleisten, Proofing-Einstellungen, ungesyncte Office-/OneNote-Aenderungen, AC-Anmeldungen, Serverzertifikate. RegKey 9,10,15,16,19,23,24,25,32,33: Office-Einstellungen, Webvorlagen, vertraute Dokumente (gleiche Nummern als FileKey nicht gemeint) (Schlüssel 5, 8, 9, 10, 14, 15, 16, 19, 22, 23, 24, 25, 32, 33, 62)
-
+touchy = [5, 8, 9, 10, 14, 15, 16, 19, 22, 23, 24, 25, 32, 33, 62]  # FileKey 5,8,14,19,22,33,62: Symbolleisten, Proofing-Einstellungen, ungesyncte Office-/OneNote-Aenderungen, AC-Anmeldungen, Serverzertifikate. RegKey 9,10,15,16,19,23,24,25,32,33: Office-Einstellungen, Webvorlagen, vertraute Dokumente (gleiche Nummern als FileKey nicht gemeint)
+reviewed = "6691dacf4b203798"
 
 [rule."Discord *"]
 reviewed = "04316939be6419b2"
 
-
 [rule."Zoom *"]
 reviewed = "38b2974eeb973042"
-
 
 # Offline-Musik liegt im Ordner "cached" unter LocalState. Darum heikel, nicht Zwischenspeicher.
 # Offline music sits in the "cached" folder under LocalState. Hence touchy, not cache.
 [rule."Spotify *"]
-risk = "touchy"  # local_sync_state: Zustand der Offline-Synchronisation (Schlüssel 2)
+touchy = [2]  # local_sync_state: Zustand der Offline-Synchronisation
+reviewed = "06a104942ada8d77"
 
 [rule."1Browser Default App Handlers *"]
-risk = "touchy"  # PreferredApps ist die eigene Wahl, welche App Links öffnet (Schlüssel 1)
+touchy = [1]  # PreferredApps ist die eigene Wahl, welche App Links öffnet
+reviewed = "40fc4677ecf6c44e"
 
 [rule."1Browser Web Browsing Session *"]
-risk = "touchy"  # offene Tabs und Sitzungswiederherstellung gehen verloren (Schlüssel 2)
+touchy = [2]  # offene Tabs und Sitzungswiederherstellung gehen verloren
+reviewed = "6de141aa863c3081"
 
 [rule."1Browser Extension Cookies *"]
-risk = "touchy"  # Anmeldungen von Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen von Erweiterungen
+reviewed = "81ca2a91fbb88250"
 
 [rule.".NET Framework *"]
-risk = "touchy"  # SetupCache wird für Reparatur/Deinstallation von .NET gebraucht (Schlüssel 12)
+touchy = [12]  # SetupCache wird für Reparatur/Deinstallation von .NET gebraucht
+reviewed = "597c35db2d820b18"
 
 [rule."360 Secure Browser Pinned Tabs *"]
-risk = "touchy"  # fehlender Prüfwert kann angeheftete Tabs zurücksetzen (Schlüssel 1)
+touchy = [1]  # fehlender Prüfwert kann angeheftete Tabs zurücksetzen
+reviewed = "21a7c4521929452c"
 
 [rule."360 Secure Browser Web Browsing Cookies *"]
-risk = "touchy"  # meldet überall ab (Schlüssel 1)
+touchy = [1]  # meldet überall ab
+reviewed = "f20b6b7a0c0c66aa"
 
 [rule."1Browser Web Browsing Cookies *"]
-risk = "touchy"  # meldet überall ab (Schlüssel 1)
+touchy = [1]  # meldet überall ab
+reviewed = "853019624884ef3d"
 
 [rule.".NET Reflector *"]
-risk = "touchy"  # Reflector.cfg sind eigene Einstellungen und Assembly-Listen (Schlüssel 1)
+touchy = [1]  # Reflector.cfg sind eigene Einstellungen und Assembly-Listen
+reviewed = "367c996fe37902ac"
 
 [rule."4K YouTube to MP3 *"]
-risk = "touchy"  # XML-Daten der App und Zielordner-Einstellung (Schlüssel 1, 2)
+touchy = [1, 2]  # XML-Daten der App und Zielordner-Einstellung
+reviewed = "0bd074dfe1d5595f"
 
 [rule."360 Secure Browser Extension Cookies *"]
-risk = "touchy"  # Anmeldungen von Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen von Erweiterungen
+reviewed = "662142e1915bcc7e"
 
 [rule."ABBYY FineReader *"]
-risk = "touchy"  # 5/6: Benutzerwörterbücher (Cache); übrige: eingerichtete Signatur (Zertifikat, Bild) (Schlüssel 5, 6, 79, 80, 109, 110, 135, 136)
+touchy = [5, 6, 79, 80, 109, 110, 135, 136]  # 5/6: Benutzerwörterbücher (Cache); übrige: eingerichtete Signatur (Zertifikat, Bild)
+reviewed = "c0db0c48222b8411"
 
 [rule."ABBYY Lingvo *"]
-risk = "touchy"  # FavoriteDirections sind selbst gewählte Favoriten (Schlüssel 1)
+touchy = [1]  # FavoriteDirections sind selbst gewählte Favoriten
+reviewed = "303f20179bd7edb1"
 
 [rule."360 Secure Browser Default App Handlers *"]
-risk = "touchy"  # PreferredApps ist die eigene Wahl, welche App Links öffnet (Schlüssel 1)
+touchy = [1]  # PreferredApps ist die eigene Wahl, welche App Links öffnet
+reviewed = "acda728e68e9ae71"
 
 [rule."1Browser DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen, auch für Offline-Inhalte (Schlüssel 1)
+touchy = [1]  # DRM-Lizenzen, auch für Offline-Inhalte
+reviewed = "d3f5fc22d784f00f"
 
 [rule."4K Video Downloader *"]
-risk = "touchy"  # XML-Daten der App, Ordnerüberwachung, rtf/txt im Programmordner (Lizenztexte), Zielordner-Einstellung (Schlüssel 1, 3, 4, 5)
+touchy = [1, 3, 4, 5]  # XML-Daten der App, Ordnerüberwachung, rtf/txt im Programmordner (Lizenztexte), Zielordner-Einstellung
+reviewed = "9025a0660e239bf4"
 
 [rule."ABBYY ScreenshotReader *"]
-risk = "touchy"  # XML-Einstellungen (Schlüssel 1)
+touchy = [1]  # XML-Einstellungen
+reviewed = "def6a924b33bd683"
 
 [rule."1Browser Caches *"]
-risk = "touchy"  # 3: ServerCertificate kann selbst hinterlegte Zertifikate enthalten; 9: GCM Store hält Push-Anmeldungen (Schlüssel 3, 9)
+touchy = [3, 9]  # 3: ServerCertificate kann selbst hinterlegte Zertifikate enthalten; 9: GCM Store hält Push-Anmeldungen
+reviewed = "fabf6a12e6d26b6b"
 
 [rule."1Browser Pinned Tabs *"]
-risk = "touchy"  # fehlender Prüfwert kann angeheftete Tabs zurücksetzen (Schlüssel 1)
+touchy = [1]  # fehlender Prüfwert kann angeheftete Tabs zurücksetzen
+reviewed = "930246a86e67c379"
 
 [rule."360 Secure Browser Caches *"]
-risk = "touchy"  # 5: ServerCertificate kann selbst hinterlegte Zertifikate enthalten; 11: GCM Store hält Push-Anmeldungen (Schlüssel 5, 11)
+touchy = [5, 11]  # 5: ServerCertificate kann selbst hinterlegte Zertifikate enthalten; 11: GCM Store hält Push-Anmeldungen
+reviewed = "52d1dd5c8ce11fb5"
 
 [rule."360 Secure Browser Web Browsing Session *"]
-risk = "touchy"  # offene Tabs und Sitzungswiederherstellung gehen verloren (Schlüssel 3)
+touchy = [3]  # offene Tabs und Sitzungswiederherstellung gehen verloren
+reviewed = "d625510a65e979a6"
 
 [rule."360 Secure Browser DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen, auch für Offline-Inhalte (Schlüssel 1)
+touchy = [1]  # DRM-Lizenzen, auch für Offline-Inhalte
+reviewed = "5c065cfebb409be1"
 
 [rule."Abelssoft ScreenVideo *"]
-risk = "touchy"  # Cache im Videos-Ordner kann ungespeicherte Aufnahmen enthalten (Schlüssel 2)
+touchy = [2]  # Cache im Videos-Ordner kann ungespeicherte Aufnahmen enthalten
+reviewed = "524a862a7692d649"
 
 [rule."360 Internet Security *"]
-risk = "touchy"  # *.bk sind Sicherungskopien der Desktop-Zäune (Schlüssel 1)
+touchy = [1]  # *.bk sind Sicherungskopien der Desktop-Zäune
+reviewed = "e6c0207733da9a74"
 
 [rule."AMP Font Viewer *"]
-risk = "touchy"  # eingestellter Standard-Kopierordner (Schlüssel 1)
+touchy = [1]  # eingestellter Standard-Kopierordner
+reviewed = "228f53bd9641a30d"
 
 [rule."Advanced XLS Converter *"]
-risk = "touchy"  # OPT = Optionen (Schlüssel 4)
+touchy = [4]  # OPT = Optionen
+reviewed = "3cad9d1fcdccfed5"
 
 [rule."AI Roboform *"]
-risk = "touchy"  # _InstallerDir: gespeicherter Installationspfad (Schlüssel 1)
+touchy = [1]  # _InstallerDir: gespeicherter Installationspfad
+reviewed = "8ac6b37da7f80373"
 
 [rule."Adobe Fresco *"]
-risk = "touchy"  # UWP-AC-Ordner komplett, enthaelt auch Cookies/Anmeldungen (Schlüssel 1)
+touchy = [1]  # UWP-AC-Ordner komplett, enthaelt auch Cookies/Anmeldungen
+reviewed = "1ff81d3451c9aef5"
 
 [rule."Adaptec's Audio CD *"]
-risk = "touchy"  # CD-Info (selbst eingegebene Titeldaten) (Schlüssel 1)
+touchy = [1]  # CD-Info (selbst eingegebene Titeldaten)
+reviewed = "cbd15b2515854b8c"
 
 [rule."Active@ KillDisk *"]
-risk = "touchy"  # *.xml im Programmordner: Einstellungen/Konfiguration (Schlüssel 1)
+touchy = [1]  # *.xml im Programmordner: Einstellungen/Konfiguration
+reviewed = "a12f2b7fc5d09001"
 
 [rule."Aignes Website-Watcher *"]
-risk = "touchy"  # Sicherungskopien der Einstellungen (Schlüssel 3)
+touchy = [3]  # Sicherungskopien der Einstellungen
+reviewed = "8e8d9567c88b619d"
 
 [rule."Amazon Prime Video *"]
-risk = "touchy"  # UWP-AC-Ordner komplett, enthaelt auch Cookies/Anmeldungen (Schlüssel 1)
+touchy = [1]  # UWP-AC-Ordner komplett, enthaelt auch Cookies/Anmeldungen
+reviewed = "5ef4d8b9e880487b"
 
 [rule."Advanced Uninstaller *"]
-risk = "touchy"  # *.dat im Programmdatenordner: Einstellungen/Ueberwachungsdaten (Schlüssel 1)
+touchy = [1]  # *.dat im Programmdatenordner: Einstellungen/Ueberwachungsdaten
+reviewed = "b6a185b9c994d86c"
 
 [rule."AloneWolf Sign Photo *"]
-risk = "touchy"  # eigener Wasserzeichentext (Schlüssel 2)
+touchy = [2]  # eigener Wasserzeichentext
+reviewed = "e8d88c6ccd3b583e"
 
 [rule."Adobe XD *"]
-risk = "touchy"  # UWP-AC-Ordner komplett, enthaelt auch Cookies/Anmeldungen (Schlüssel 1)
+touchy = [1]  # UWP-AC-Ordner komplett, enthaelt auch Cookies/Anmeldungen
+reviewed = "41d63108d1a8f376"
 
 [rule."Amazon Music *"]
-risk = "touchy"  # UWP-AC-Ordner komplett, enthaelt auch Cookies/Anmeldungen (Schlüssel 10)
+touchy = [10]  # UWP-AC-Ordner komplett, enthaelt auch Cookies/Anmeldungen
+reviewed = "aab7c066ea0de8c0"
 
 [rule."Ace Stream *"]
-risk = "touchy"  # *.ini = Einstellungen (Schlüssel 1)
+touchy = [1]  # *.ini = Einstellungen
+reviewed = "dfe99b07f01bce4a"
 
 [rule."Active@ File Recovery *"]
-risk = "touchy"  # *.xml im Programmordner: Einstellungen/Konfiguration (Schlüssel 1)
+touchy = [1]  # *.xml im Programmordner: Einstellungen/Konfiguration
+reviewed = "9b119f58ff0df957"
 
 [rule."Adobe Express Photos *"]
-risk = "touchy"  # UWP-AC-Ordner komplett, enthaelt auch Cookies/Anmeldungen (Schlüssel 1)
+touchy = [1]  # UWP-AC-Ordner komplett, enthaelt auch Cookies/Anmeldungen
+reviewed = "1cea69653ef9698f"
 
 [rule."Algorius Net Viewer *"]
-risk = "touchy"  # install-Ordner: ggf. Installationspakete, die das Programm braucht (Schlüssel 1)
+touchy = [1]  # install-Ordner: ggf. Installationspakete, die das Programm braucht
+reviewed = "25e278fcc6127cd7"
 
 [rule."Alcohol 52% *"]
-risk = "touchy"  # Images: Liste/Bibliothek der eigenen Abbilder (Schlüssel 2)
+touchy = [2]  # Images: Liste/Bibliothek der eigenen Abbilder
+reviewed = "7d551c07b09b17ef"
 
 [rule."Adobe Elements Organizer *"]
-risk = "touchy"  # *.xml: Konfiguration der ueberwachten Ordner (Schlüssel 6)
+touchy = [6]  # *.xml: Konfiguration der ueberwachten Ordner
+reviewed = "0f69676b7f69cb5c"
 
 [rule."Apowersoft RecCloud *"]
-risk = "touchy"  # CacheProjects des Videoeditors kann Projekte enthalten (Schlüssel 4)
+touchy = [4]  # CacheProjects des Videoeditors kann Projekte enthalten
+reviewed = "adaa7d47bad63cb5"
 
 [rule."Anthropic Claude *"]
-risk = "touchy"  # AC-Ordner der Store-App kann Cookies/Anmeldungen (INetCookies) enthalten; *.log* trifft Transaktionsprotokolle der Registry-Hives (settings.dat/User.dat): Einstellungen können verloren gehen oder beschädigt werden (Schlüssel 2, 4, 5)
+touchy = [2, 4, 5]  # AC-Ordner der Store-App kann Cookies/Anmeldungen (INetCookies) enthalten; *.log* trifft Transaktionsprotokolle der Registry-Hives (settings.dat/User.dat): Einstellungen können verloren gehen oder beschädigt werden
+reviewed = "73f7b262bd27da71"
 
 [rule."Apple Music *"]
-risk = "touchy"  # AC-Ordner der Store-App kann Cookies/Anmeldungen (INetCookies) enthalten; *.log* trifft Transaktionsprotokolle der Registry-Hives (settings.dat/User.dat): Einstellungen können verloren gehen oder beschädigt werden; Ganzer Ordner 'Apple Computer' kann Einstellungen und Bibliotheksdaten enthalten; iTunes Migration kann übernommene Bibliotheksdaten enthalten (Schlüssel 1, 2, 6, 8, 9)
+touchy = [1, 2, 6, 8, 9]  # AC-Ordner der Store-App kann Cookies/Anmeldungen (INetCookies) enthalten; *.log* trifft Transaktionsprotokolle der Registry-Hives (settings.dat/User.dat): Einstellungen können verloren gehen oder beschädigt werden; Ganzer Ordner 'Apple Computer' kann Einstellungen und Bibliotheksdaten enthalten; iTunes Migration kann übernommene Bibliotheksdaten enthalten
+reviewed = "385ea47049669d93"
 
 [rule."Arc DRM Data *"]
-risk = "touchy"  # MediaFoundationCdmStore enthält DRM-Lizenzen (Schlüssel 1)
+touchy = [1]  # MediaFoundationCdmStore enthält DRM-Lizenzen
+reviewed = "4c6faf012ed3ebf9"
 
 [rule."Apowersoft GitMind *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 14, 32)
+touchy = [14, 32]  # Cookies: Anmeldungen
+reviewed = "526538b8c3c25d4f"
 
 [rule."Apple iCloud *"]
-risk = "touchy"  # AC-Ordner der Store-App kann Cookies/Anmeldungen (INetCookies) enthalten; *.log* trifft Transaktionsprotokolle der Registry-Hives (settings.dat/User.dat): Einstellungen können verloren gehen oder beschädigt werden (Schlüssel 1, 5, 6)
+touchy = [1, 5, 6]  # AC-Ordner der Store-App kann Cookies/Anmeldungen (INetCookies) enthalten; *.log* trifft Transaktionsprotokolle der Registry-Hives (settings.dat/User.dat): Einstellungen können verloren gehen oder beschädigt werden
+reviewed = "4e7bd335c980dca0"
 
 [rule."AOMEI Backupper *"]
-risk = "touchy"  # brlog.xml als Einstellungen eingestuft (Schlüssel 2)
+touchy = [2]  # brlog.xml als Einstellungen eingestuft
+reviewed = "d32eb2737a62def5"
 
 [rule."AOL Shield Web Browsing Session *"]
-risk = "touchy"  # Sitzungen: offene Tabs (Schlüssel 2)
+touchy = [2]  # Sitzungen: offene Tabs
+reviewed = "268f0c40f2159217"
 
 [rule."Ashampoo Money *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 12, 30)
+touchy = [12, 30]  # Cookies: Anmeldungen
+reviewed = "9d44e1a0503f4981"
 
 [rule."Apple iTunes *"]
-risk = "touchy"  # AC-Ordner der Store-App kann Cookies/Anmeldungen (INetCookies) enthalten; *.log* trifft Transaktionsprotokolle der Registry-Hives (settings.dat/User.dat): Einstellungen können verloren gehen oder beschädigt werden; Cookies: Anmeldungen; *.xml im iTunes-Ordner trifft iTunesPrefs.xml (Einstellungen) (Schlüssel 2, 5, 6, 11, 12)
+touchy = [2, 5, 6, 11, 12]  # AC-Ordner der Store-App kann Cookies/Anmeldungen (INetCookies) enthalten; *.log* trifft Transaktionsprotokolle der Registry-Hives (settings.dat/User.dat): Einstellungen können verloren gehen oder beschädigt werden; Cookies: Anmeldungen; *.xml im iTunes-Ordner trifft iTunesPrefs.xml (Einstellungen)
+reviewed = "828668ce94bcc209"
 
 [rule."ApexDC++ *"]
-risk = "touchy"  # Queue.bkp.xml ist Sicherung der Download-Warteschlange; Übertragungsverlauf; Logs von DC++ enthalten Chatverläufe (Schlüssel 1, 3, 4, 6, 7, 8, 10)
+touchy = [1, 3, 4, 6, 7, 8, 10]  # Queue.bkp.xml ist Sicherung der Download-Warteschlange; Übertragungsverlauf; Logs von DC++ enthalten Chatverläufe
+reviewed = "10e89f385fc021c0"
 
 [rule."AOL Shield Caches *"]
-risk = "touchy"  # ServerCertificate: selbst importierte Zertifikate/Vertrauenseinstellungen (Schlüssel 3)
+touchy = [3]  # ServerCertificate: selbst importierte Zertifikate/Vertrauenseinstellungen
+reviewed = "75c0f0c414c77ca2"
 
 [rule."Ashampoo App *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 14, 32)
+touchy = [14, 32]  # Cookies: Anmeldungen
+reviewed = "1a8014c90ccdcae3"
 
 [rule."AOL Shield Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen
+reviewed = "0ca97a3a7a30fbdd"
 
 [rule."Apple Devices *"]
-risk = "touchy"  # AC-Ordner der Store-App kann Cookies/Anmeldungen (INetCookies) enthalten; *.log* trifft Transaktionsprotokolle der Registry-Hives (settings.dat/User.dat): Einstellungen können verloren gehen oder beschädigt werden (Schlüssel 1, 5, 6)
+touchy = [1, 5, 6]  # AC-Ordner der Store-App kann Cookies/Anmeldungen (INetCookies) enthalten; *.log* trifft Transaktionsprotokolle der Registry-Hives (settings.dat/User.dat): Einstellungen können verloren gehen oder beschädigt werden
+reviewed = "f5c7da694d94b930"
 
 [rule."AOL Shield Extension Cookies *"]
-risk = "touchy"  # Cookies der Erweiterungen: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies der Erweiterungen: Anmeldungen
+reviewed = "4e25f44add6ffdaa"
 
 [rule."ArtisBrowser Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen
+reviewed = "6032c4c1711751cb"
 
 [rule."AnywaySoft Any VPN *"]
-risk = "touchy"  # AC-Ordner der Store-App kann Cookies/Anmeldungen (INetCookies) enthalten; *.log* trifft Transaktionsprotokolle der Registry-Hives (settings.dat/User.dat): Einstellungen können verloren gehen oder beschädigt werden (Schlüssel 1, 2, 3)
+touchy = [1, 2, 3]  # AC-Ordner der Store-App kann Cookies/Anmeldungen (INetCookies) enthalten; *.log* trifft Transaktionsprotokolle der Registry-Hives (settings.dat/User.dat): Einstellungen können verloren gehen oder beschädigt werden
+reviewed = "a6b0732eb977bfba"
 
 [rule."Ashampoo Action Click *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 13, 31)
+touchy = [13, 31]  # Cookies: Anmeldungen
+reviewed = "d546f4759d8aeb2d"
 
 [rule."Arc Caches *"]
-risk = "touchy"  # ServerCertificate: selbst importierte Zertifikate/Vertrauenseinstellungen (Schlüssel 4)
+touchy = [4]  # ServerCertificate: selbst importierte Zertifikate/Vertrauenseinstellungen
+reviewed = "383d3d39a82e0268"
 
 [rule."ASCOMP Cleaning Suite *"]
-risk = "touchy"  # ClientID in den Einstellungen, evtl. lizenzrelevant (Schlüssel 1)
+touchy = [1]  # ClientID in den Einstellungen, evtl. lizenzrelevant
+reviewed = "3eea309af6ec61a2"
 
 [rule."Ant Video Downloader *"]
-risk = "touchy"  # TemporaryFilesLocation ist der eingestellte Ordner, eine Einstellung (Schlüssel 1)
+touchy = [1]  # TemporaryFilesLocation ist der eingestellte Ordner, eine Einstellung
+reviewed = "2b71aa207d22a3a1"
 
 [rule."Arduino LLC Arduino IDE *"]
-risk = "touchy"  # AC-Ordner der Store-App kann Cookies/Anmeldungen (INetCookies) enthalten; *.log* trifft Transaktionsprotokolle der Registry-Hives (settings.dat/User.dat): Einstellungen können verloren gehen oder beschädigt werden (Schlüssel 3, 4, 5)
+touchy = [3, 4, 5]  # AC-Ordner der Store-App kann Cookies/Anmeldungen (INetCookies) enthalten; *.log* trifft Transaktionsprotokolle der Registry-Hives (settings.dat/User.dat): Einstellungen können verloren gehen oder beschädigt werden
+reviewed = "e9d854617898d241"
 
 [rule."AOL Shield DRM Data *"]
-risk = "touchy"  # MediaFoundationCdmStore enthält DRM-Lizenzen (Schlüssel 1)
+touchy = [1]  # MediaFoundationCdmStore enthält DRM-Lizenzen
+reviewed = "a45a5cc73b7cfacf"
 
 [rule."Apple TV *"]
-risk = "touchy"  # AC-Ordner der Store-App kann Cookies/Anmeldungen (INetCookies) enthalten; *.log* trifft Transaktionsprotokolle der Registry-Hives (settings.dat/User.dat): Einstellungen können verloren gehen oder beschädigt werden; iTunes Migration kann übernommene Bibliotheksdaten enthalten (Schlüssel 1, 6, 9, 10)
+touchy = [1, 6, 9, 10]  # AC-Ordner der Store-App kann Cookies/Anmeldungen (INetCookies) enthalten; *.log* trifft Transaktionsprotokolle der Registry-Hives (settings.dat/User.dat): Einstellungen können verloren gehen oder beschädigt werden; iTunes Migration kann übernommene Bibliotheksdaten enthalten
+reviewed = "99137b02da6354b3"
 
 [rule."AOL Shield Pinned Tabs *"]
-risk = "touchy"  # Löschen des Prüfwerts pinned_tabs setzt angeheftete Tabs zurück (Schlüssel 1)
+touchy = [1]  # Löschen des Prüfwerts pinned_tabs setzt angeheftete Tabs zurück
+reviewed = "3df7c5d78ca692fe"
 
 [rule."Avast Secure Browser Web Browsing Cookies *"]
-risk = "touchy"  # Cookies = Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies = Anmeldungen
+reviewed = "d36a3ce480767a06"
 
 [rule."AVG Secure Browser DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen und Entschlüsselungsmodul (Schlüssel 1, 2)
+touchy = [1, 2]  # DRM-Lizenzen und Entschlüsselungsmodul
+reviewed = "25ed2ef3222d1c1a"
 
 [rule."ASUS ProArt Creator Hub *"]
-risk = "touchy"  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten (Schlüssel 1)
+touchy = [1]  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten
+reviewed = "533f4ddc05d507c3"
 
 [rule."ASUS Keyboard Hotkeys *"]
-risk = "touchy"  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten (Schlüssel 1)
+touchy = [1]  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten
+reviewed = "a6a6c717207b2718"
 
 [rule."Avira Secure Browser DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen und Entschlüsselungsmodul (Schlüssel 1, 2)
+touchy = [1, 2]  # DRM-Lizenzen und Entschlüsselungsmodul
+reviewed = "9798676a3dca0989"
 
 [rule."Avira Secure Browser Web Browsing Session *"]
-risk = "touchy"  # offene Tabs/Sitzung (Schlüssel 2)
+touchy = [2]  # offene Tabs/Sitzung
+reviewed = "b560966739a6873d"
 
 [rule."Avira Secure Browser Caches *"]
-risk = "touchy"  # ServerCertificate: selbst verwaltete Zertifikate (Schlüssel 3)
+touchy = [3]  # ServerCertificate: selbst verwaltete Zertifikate
+reviewed = "44f304e67d26df5c"
 
 [rule."Auslogics BoostSpeed *"]
-risk = "touchy"  # gewählte Laufwerke (Einstellung) (Schlüssel 16, 25)
+touchy = [16, 25]  # gewählte Laufwerke (Einstellung)
+reviewed = "8cc42b1f5c842659"
 
 [rule."Avast Secure Browser Pinned Tabs *"]
-risk = "touchy"  # angeheftete Tabs sind eigene Einstellung (Schlüssel 1)
+touchy = [1]  # angeheftete Tabs sind eigene Einstellung
+reviewed = "70105e8dca16948b"
 
 [rule."ASUS ROG GameVisual *"]
-risk = "touchy"  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten (Schlüssel 1)
+touchy = [1]  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten
+reviewed = "e11e99ceb60facc2"
 
 [rule."AVG AntiVirus *"]
-risk = "touchy"  # RegKeys PUB-Detected/Removed des Virenschutzes, Inhalt unklar (evtl. Entscheidungen zu Funden) (Schlüssel 1, 2, 3, 4)
+touchy = [1, 2, 3, 4]  # RegKeys PUB-Detected/Removed des Virenschutzes, Inhalt unklar (evtl. Entscheidungen zu Funden)
+reviewed = "064c6bae22aa667a"
 
 [rule."AVG Secure Browser Web Browsing Session *"]
-risk = "touchy"  # offene Tabs/Sitzung (Schlüssel 2)
+touchy = [2]  # offene Tabs/Sitzung
+reviewed = "d70a76d7b3611fd6"
 
 [rule."AVG PC TuneUp *"]
-risk = "touchy"  # *_tureg_old sind Sicherungskopien der Registry (Schlüssel 29, 30)
+touchy = [29, 30]  # *_tureg_old sind Sicherungskopien der Registry
+reviewed = "76c052ea1535b9cd"
 
 [rule."AVG Secure Browser Caches *"]
-risk = "touchy"  # ServerCertificate: selbst verwaltete Zertifikate (Schlüssel 3)
+touchy = [3]  # ServerCertificate: selbst verwaltete Zertifikate
+reviewed = "1004c86ba0bb2981"
 
 [rule."Avast Secure Browser Default App Handlers *"]
-risk = "touchy"  # PreferredApps: gewählte Standard-Apps (Schlüssel 1)
+touchy = [1]  # PreferredApps: gewählte Standard-Apps
+reviewed = "d6679e608513ac70"
 
 [rule."Auslogics Duplicate File Finder *"]
-risk = "touchy"  # RegKey CheckDrives: gewählte Laufwerke (Einstellung) (Schlüssel 1)
+touchy = [1]  # RegKey CheckDrives: gewählte Laufwerke (Einstellung)
+reviewed = "c5452673e4f5ec38"
 
 [rule."Avira Secure Browser Pinned Tabs *"]
-risk = "touchy"  # angeheftete Tabs sind eigene Einstellung (Schlüssel 1)
+touchy = [1]  # angeheftete Tabs sind eigene Einstellung
+reviewed = "5d07a73ff42ffed0"
 
 [rule."Avira Secure Browser Extension Cookies *"]
-risk = "touchy"  # Anmeldungen von Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen von Erweiterungen
+reviewed = "532296d0370e9a2b"
 
 [rule."ASUS Windows Mixed Reality Headset *"]
-risk = "touchy"  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten (Schlüssel 1)
+touchy = [1]  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten
+reviewed = "3a0d3b60bdb8df82"
 
 [rule."ASUS USB Charger Plus *"]
-risk = "touchy"  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten (Schlüssel 1)
+touchy = [1]  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten
+reviewed = "023a8aeecf61a3bb"
 
 [rule."ASUS GlideX *"]
-risk = "touchy"  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten (Schlüssel 1)
+touchy = [1]  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten
+reviewed = "fe8ffe0b5a3dbf3f"
 
 [rule."Avast Secure Browser Extension Cookies *"]
-risk = "touchy"  # Anmeldungen von Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen von Erweiterungen
+reviewed = "74bc2c8d604200a4"
 
 [rule."Atlantis Word Processor *"]
-risk = "touchy"  # eigene Absenderadresse für Umschläge (Schlüssel 14)
+touchy = [14]  # eigene Absenderadresse für Umschläge
+reviewed = "dc0313c4a10c8b53"
 
 [rule."Avira Secure Browser Web Browsing Cookies *"]
-risk = "touchy"  # Cookies = Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies = Anmeldungen
+reviewed = "0b18fce710359866"
 
 [rule."Avast Cleanup *"]
-risk = "touchy"  # RegKeys FixProblems: ganze Einstellungsschlüssel (Schlüssel 1, 2)
+touchy = [1, 2]  # RegKeys FixProblems: ganze Einstellungsschlüssel
+reviewed = "633e291b83643043"
 
 [rule."Avast Secure Browser DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen und Entschlüsselungsmodul (Schlüssel 1, 2)
+touchy = [1, 2]  # DRM-Lizenzen und Entschlüsselungsmodul
+reviewed = "f28c56347d16b5c2"
 
 [rule."AVG Secure Browser Pinned Tabs *"]
-risk = "touchy"  # angeheftete Tabs sind eigene Einstellung (Schlüssel 1)
+touchy = [1]  # angeheftete Tabs sind eigene Einstellung
+reviewed = "bac7bc0f6c16fbb8"
 
 [rule."ASUS ExpertWidget *"]
-risk = "touchy"  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten (Schlüssel 1)
+touchy = [1]  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten
+reviewed = "fb08f448a8b192de"
 
 [rule."ASUS Quick Launch *"]
-risk = "touchy"  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten (Schlüssel 1)
+touchy = [1]  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten
+reviewed = "ea705ec1bb793958"
 
 [rule."AVG Secure Browser Default App Handlers *"]
-risk = "touchy"  # PreferredApps: gewählte Standard-Apps (Schlüssel 1)
+touchy = [1]  # PreferredApps: gewählte Standard-Apps
+reviewed = "fa15b049cf5ffc60"
 
 [rule."AstroGrep *"]
-risk = "touchy"  # allgemeine Einstellungen des Programms (Schlüssel 1)
+touchy = [1]  # allgemeine Einstellungen des Programms
+reviewed = "a7b34f4d86b98c82"
 
 [rule."ASUS TUF Aura Core *"]
-risk = "touchy"  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten (Schlüssel 1)
+touchy = [1]  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten
+reviewed = "0a431f89abf4856b"
 
 [rule."Audacity *"]
-risk = "touchy"  # DefaultOpenPath ist eine eingestellte Vorgabe (Schlüssel 1)
+touchy = [1]  # DefaultOpenPath ist eine eingestellte Vorgabe
+reviewed = "581362f2ba49df9b"
 
 [rule."Avast *"]
-risk = "touchy"  # RegKey: ganzer Schlüssel Avast Browser Cleanup (Einstellungen) (Schlüssel 1)
+touchy = [1]  # RegKey: ganzer Schlüssel Avast Browser Cleanup (Einstellungen)
+reviewed = "a720448ebd8aa640"
 
 [rule."ASUS Dial & Control Panel *"]
-risk = "touchy"  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten (Schlüssel 1)
+touchy = [1]  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten
+reviewed = "f6b96f99c9a1d43b"
 
 [rule."Avast Secure Browser Web Browsing Session *"]
-risk = "touchy"  # offene Tabs/Sitzung (Schlüssel 2)
+touchy = [2]  # offene Tabs/Sitzung
+reviewed = "b46fbf3e8dedc0dc"
 
 [rule."AVG Secure Browser Web Browsing Cookies *"]
-risk = "touchy"  # Cookies = Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies = Anmeldungen
+reviewed = "2b2231ac0a569154"
 
 [rule."AVG Secure Browser Extension Cookies *"]
-risk = "touchy"  # Anmeldungen von Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen von Erweiterungen
+reviewed = "a3672d39748b0279"
 
 [rule."ASUS Expert Site Manager *"]
-risk = "touchy"  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten (Schlüssel 1)
+touchy = [1]  # ganzer AC-Ordner der App, kann Cookies/Anmeldungen und Zustand enthalten
+reviewed = "3963c4253ad28d69"
 
 [rule."Avast Secure Browser Caches *"]
-risk = "touchy"  # ServerCertificate: selbst verwaltete Zertifikate (Schlüssel 3)
+touchy = [3]  # ServerCertificate: selbst verwaltete Zertifikate
+reviewed = "f3b9c4b9d2485281"
 
 [rule."Avira Secure Browser Default App Handlers *"]
-risk = "touchy"  # PreferredApps: gewählte Standard-Apps (Schlüssel 1)
+touchy = [1]  # PreferredApps: gewählte Standard-Apps
+reviewed = "38b9f08a02047e72"
 
 [rule."Brave Caches *"]
-risk = "touchy"  # ServerCertificate (eigene Zertifikate); GCM Store (Push-Registrierungen) (Schlüssel 3, 9)
+touchy = [3, 9]  # ServerCertificate (eigene Zertifikate); GCM Store (Push-Registrierungen)
+reviewed = "81ed70743287ede6"
 
 [rule."Basilisk Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "94662d4fcb63ab59"
 
 [rule."Brave Origin Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "a66e52b149185b70"
 
 [rule."Brave Origin Extension Cookies *"]
-risk = "touchy"  # Anmeldungen von Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen von Erweiterungen
+reviewed = "9e0392e0f4bd7f67"
 
 [rule."BreeZip *"]
-risk = "touchy"  # AC kann Cookies/Anmeldung enthalten (Schlüssel 1)
+touchy = [1]  # AC kann Cookies/Anmeldung enthalten
+reviewed = "34f41279e193afbe"
 
 [rule."BriskBard Caches *"]
-risk = "touchy"  # ServerCertificate (eigene Zertifikate); GCM Store (Push-Registrierungen) (Schlüssel 3, 9, 22)
+touchy = [3, 9, 22]  # ServerCertificate (eigene Zertifikate); GCM Store (Push-Registrierungen)
+reviewed = "bdca01a3d65d6761"
 
 [rule."Borland Delphi 7 *"]
-risk = "touchy"  # gespeicherte IDE-Sitzung (Schlüssel 3)
+touchy = [3]  # gespeicherte IDE-Sitzung
+reviewed = "c04b8de3ba432347"
 
 [rule."Brave DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen und Entschlüsselungsmodul (Schlüssel 1, 2)
+touchy = [1, 2]  # DRM-Lizenzen und Entschlüsselungsmodul
+reviewed = "4569dfdb9b670ede"
 
 [rule."Brave Pinned Tabs *"]
-risk = "touchy"  # Prüfsumme der angehefteten Tabs; ohne sie kann der Browser sie zurücksetzen (Schlüssel 1, 2, 3)
+touchy = [1, 2, 3]  # Prüfsumme der angehefteten Tabs; ohne sie kann der Browser sie zurücksetzen
+reviewed = "e36ad3e5eb710d3a"
 
 [rule."Borland C++ Builder 5.0 *"]
-risk = "touchy"  # gespeicherte IDE-Sitzung (Schlüssel 3)
+touchy = [3]  # gespeicherte IDE-Sitzung
+reviewed = "4e6dc9f109b45542"
 
 [rule."Brave Origin Caches *"]
-risk = "touchy"  # ServerCertificate (eigene Zertifikate); GCM Store (Push-Registrierungen) (Schlüssel 3, 9)
+touchy = [3, 9]  # ServerCertificate (eigene Zertifikate); GCM Store (Push-Registrierungen)
+reviewed = "8ae34bd182dcc953"
 
 [rule."Brave Origin DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen und Entschlüsselungsmodul (Schlüssel 1, 2)
+touchy = [1, 2]  # DRM-Lizenzen und Entschlüsselungsmodul
+reviewed = "9ce8d0319667a1aa"
 
 [rule."Bree AI *"]
-risk = "touchy"  # AC kann Cookies/Anmeldung enthalten (Schlüssel 1)
+touchy = [1]  # AC kann Cookies/Anmeldung enthalten
+reviewed = "640ffe106ffede8c"
 
 [rule."BrowserOS DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen und Entschlüsselungsmodul (Schlüssel 1, 2)
+touchy = [1, 2]  # DRM-Lizenzen und Entschlüsselungsmodul
+reviewed = "33a1fd57a86c92db"
 
 [rule."Brave Origin Pinned Tabs *"]
-risk = "touchy"  # Prüfsumme der angehefteten Tabs; ohne sie kann der Browser sie zurücksetzen (Schlüssel 1)
+touchy = [1]  # Prüfsumme der angehefteten Tabs; ohne sie kann der Browser sie zurücksetzen
+reviewed = "31a98b25a8d3c39b"
 
 [rule."Brave Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "e66a2226a4bf30fb"
 
 [rule."Brave Origin Web Browsing Session *"]
-risk = "touchy"  # offene Tabs/Sitzung (Schlüssel 2)
+touchy = [2]  # offene Tabs/Sitzung
+reviewed = "49fc217e244a5efa"
 
 [rule."Brave Extension Cookies *"]
-risk = "touchy"  # Anmeldungen von Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen von Erweiterungen
+reviewed = "180eae996eb47ee1"
 
 [rule."Borland Developer Studio 2006 *"]
-risk = "touchy"  # gespeicherte IDE-Sitzung (Schlüssel 3)
+touchy = [3]  # gespeicherte IDE-Sitzung
+reviewed = "f35f1c45e428d9a3"
 
 [rule."BriskBard DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen und Entschlüsselungsmodul (Schlüssel 1, 4)
+touchy = [1, 4]  # DRM-Lizenzen und Entschlüsselungsmodul
+reviewed = "7e3a3aee93072395"
 
 [rule."BriskBard Extension Cookies *"]
-risk = "touchy"  # Anmeldungen von Erweiterungen (Schlüssel 1, 2)
+touchy = [1, 2]  # Anmeldungen von Erweiterungen
+reviewed = "81a944a993dd417d"
 
 [rule."BrowserOS Caches *"]
-risk = "touchy"  # ServerCertificate (eigene Zertifikate); GCM Store (Push-Registrierungen) (Schlüssel 3, 9)
+touchy = [3, 9]  # ServerCertificate (eigene Zertifikate); GCM Store (Push-Registrierungen)
+reviewed = "c5fba034f9687eb5"
 
 [rule."BriskBard Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1, 2)
+touchy = [1, 2]  # Cookies: Anmeldungen gehen verloren
+reviewed = "aadacaed464ec092"
 
 [rule."BitTorrent Incomplete Downloads *"]
-risk = "touchy"  # unfertige Downloads, Fortschritt der Warteschlange geht verloren (Schlüssel 1)
+touchy = [1]  # unfertige Downloads, Fortschritt der Warteschlange geht verloren
+reviewed = "c225579377deb214"
 
 [rule."Brave Web Browsing Session *"]
-risk = "touchy"  # offene Tabs/Sitzung (Schlüssel 2)
+touchy = [2]  # offene Tabs/Sitzung
+reviewed = "66b0c9e7d48ab7b3"
 
 [rule."BriskBard Web Browsing Session *"]
-risk = "touchy"  # offene Tabs/Sitzung (Schlüssel 2)
+touchy = [2]  # offene Tabs/Sitzung
+reviewed = "b5e80b60f16b4887"
 
 [rule."Canon Print Assistant *"]
-risk = "touchy"  # AC-Ordner komplett (Cookies, App-Daten); *.log* trifft settings.dat.LOG1 (Registry-Hive der App) (Schlüssel 1, 2, 3)
+touchy = [1, 2, 3]  # AC-Ordner komplett (Cookies, App-Daten); *.log* trifft settings.dat.LOG1 (Registry-Hive der App)
+reviewed = "5146a46c156fc1f1"
 
 [rule."Canon PRINT *"]
-risk = "touchy"  # AC-Ordner komplett (Cookies, App-Daten); *.log* trifft settings.dat.LOG1 (Registry-Hive der App) (Schlüssel 1, 2, 3)
+touchy = [1, 2, 3]  # AC-Ordner komplett (Cookies, App-Daten); *.log* trifft settings.dat.LOG1 (Registry-Hive der App)
+reviewed = "75a39a54b3ecc1dc"
 
 [rule."Canon *"]
-risk = "touchy"  # *log*.* mit RECURSE im Druckerordner trifft auch Dateien wie *Dialog*/*Catalog* (Schlüssel 1)
+touchy = [1]  # *log*.* mit RECURSE im Druckerordner trifft auch Dateien wie *Dialog*/*Catalog*
+reviewed = "6058ddbd179c73e6"
 
 [rule."Cent Browser Caches *"]
-risk = "touchy"  # ServerCertificate: vom Benutzer importierte bzw. als vertraut eingestufte Zertifikate (Schlüssel 3)
+touchy = [3]  # ServerCertificate: vom Benutzer importierte bzw. als vertraut eingestufte Zertifikate
+reviewed = "fa0fda07f3fe5fe6"
 
 [rule."Chromium Extension Cookies *"]
-risk = "touchy"  # Cookies der Erweiterungen: Anmeldungen weg (Schlüssel 1)
+touchy = [1]  # Cookies der Erweiterungen: Anmeldungen weg
+reviewed = "7c005d585a4dbbcc"
 
 [rule."BrowserOS Web Browsing Session *"]
-risk = "touchy"  # Sessions: offene Tabs und Fenster gehen verloren (Schlüssel 2)
+touchy = [2]  # Sessions: offene Tabs und Fenster gehen verloren
+reviewed = "39e638d22ea27179"
 
 [rule."Cent Browser Pinned Tabs *"]
-risk = "touchy"  # PreferenceMACs pinned_tabs: angeheftete Tabs (Einstellung) werden zurückgesetzt (Schlüssel 1)
+touchy = [1]  # PreferenceMACs pinned_tabs: angeheftete Tabs (Einstellung) werden zurückgesetzt
+reviewed = "d93c950f4345e17f"
 
 [rule."Chromium DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen (CdmStore) und Widevine-Modul; Lizenzen/Offline-Inhalte gehen verloren (Schlüssel 1, 2)
+touchy = [1, 2]  # DRM-Lizenzen (CdmStore) und Widevine-Modul; Lizenzen/Offline-Inhalte gehen verloren
+reviewed = "5955333dca0e19c5"
 
 [rule."CCleaner Browser Caches *"]
-risk = "touchy"  # ServerCertificate: vom Benutzer importierte bzw. als vertraut eingestufte Zertifikate (Schlüssel 3)
+touchy = [3]  # ServerCertificate: vom Benutzer importierte bzw. als vertraut eingestufte Zertifikate
+reviewed = "3bfd8250d38dcac0"
 
 [rule."Chromium Caches *"]
-risk = "touchy"  # ServerCertificate: vom Benutzer importierte bzw. als vertraut eingestufte Zertifikate (Schlüssel 3)
+touchy = [3]  # ServerCertificate: vom Benutzer importierte bzw. als vertraut eingestufte Zertifikate
+reviewed = "c07312286da5fc7a"
 
 [rule."Cisco WebEx *"]
-risk = "touchy"  # webex_*.ini.bk ist eine Sicherungskopie der Einstellungen (Schlüssel 2)
+touchy = [2]  # webex_*.ini.bk ist eine Sicherungskopie der Einstellungen
+reviewed = "37809ea5ae09685a"
 
 [rule."Bullzip PDF Printer *"]
-risk = "touchy"  # user.ini sind die Druckereinstellungen (Schlüssel 1)
+touchy = [1]  # user.ini sind die Druckereinstellungen
+reviewed = "9d7c4f10f717cf92"
 
 [rule."CCleaner Browser DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen (CdmStore) und Widevine-Modul; Lizenzen/Offline-Inhalte gehen verloren (Schlüssel 1, 2)
+touchy = [1, 2]  # DRM-Lizenzen (CdmStore) und Widevine-Modul; Lizenzen/Offline-Inhalte gehen verloren
+reviewed = "4d3aac87b63cd24d"
 
 [rule."Cent Browser Default App Handlers *"]
-risk = "touchy"  # PreferredApps: gewählte Standard-Apps sind Einstellungen (Schlüssel 1)
+touchy = [1]  # PreferredApps: gewählte Standard-Apps sind Einstellungen
+reviewed = "2996c0d352fd5c8e"
 
 [rule."BrowserOS Pinned Tabs *"]
-risk = "touchy"  # PreferenceMACs pinned_tabs: angeheftete Tabs (Einstellung) werden zurückgesetzt (Schlüssel 1)
+touchy = [1]  # PreferenceMACs pinned_tabs: angeheftete Tabs (Einstellung) werden zurückgesetzt
+reviewed = "3e6655b1be25f1dc"
 
 [rule."BrowserOS Extension Cookies *"]
-risk = "touchy"  # Cookies der Erweiterungen: Anmeldungen weg (Schlüssel 1)
+touchy = [1]  # Cookies der Erweiterungen: Anmeldungen weg
+reviewed = "405602c6a29637a7"
 
 [rule."Chromium Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen bei Webseiten weg (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen bei Webseiten weg
+reviewed = "a8553839393e949a"
 
 [rule."Cent Browser Web Browsing Session *"]
-risk = "touchy"  # Sessions: offene Tabs und Fenster gehen verloren (Schlüssel 2)
+touchy = [2]  # Sessions: offene Tabs und Fenster gehen verloren
+reviewed = "0759fa11790f08df"
 
 [rule."CamStudio *"]
-risk = "touchy"  # Temp-Ordner kann ungespeicherte Aufnahmen enthalten (Schlüssel 1)
+touchy = [1]  # Temp-Ordner kann ungespeicherte Aufnahmen enthalten
+reviewed = "541a135d489ca2c3"
 
 [rule."CCleaner *"]
-risk = "touchy"  # RegKeys: unklare Konfigurations-, Signatur- und Update-Schlüsselwerte von CCleaner (nicht die gleich nummerierten FileKeys) (Schlüssel 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
+touchy = [1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]  # RegKeys: unklare Konfigurations-, Signatur- und Update-Schlüsselwerte von CCleaner (nicht die gleich nummerierten FileKeys)
+reviewed = "37a920a50f8c94d5"
 
 [rule."Chromium Web Browsing Session *"]
-risk = "touchy"  # Sessions: offene Tabs und Fenster gehen verloren (Schlüssel 2)
+touchy = [2]  # Sessions: offene Tabs und Fenster gehen verloren
+reviewed = "5422c57bed1b7fe3"
 
 [rule."CCleaner Browser Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen bei Webseiten weg (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen bei Webseiten weg
+reviewed = "1cf945da13fe6bc9"
 
 [rule."CCleaner Browser Web Browsing Session *"]
-risk = "touchy"  # Sessions: offene Tabs und Fenster gehen verloren (Schlüssel 2)
+touchy = [2]  # Sessions: offene Tabs und Fenster gehen verloren
+reviewed = "fd6295a2b245b58b"
 
 [rule."ChomikBox *"]
-risk = "touchy"  # queue-download-*.ini ist die Download-Warteschlange (Schlüssel 1)
+touchy = [1]  # queue-download-*.ini ist die Download-Warteschlange
+reviewed = "3cfa9f0b5972c89f"
 
 [rule."Chromium Pinned Tabs *"]
-risk = "touchy"  # PreferenceMACs pinned_tabs: angeheftete Tabs (Einstellung) werden zurückgesetzt (Schlüssel 1)
+touchy = [1]  # PreferenceMACs pinned_tabs: angeheftete Tabs (Einstellung) werden zurückgesetzt
+reviewed = "bdbf73ed02b5755d"
 
 [rule."Cent Browser DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen (CdmStore) und Widevine-Modul; Lizenzen/Offline-Inhalte gehen verloren (Schlüssel 1, 2)
+touchy = [1, 2]  # DRM-Lizenzen (CdmStore) und Widevine-Modul; Lizenzen/Offline-Inhalte gehen verloren
+reviewed = "00bfc423763f9186"
 
 [rule."Cent Browser Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen bei Webseiten weg (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen bei Webseiten weg
+reviewed = "bfe53c73ae0ead01"
 
 [rule."CCleaner Browser Default App Handlers *"]
-risk = "touchy"  # PreferredApps: gewählte Standard-Apps sind Einstellungen (Schlüssel 1)
+touchy = [1]  # PreferredApps: gewählte Standard-Apps sind Einstellungen
+reviewed = "1669e9988392f952"
 
 [rule."CCDump *"]
-risk = "touchy"  # winapp.ini, winreg.ini, winsys.ini: Regel- und eigene Einstellungsdateien (Schlüssel 1)
+touchy = [1]  # winapp.ini, winreg.ini, winsys.ini: Regel- und eigene Einstellungsdateien
+reviewed = "fe0a53b8ada103dd"
 
 [rule."CCleaner Browser Extension Cookies *"]
-risk = "touchy"  # Cookies der Erweiterungen: Anmeldungen weg (Schlüssel 1)
+touchy = [1]  # Cookies der Erweiterungen: Anmeldungen weg
+reviewed = "f2e9d753cd758fe3"
 
 [rule."Bulk Image Downloader *"]
-risk = "touchy"  # RegKey 1 und 2: gemerkte Download- und Öffnen-Ordner (Einstellungen) (Schlüssel 1, 2)
+touchy = [1, 2]  # RegKey 1 und 2: gemerkte Download- und Öffnen-Ordner (Einstellungen)
+reviewed = "9bbd5b16fc888958"
 
 [rule."BrowserOS Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen bei Webseiten weg (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen bei Webseiten weg
+reviewed = "b20615adfb80ccb9"
 
 [rule."CCleaner Browser Pinned Tabs *"]
-risk = "touchy"  # PreferenceMACs pinned_tabs: angeheftete Tabs (Einstellung) werden zurückgesetzt (Schlüssel 1)
+touchy = [1]  # PreferenceMACs pinned_tabs: angeheftete Tabs (Einstellung) werden zurückgesetzt
+reviewed = "63592f64e981ecd0"
 
 [rule."Cent Browser Extension Cookies *"]
-risk = "touchy"  # Cookies der Erweiterungen: Anmeldungen weg (Schlüssel 1)
+touchy = [1]  # Cookies der Erweiterungen: Anmeldungen weg
+reviewed = "f1b687c3c9545e84"
 
 [rule."Chromium Default App Handlers *"]
-risk = "touchy"  # PreferredApps: gewählte Standard-Apps sind Einstellungen (Schlüssel 1)
+touchy = [1]  # PreferredApps: gewählte Standard-Apps sind Einstellungen
+reviewed = "7655f30cbd42b9bf"
 
 [rule."CloneDVD *"]
-risk = "touchy"  # eingestellte Arbeits- und Protokollpfade (Schlüssel 1, 2, 3, 4)
+touchy = [1, 2, 3, 4]  # eingestellte Arbeits- und Protokollpfade
+reviewed = "6c2121cb833f01fd"
 
 [rule."Coolmuster PDF Image Extractor *"]
-risk = "touchy"  # Einstellungsdatei (Schlüssel 1)
+touchy = [1]  # Einstellungsdatei
+reviewed = "7ec50932fadc438c"
 
 [rule."Comet Pinned Tabs *"]
-risk = "touchy"  # angeheftete Tabs sind eine Einstellung (Schlüssel 1)
+touchy = [1]  # angeheftete Tabs sind eine Einstellung
+reviewed = "8069f931baf4b5d5"
 
 [rule."Coc Coc Pinned Tabs *"]
-risk = "touchy"  # angeheftete Tabs sind eine Einstellung (Schlüssel 1)
+touchy = [1]  # angeheftete Tabs sind eine Einstellung
+reviewed = "d71166b5e1cbe6ee"
 
 [rule."Cromite Default App Handlers *"]
-risk = "touchy"  # eingestellte Link-Zuordnungen zu Apps (Schlüssel 1)
+touchy = [1]  # eingestellte Link-Zuordnungen zu Apps
+reviewed = "1e8bde731b198488"
 
 [rule."Comodo Dragon Caches *"]
-risk = "touchy"  # ServerCertificate: selbst hinzugefügte Zertifikate; GCM Store: Push-Anmeldungen (Schlüssel 3, 9)
+touchy = [3, 9]  # ServerCertificate: selbst hinzugefügte Zertifikate; GCM Store: Push-Anmeldungen
+reviewed = "a36dfac6370b8942"
 
 [rule."Comet Web Browsing Session *"]
-risk = "touchy"  # offene Tabs und Sitzung (Schlüssel 2)
+touchy = [2]  # offene Tabs und Sitzung
+reviewed = "a848c4adbbd858b2"
 
 [rule."CopyTo Synchronizer *"]
-risk = "touchy"  # selbst angelegte Verknüpfungen, Quell- und Zielordner (Schlüssel 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40)
+touchy = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40]  # selbst angelegte Verknüpfungen, Quell- und Zielordner
+reviewed = "f1d8118d9c501067"
 
 [rule."Comodo Dragon Default App Handlers *"]
-risk = "touchy"  # eingestellte Link-Zuordnungen zu Apps (Schlüssel 1)
+touchy = [1]  # eingestellte Link-Zuordnungen zu Apps
+reviewed = "570dac9cd3824e5e"
 
 [rule."Corel Wordperfect *"]
-risk = "touchy"  # HerRFL als Einstellung eingestuft, Inhalt unklar (Schlüssel 7)
+touchy = [7]  # HerRFL als Einstellung eingestuft, Inhalt unklar
+reviewed = "19221cd9cf6274e0"
 
 [rule."Clover *"]
-risk = "touchy"  # Last *: letzte Sitzung und Tabs; dazu Bookmarks.bak und Current * (Schlüssel 1)
+touchy = [1]  # Last *: letzte Sitzung und Tabs; dazu Bookmarks.bak und Current *
+reviewed = "2259214dd0079775"
 
 [rule."Comet Default App Handlers *"]
-risk = "touchy"  # eingestellte Link-Zuordnungen zu Apps (Schlüssel 1)
+touchy = [1]  # eingestellte Link-Zuordnungen zu Apps
+reviewed = "a8beb726fdecac03"
 
 [rule."Corel VideoStudio Pro *"]
-risk = "touchy"  # Arbeitsordner und Einstellungen (Schlüssel 1, 2, 3)
+touchy = [1, 2, 3]  # Arbeitsordner und Einstellungen
+reviewed = "1aeb084f3c340375"
 
 [rule."Coc Coc Web Browsing Cookies *"]
-risk = "touchy"  # Anmeldungen auf Webseiten (Schlüssel 1)
+touchy = [1]  # Anmeldungen auf Webseiten
+reviewed = "c576b54d59140b3a"
 
 [rule."Command Line Shell *"]
-risk = "touchy"  # Einstellung oder Befehlsverlauf (Schlüssel 1)
+touchy = [1]  # Einstellung oder Befehlsverlauf
+reviewed = "dce73aab396802e5"
 
 [rule."Comet Caches *"]
-risk = "touchy"  # ServerCertificate: selbst hinzugefügte Zertifikate; GCM Store: Push-Anmeldungen (Schlüssel 3, 9)
+touchy = [3, 9]  # ServerCertificate: selbst hinzugefügte Zertifikate; GCM Store: Push-Anmeldungen
+reviewed = "e69268efba6053d1"
 
 [rule."Coc Coc Caches *"]
-risk = "touchy"  # ServerCertificate: selbst hinzugefügte Zertifikate; GCM Store: Push-Anmeldungen (Schlüssel 3, 9)
+touchy = [3, 9]  # ServerCertificate: selbst hinzugefügte Zertifikate; GCM Store: Push-Anmeldungen
+reviewed = "1ba0445876b65ae6"
 
 [rule."ClearProg *"]
-risk = "touchy"  # PlugIns: eigene Einstellung (Schlüssel 1)
+touchy = [1]  # PlugIns: eigene Einstellung
+reviewed = "ccd4d0f27c5fce62"
 
 [rule."Comet DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen (Schlüssel 1)
+touchy = [1]  # DRM-Lizenzen
+reviewed = "46ac21998eaeb15b"
 
 [rule."Comodo Dragon DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen (Schlüssel 1)
+touchy = [1]  # DRM-Lizenzen
+reviewed = "78d7999784a542bd"
 
 [rule."Comodo Dragon Web Browsing Session *"]
-risk = "touchy"  # offene Tabs und Sitzung (Schlüssel 2)
+touchy = [2]  # offene Tabs und Sitzung
+reviewed = "df2bfb0017416375"
 
 [rule."Comet Extension Cookies *"]
-risk = "touchy"  # Anmeldungen in Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen in Erweiterungen
+reviewed = "0633e11514f6d5df"
 
 [rule."Comodo Dragon Extension Cookies *"]
-risk = "touchy"  # Anmeldungen in Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen in Erweiterungen
+reviewed = "669e28c0e52854a5"
 
 [rule."Coc Coc Default App Handlers *"]
-risk = "touchy"  # eingestellte Link-Zuordnungen zu Apps (Schlüssel 1)
+touchy = [1]  # eingestellte Link-Zuordnungen zu Apps
+reviewed = "6badecf3231952c1"
 
 [rule."Coc Coc Extension Cookies *"]
-risk = "touchy"  # Anmeldungen in Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen in Erweiterungen
+reviewed = "efae250c15f66747"
 
 [rule."Comodo Dragon Web Browsing Cookies *"]
-risk = "touchy"  # Anmeldungen auf Webseiten (Schlüssel 1)
+touchy = [1]  # Anmeldungen auf Webseiten
+reviewed = "7bc5dd7ccf5ad0f9"
 
 [rule."Cook'n Backups *"]
-risk = "touchy"  # Downloads in Dokumente, evtl. gekaufte Kochbücher; neben Datenbanksicherung (Schlüssel 2, 4)
+touchy = [2, 4]  # Downloads in Dokumente, evtl. gekaufte Kochbücher; neben Datenbanksicherung
+reviewed = "179d11b874b875b6"
 
 [rule."Coc Coc DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen (Schlüssel 1)
+touchy = [1]  # DRM-Lizenzen
+reviewed = "a61253bafba4d2b2"
 
 [rule."CodeGear RAD Studio 2009 *"]
-risk = "touchy"  # Sitzungszustand der IDE (Schlüssel 3)
+touchy = [3]  # Sitzungszustand der IDE
+reviewed = "9ff5ae67a28fb33d"
 
 [rule."Comodo Dragon Pinned Tabs *"]
-risk = "touchy"  # angeheftete Tabs sind eine Einstellung (Schlüssel 1)
+touchy = [1]  # angeheftete Tabs sind eine Einstellung
+reviewed = "d3df3a9410b86dbe"
 
 [rule."Corel PaintShop Pro *"]
-risk = "touchy"  # Registry-Einstellungen und gewählte Download-Ordner (Schlüssel 1, 2, 3, 4)
+touchy = [1, 2, 3, 4]  # Registry-Einstellungen und gewählte Download-Ordner
+reviewed = "f7f844cf390d949a"
 
 [rule."Coc Coc Web Browsing Session *"]
-risk = "touchy"  # offene Tabs und Sitzung (Schlüssel 2)
+touchy = [2]  # offene Tabs und Sitzung
+reviewed = "0eff14e55fffd2a2"
 
 [rule."Comet Web Browsing Cookies *"]
-risk = "touchy"  # Anmeldungen auf Webseiten (Schlüssel 1)
+touchy = [1]  # Anmeldungen auf Webseiten
+reviewed = "75a465dcfbc91823"
 
 [rule."Cromite Caches *"]
-risk = "touchy"  # ServerCertificate: selbst hinzugefügte Zertifikate; GCM Store: Push-Anmeldungen (Schlüssel 3, 9)
+touchy = [3, 9]  # ServerCertificate: selbst hinzugefügte Zertifikate; GCM Store: Push-Anmeldungen
+reviewed = "03c64beb8af5f56a"
 
 [rule."DivX *"]
-risk = "touchy"  # RegKey outputDir und DivX4Windows-Dateinamen/-Ordner sind Einstellungen (Schlüssel 2, 11, 12, 13)
+touchy = [2, 11, 12, 13]  # RegKey outputDir und DivX4Windows-Dateinamen/-Ordner sind Einstellungen
+reviewed = "f25ca4eecae1d8ad"
 
 [rule."DivFix++ *"]
-risk = "touchy"  # RegKey: eingestellte Protokoll- und Ausgabeordner (Schlüssel 1, 2)
+touchy = [1, 2]  # RegKey: eingestellte Protokoll- und Ausgabeordner
+reviewed = "bbfc0c70e76f338b"
 
 [rule."CyberLink PowerDVD *"]
-risk = "touchy"  # XML-Konfiguration in ProgramData, Wiederherstellung unklar (Schlüssel 9)
+touchy = [9]  # XML-Konfiguration in ProgramData, Wiederherstellung unklar
+reviewed = "277c949303ec8b6e"
 
 [rule."DB Browser for SQLite *"]
-risk = "touchy"  # RegKey: Fenster- und Oberflächeneinstellungen (Schlüssel 3)
+touchy = [3]  # RegKey: Fenster- und Oberflächeneinstellungen
+reviewed = "158868183c0cf083"
 
 [rule."CyberLink PowerDirector *"]
-risk = "touchy"  # RegKey: ganzer Schlüssel Hanuman mit Einstellungen (Schlüssel 1)
+touchy = [1]  # RegKey: ganzer Schlüssel Hanuman mit Einstellungen
+reviewed = "5ea038d5703db0ee"
 
 [rule."dBpoweramp *"]
-risk = "touchy"  # RegKey: eingestellte Zielordner je Codec (Schlüssel 13, 14, 15, 16, 17, 18, 19, 20, 21, 22)
+touchy = [13, 14, 15, 16, 17, 18, 19, 20, 21, 22]  # RegKey: eingestellte Zielordner je Codec
+reviewed = "e4d8ee331fa31d85"
 
 [rule."CyberLink Power2Go *"]
-risk = "touchy"  # RegKey: eingestellte Ziel-, Arbeits-, Import- und Überwachungsordner sowie Projektpfade (Schlüssel 2, 3, 4, 5, 6, 7, 10, 11, 12, 15, 16, 17, 18, 19, 20, 23, 24, 25, 28, 29, 30, 31, 32, 33, 36, 37, 38, 41, 42, 43, 44, 45, 46, 49, 50, 51, 54, 55, 56)
+touchy = [2, 3, 4, 5, 6, 7, 10, 11, 12, 15, 16, 17, 18, 19, 20, 23, 24, 25, 28, 29, 30, 31, 32, 33, 36, 37, 38, 41, 42, 43, 44, 45, 46, 49, 50, 51, 54, 55, 56]  # RegKey: eingestellte Ziel-, Arbeits-, Import- und Überwachungsordner sowie Projektpfade
+reviewed = "4bb540fb491a4d2c"
 
 [rule."Cromite Extension Cookies *"]
-risk = "touchy"  # Anmeldungen in Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen in Erweiterungen
+reviewed = "1c086d7db636f623"
 
 [rule."Cromite Pinned Tabs *"]
-risk = "touchy"  # RegKey: ohne Prüfwert verwirft der Browser die angehefteten Tabs (Schlüssel 1)
+touchy = [1]  # RegKey: ohne Prüfwert verwirft der Browser die angehefteten Tabs
+reviewed = "be329396b36d961a"
 
 [rule."DLExpert *"]
-risk = "touchy"  # RegKey: Einstellungen unklaren Inhalts (ftp, http, GOODURL) (Schlüssel 1, 2, 3, 4, 5)
+touchy = [1, 2, 3, 4, 5]  # RegKey: Einstellungen unklaren Inhalts (ftp, http, GOODURL)
+reviewed = "be2a1d1715779a04"
 
 [rule."Cromite Web Browsing Cookies *"]
-risk = "touchy"  # Cookies sind Anmeldungen bei Webseiten (Schlüssel 1)
+touchy = [1]  # Cookies sind Anmeldungen bei Webseiten
+reviewed = "4c2db1378bbc13da"
 
 [rule."Cromite Web Browsing Session *"]
-risk = "touchy"  # offene Tabs und Sitzung gehen verloren (Schlüssel 2)
+touchy = [2]  # offene Tabs und Sitzung gehen verloren
+reviewed = "cfeb9c6330efeb2f"
 
 [rule."DC++ *"]
-risk = "touchy"  # FinishedTransfers.xml: Verlauf der Übertragungen, kommt nicht wieder (Schlüssel 1, 4, 5)
+touchy = [1, 4, 5]  # FinishedTransfers.xml: Verlauf der Übertragungen, kommt nicht wieder
+reviewed = "796fa34b7055800b"
 
 [rule."Cromite DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen und Widevine-Modul; Cromite holt das Modul nicht sicher von selbst neu (Schlüssel 1, 2)
+touchy = [1, 2]  # DRM-Lizenzen und Widevine-Modul; Cromite holt das Modul nicht sicher von selbst neu
+reviewed = "009df28d7b10077e"
 
 [rule."Ecosia Browser Web Browsing Session *"]
-risk = "touchy"  # Sessions: offene Tabs zum Wiederherstellen (Schlüssel 2)
+touchy = [2]  # Sessions: offene Tabs zum Wiederherstellen
+reviewed = "f97df6967f8f4379"
 
 [rule."Dragon UnPACKer 5 *"]
-risk = "touchy"  # Registry-Einstellung HyperRipper (Schlüssel 1)
+touchy = [1]  # Registry-Einstellung HyperRipper
+reviewed = "8e95b020690f307b"
 
 [rule."Easy CD-DA Extractor *"]
-risk = "touchy"  # unklare Registry-Werte, Einstellungen oder Lizenz möglich (Schlüssel 1, 2, 3, 4, 5)
+touchy = [1, 2, 3, 4, 5]  # unklare Registry-Werte, Einstellungen oder Lizenz möglich
+reviewed = "d871d9f09eec6ad6"
 
 [rule."EH Reminder *"]
-risk = "touchy"  # Previous: frühere Erinnerungen bzw. Einstellungen (Schlüssel 1)
+touchy = [1]  # Previous: frühere Erinnerungen bzw. Einstellungen
+reviewed = "118ef943fc1ae2a1"
 
 [rule."Ecobyte Replace Text *"]
-risk = "touchy"  # Quell-/Zielpfad und Filter sind Einstellungen (Schlüssel 1, 2, 3)
+touchy = [1, 2, 3]  # Quell-/Zielpfad und Filter sind Einstellungen
+reviewed = "e6fb7182cc94d540"
 
 [rule."Ecosia Browser Pinned Tabs *"]
-risk = "touchy"  # ohne PreferenceMAC setzt Chromium die angehefteten Tabs zurück (Schlüssel 1)
+touchy = [1]  # ohne PreferenceMAC setzt Chromium die angehefteten Tabs zurück
+reviewed = "496cd464c7d633e7"
 
 [rule."Eltima SWF Player *"]
-risk = "touchy"  # last_playlist ist eine Wiedergabeliste (Schlüssel 1)
+touchy = [1]  # last_playlist ist eine Wiedergabeliste
+reviewed = "eb2a05ea610e7653"
 
 [rule."ElsterFormular *"]
-risk = "touchy"  # *_cpy.zip: Sicherungskopien der Plugin-Daten möglich (Schlüssel 3)
+touchy = [3]  # *_cpy.zip: Sicherungskopien der Plugin-Daten möglich
+reviewed = "00ca975ffb59f1bd"
 
 [rule."Download Manager *"]
-risk = "touchy"  # Download-Liste bzw. Warteschlange geht verloren (Schlüssel 1)
+touchy = [1]  # Download-Liste bzw. Warteschlange geht verloren
+reviewed = "3fc5ec793365727d"
 
 [rule."Duplicate Photo Finder *"]
-risk = "touchy"  # AddFolderWiz: vermutlich Einstellung (Schlüssel 1)
+touchy = [1]  # AddFolderWiz: vermutlich Einstellung
+reviewed = "e8d9f4f96219a34a"
 
 [rule."Driver Magician *"]
-risk = "touchy"  # HiddenUpdate.txt: vom Nutzer ausgeblendete Updates (Schlüssel 1)
+touchy = [1]  # HiddenUpdate.txt: vom Nutzer ausgeblendete Updates
+reviewed = "b469bb04aa8972d8"
 
 [rule."eMule *"]
-risk = "touchy"  # *.old sind Sicherungen der Konfiguration (Schlüssel 1, 3, 5)
+touchy = [1, 3, 5]  # *.old sind Sicherungen der Konfiguration
+reviewed = "9412719b7f7ce4b7"
 
 [rule."Ecosia Browser DRM Data *"]
-risk = "touchy"  # MediaFoundationCdmStore enthält DRM-Lizenzen (Schlüssel 1)
+touchy = [1]  # MediaFoundationCdmStore enthält DRM-Lizenzen
+reviewed = "31b03b1f5df22e59"
 
 [rule."DVDx *"]
-risk = "touchy"  # Ausgabe-Einstellung LastOutput (Schlüssel 2)
+touchy = [2]  # Ausgabe-Einstellung LastOutput
+reviewed = "6056263087205793"
 
 [rule."DriverRadarPro *"]
-risk = "touchy"  # eingestellter Zielordner (Schlüssel 1)
+touchy = [1]  # eingestellter Zielordner
+reviewed = "bbd490c40b8cce1b"
 
 [rule."FCleaner *"]
-risk = "touchy"  # Einstellung in der Registry (Schlüssel 1)
+touchy = [1]  # Einstellung in der Registry
+reviewed = "89a8f0011c411a6f"
 
 [rule."Facebook *"]
-risk = "touchy"  # AC-Ordner der Store-App: Cookies und Anmeldung (Schlüssel 1)
+touchy = [1]  # AC-Ordner der Store-App: Cookies und Anmeldung
+reviewed = "50f29540f894ec5a"
 
 [rule."FocusOn Renamer *"]
-risk = "touchy"  # gespeicherte Umbenennungs-Einstellungen (Schlüssel 1, 2, 3)
+touchy = [1, 2, 3]  # gespeicherte Umbenennungs-Einstellungen
+reviewed = "b20a4e4fd40622db"
 
 [rule."FlashPeak SlimJet Default App Handlers *"]
-risk = "touchy"  # PreferredApps: eigene Wahl der Standard-Apps (Einstellung) (Schlüssel 1)
+touchy = [1]  # PreferredApps: eigene Wahl der Standard-Apps (Einstellung)
+reviewed = "3d5715ed3908dd81"
 
 [rule."Epson *"]
-risk = "touchy"  # #SharedObjects: Einstellungen von Print Layout (Schlüssel 1)
+touchy = [1]  # #SharedObjects: Einstellungen von Print Layout
+reviewed = "86c557ea67b1c162"
 
 [rule."Finetuneapps AI Text Scanner *"]
-risk = "touchy"  # AC: Anmeldung/Zustand; LocalState\RecentDocuments kann die Scans selbst enthalten (Schlüssel 1, 2)
+touchy = [1, 2]  # AC: Anmeldung/Zustand; LocalState\RecentDocuments kann die Scans selbst enthalten
+reviewed = "df1338bfb4ec1be6"
 
 [rule."Epic Privacy Browser Pinned Tabs *"]
-risk = "touchy"  # ohne Prüfsumme kann der Browser die angehefteten Tabs zurücksetzen (Schlüssel 1)
+touchy = [1]  # ohne Prüfsumme kann der Browser die angehefteten Tabs zurücksetzen
+reviewed = "9f3e735e968b42e4"
 
 [rule."FlashPeak SlimJet Web Browsing Session *"]
-risk = "touchy"  # offene Tabs und Sitzung gehen verloren (Schlüssel 2)
+touchy = [2]  # offene Tabs und Sitzung gehen verloren
+reviewed = "6713e9d087b1a450"
 
 [rule."Floorp Web Browsing Cookies *"]
-risk = "touchy"  # Cookies sind Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies sind Anmeldungen
+reviewed = "d4783569e941a133"
 
 [rule."FastStone Capture *"]
-risk = "touchy"  # _GrbId: unklarer Wert, möglicherweise Registrierung (Schlüssel 1, 4)
+touchy = [1, 4]  # _GrbId: unklarer Wert, möglicherweise Registrierung
+reviewed = "9c6bdf9833d09eda"
 
 [rule."Epic Privacy Browser Web Browsing Cookies *"]
-risk = "touchy"  # Cookies sind Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies sind Anmeldungen
+reviewed = "d51364b14d7b99a4"
 
 [rule."ExactFile *"]
-risk = "touchy"  # gespeicherte Formulareinstellungen (Schlüssel 2, 3, 4, 5, 6, 7)
+touchy = [2, 3, 4, 5, 6, 7]  # gespeicherte Formulareinstellungen
+reviewed = "9e3b3293e5836939"
 
 [rule."EurekaLog *"]
-risk = "touchy"  # ganzer Ordner mit * und ganzer Registry-Schlüssel: Einstellungen (Schlüssel 1)
+touchy = [1]  # ganzer Ordner mit * und ganzer Registry-Schlüssel: Einstellungen
+reviewed = "af024b19b75a3a86"
 
 [rule."Flexibits Fantastical *"]
-risk = "touchy"  # Client-Zertifikate; AC-Ordner mit Anmeldung (Schlüssel 18, 66)
+touchy = [12, 18, 24, 26, 43, 45, 66]  # Browser-Daten, nur weil ein Ordner darüber Cache heißt; Client-Zertifikate; AC-Ordner mit Anmeldung
+reviewed = "96db1edfa08290de"
 
 [rule."Evince Document Viewer *"]
-risk = "touchy"  # ev-metadata.xml: Lesezeichen, Lesepositionen, Ansicht (Schlüssel 1)
+touchy = [1]  # ev-metadata.xml: Lesezeichen, Lesepositionen, Ansicht
+reviewed = "b6e85485a9b3ce82"
 
 [rule."Exodus Chat Logs *"]
-risk = "touchy"  # Verläufe von Unterhaltungen in Dokumente (Schlüssel 1)
+touchy = [1]  # Verläufe von Unterhaltungen in Dokumente
+reviewed = "d040a479b917ec40"
 
 [rule."Epic Privacy Browser Default App Handlers *"]
-risk = "touchy"  # PreferredApps: eigene Wahl der Standard-Apps (Einstellung) (Schlüssel 1)
+touchy = [1]  # PreferredApps: eigene Wahl der Standard-Apps (Einstellung)
+reviewed = "b44bb90ac2a1980c"
 
 [rule."File Shredder *"]
-risk = "touchy"  # GUID-Schlüssel, möglicherweise Lizenz oder Einstellungen (Schlüssel 1)
+touchy = [1]  # GUID-Schlüssel, möglicherweise Lizenz oder Einstellungen
+reviewed = "786c6916a87c8999"
 
 [rule."FlashPeak SlimJet Extension Cookies *"]
-risk = "touchy"  # Anmeldungen von Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen von Erweiterungen
+reviewed = "c4381bff031e0121"
 
 [rule."FlashPeak SlimJet Web Browsing Cookies *"]
-risk = "touchy"  # Cookies sind Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies sind Anmeldungen
+reviewed = "7c13e66a51b7a81c"
 
 [rule."FlashPeak SlimJet DRM Data *"]
-risk = "touchy"  # MediaFoundationCdmStore: DRM-Lizenzen (Schlüssel 1)
+touchy = [1]  # MediaFoundationCdmStore: DRM-Lizenzen
+reviewed = "1153929682f5ac97"
 
 [rule."Epic Privacy Browser DRM Data *"]
-risk = "touchy"  # MediaFoundationCdmStore: DRM-Lizenzen (Schlüssel 1)
+touchy = [1]  # MediaFoundationCdmStore: DRM-Lizenzen
+reviewed = "7caee9e19dd8cb48"
 
 [rule."FlashPeak SlimJet Pinned Tabs *"]
-risk = "touchy"  # ohne Prüfsumme kann der Browser die angehefteten Tabs zurücksetzen (Schlüssel 1)
+touchy = [1]  # ohne Prüfsumme kann der Browser die angehefteten Tabs zurücksetzen
+reviewed = "ba11ae0a0748ae50"
 
 [rule."Epic Privacy Browser Extension Cookies *"]
-risk = "touchy"  # Anmeldungen von Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen von Erweiterungen
+reviewed = "f6afe45747a4806d"
 
 [rule."Epic Privacy Browser Web Browsing Session *"]
-risk = "touchy"  # offene Tabs und Sitzung gehen verloren (Schlüssel 2)
+touchy = [2]  # offene Tabs und Sitzung gehen verloren
+reviewed = "43120097e8007cc0"
 
 [rule."Ghost Browser Web Browsing Session *"]
-risk = "touchy"  # offene Tabs und Sitzung (Schlüssel 2)
+touchy = [2]  # offene Tabs und Sitzung
+reviewed = "c78a436b902750bf"
 
 [rule."Genspark Browser Web Browsing Session *"]
-risk = "touchy"  # offene Tabs und Sitzung (Schlüssel 2)
+touchy = [2]  # offene Tabs und Sitzung
+reviewed = "7b5452ff546174e1"
 
 [rule."Ghost Browser DRM Data *"]
-risk = "touchy"  # MediaFoundationCdmStore: DRM-Lizenzen, auch für Offline-Inhalte (Schlüssel 1)
+touchy = [1]  # MediaFoundationCdmStore: DRM-Lizenzen, auch für Offline-Inhalte
+reviewed = "c33857825bb30af9"
 
 [rule."Genspark Browser Extension Cookies *"]
-risk = "touchy"  # Anmeldungen der Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen der Erweiterungen
+reviewed = "f58fd9cc1529a2d7"
 
 [rule."GetFLV *"]
-risk = "touchy"  # setting.ini und Registry-Einstellungen, u. a. Download-Ordner (Schlüssel 1, 2)
+touchy = [1, 2]  # setting.ini und Registry-Einstellungen, u. a. Download-Ordner
+reviewed = "2be08b08f1c0ec86"
 
 [rule."Ghost Browser Extension Cookies *"]
-risk = "touchy"  # Anmeldungen der Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen der Erweiterungen
+reviewed = "540573ef51b3f38e"
 
 [rule."GnuCash *"]
-risk = "touchy"  # Transaktionsprotokolle dienen der Wiederherstellung von Buchungen (Schlüssel 1)
+touchy = [1]  # Transaktionsprotokolle dienen der Wiederherstellung von Buchungen
+reviewed = "4d4df2ef95e7152f"
 
 [rule."Genspark Browser DRM Data *"]
-risk = "touchy"  # MediaFoundationCdmStore: DRM-Lizenzen, auch für Offline-Inhalte (Schlüssel 1)
+touchy = [1]  # MediaFoundationCdmStore: DRM-Lizenzen, auch für Offline-Inhalte
+reviewed = "20e14d7da0d775d4"
 
 [rule."Genspark Browser Caches *"]
-risk = "touchy"  # ServerCertificate: selbst hinzugefügte Zertifikate (Schlüssel 3)
+touchy = [3]  # ServerCertificate: selbst hinzugefügte Zertifikate
+reviewed = "bd43fe78eb179bb6"
 
 [rule."Ghost Browser Caches *"]
-risk = "touchy"  # ServerCertificate: selbst hinzugefügte Zertifikate (Schlüssel 3)
+touchy = [3]  # ServerCertificate: selbst hinzugefügte Zertifikate
+reviewed = "c5c68fde2b96b422"
 
 [rule."Ghost Browser Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen
+reviewed = "326c7f5c860cca38"
 
 [rule."Ghost Browser Default App Handlers *"]
-risk = "touchy"  # PreferredApps: Einstellung, welche Web-App Links öffnet (Schlüssel 1)
+touchy = [1]  # PreferredApps: Einstellung, welche Web-App Links öffnet
+reviewed = "fd96db8f72fa9036"
 
 [rule."GetRight *"]
-risk = "touchy"  # Download-Warteschlange und Einstellungen (Schlüssel 1, 2, 4)
+touchy = [1, 2, 4]  # Download-Warteschlange und Einstellungen
+reviewed = "eb406a0b61a64c2a"
 
 [rule."Foobar2000 *"]
-risk = "touchy"  # index-data enthält Wiedergabestatistik und Bewertungen (foo_playcount) (Schlüssel 6, 9)
+touchy = [6, 9]  # index-data enthält Wiedergabestatistik und Bewertungen (foo_playcount)
+reviewed = "a2f103fdf4c42d86"
 
 [rule."FreeCommander XE *"]
-risk = "touchy"  # Sicherungskopien der Einstellungen (Schlüssel 1)
+touchy = [1]  # Sicherungskopien der Einstellungen
+reviewed = "982a27aa22ed22fb"
 
 [rule."Genspark Browser Default App Handlers *"]
-risk = "touchy"  # PreferredApps: Einstellung, welche Web-App Links öffnet (Schlüssel 1)
+touchy = [1]  # PreferredApps: Einstellung, welche Web-App Links öffnet
+reviewed = "a013bc8e0e195748"
 
 [rule."Global Delight Technologies Boom 3D *"]
-risk = "touchy"  # ganzer AC-Ordner der App, kann Anmeldung/Lizenzstand enthalten (Schlüssel 1)
+touchy = [1]  # ganzer AC-Ordner der App, kann Anmeldung/Lizenzstand enthalten
+reviewed = "a40da0b04649f724"
 
 [rule."Freemake Video Downloader *"]
-risk = "touchy"  # fvd.bin in Dokumenten: Download-Liste (Schlüssel 2)
+touchy = [2]  # fvd.bin in Dokumenten: Download-Liste
+reviewed = "7ae73b5cf96fa8e9"
 
 [rule."fopnu *"]
-risk = "touchy"  # downloads.dat ist die Download-Liste/Warteschlange (Schlüssel 1)
+touchy = [1]  # downloads.dat ist die Download-Liste/Warteschlange
+reviewed = "b4b7a17912744afd"
 
 [rule."Genspark Browser Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen
+reviewed = "00be611db8e9511e"
 
 [rule."GetMyIP *"]
-risk = "touchy"  # ganzer Einstellungszweig des Programms (Schlüssel 1)
+touchy = [1]  # ganzer Einstellungszweig des Programms
+reviewed = "abb7eb875b58d397"
 
 [rule."Foxit PDF Editor *"]
-risk = "touchy"  # Einstellungen (Kommentarfilter, JS-Plugins); Schlüssel 1 auch nachinstalliertes Add-on (Schlüssel 1, 4)
+touchy = [1, 4]  # Einstellungen (Kommentarfilter, JS-Plugins); Schlüssel 1 auch nachinstalliertes Add-on
+reviewed = "4f7c9bbdbbd8f1a1"
 
 [rule."Freenet *"]
-risk = "touchy"  # persistent-temp gehört zu laufenden Downloads/Uploads der Warteschlange (Schlüssel 3)
+touchy = [3]  # persistent-temp gehört zu laufenden Downloads/Uploads der Warteschlange
+reviewed = "b8e1b49c219c1c97"
 
 [rule."Hue Sync *"]
-risk = "touchy"  # AC-Ordner kann Cookies und Anmeldung der App enthalten (Schlüssel 3)
+touchy = [3]  # AC-Ordner kann Cookies und Anmeldung der App enthalten
+reviewed = "888ae8712d96dd39"
 
 [rule."Graphisoft BIMx *"]
-risk = "touchy"  # AC-Ordner kann Cookies und Anmeldung der App enthalten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies und Anmeldung der App enthalten
+reviewed = "7e46dcdfeeaadc40"
 
 [rule."Google Chrome Pinned Tabs *"]
-risk = "touchy"  # ohne PreferenceMAC verwirft Chrome die angehefteten Tabs als manipuliert (Schlüssel 1, 2, 3, 4)
+touchy = [1, 2, 3, 4]  # ohne PreferenceMAC verwirft Chrome die angehefteten Tabs als manipuliert
+reviewed = "9268ed71e3492f04"
 
 [rule."Google Chrome Caches *"]
-risk = "touchy"  # ServerCertificate: Datenbank selbst importierter Zertifikate, kein Verlauf (Schlüssel 3)
+touchy = [3]  # ServerCertificate: Datenbank selbst importierter Zertifikate, kein Verlauf
+reviewed = "74ab4b32f7cc8ca5"
 
 [rule."Helium DRM Data *"]
-risk = "touchy"  # MediaFoundationCdmStore enthält DRM-Lizenzen, auch für Offline-Inhalte (Schlüssel 1)
+touchy = [1]  # MediaFoundationCdmStore enthält DRM-Lizenzen, auch für Offline-Inhalte
+reviewed = "9a7438ce5e7880d4"
 
 [rule."Halo: Spartan Assault *"]
-risk = "touchy"  # AC-Ordner kann Cookies und Anmeldung der App enthalten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies und Anmeldung der App enthalten
+reviewed = "2c84499630eb1eb3"
 
 [rule."Helium Extension Cookies *"]
-risk = "touchy"  # Anmeldungen von Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen von Erweiterungen
+reviewed = "d313b17edd5da99b"
 
 [rule."Google Chrome Default App Handlers *"]
-risk = "touchy"  # PreferredApps ist eine Einstellung (welche App Links öffnet) (Schlüssel 1)
+touchy = [1]  # PreferredApps ist eine Einstellung (welche App Links öffnet)
+reviewed = "4362ee75c457e66d"
 
 [rule."Google Chrome DRM Data *"]
-risk = "touchy"  # MediaFoundationCdmStore enthält DRM-Lizenzen, auch für Offline-Inhalte (Schlüssel 1)
+touchy = [1]  # MediaFoundationCdmStore enthält DRM-Lizenzen, auch für Offline-Inhalte
+reviewed = "a911536ffe943860"
 
 [rule."Hulu *"]
-risk = "touchy"  # AC-Ordner kann Cookies und Anmeldung der App enthalten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies und Anmeldung der App enthalten
+reviewed = "8fb7514d0236e0ee"
 
 [rule."Helium Web Browsing Session *"]
-risk = "touchy"  # offene und wiederherstellbare Tabs und Tab-Gruppen (Schlüssel 2)
+touchy = [2]  # offene und wiederherstellbare Tabs und Tab-Gruppen
+reviewed = "26001491e18f114d"
 
 [rule."HP HyperX NGENUITY *"]
-risk = "touchy"  # AC-Ordner kann Cookies und Anmeldung der App enthalten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies und Anmeldung der App enthalten
+reviewed = "f440b1e8998ab4fc"
 
 [rule."Google Quick Share *"]
-risk = "touchy"  # AC-Ordner kann Cookies und Anmeldung der App enthalten (Schlüssel 3)
+touchy = [3]  # AC-Ordner kann Cookies und Anmeldung der App enthalten
+reviewed = "aaaa1d53d6d3d149"
 
 [rule."Google Drive *"]
-risk = "touchy"  # DriveFS Content_Cache kann noch nicht hochgeladene Dateien enthalten (Schlüssel 8)
+touchy = [8]  # DriveFS Content_Cache kann noch nicht hochgeladene Dateien enthalten
+reviewed = "4af5efffb58cbb88"
 
 [rule."HP Display Center *"]
-risk = "touchy"  # AC mit Cookies; ganzer LocalCache kann umgeleitetes AppData mit Einstellungen und Anmeldung enthalten (Schlüssel 1, 2)
+touchy = [1, 2]  # AC mit Cookies; ganzer LocalCache kann umgeleitetes AppData mit Einstellungen und Anmeldung enthalten
+reviewed = "faafeaa452794090"
 
 [rule."Hex Editor Neo *"]
-risk = "touchy"  # gespeicherte Muster, Masken und Pfade sind eigene Einstellungen (Schlüssel 7, 12, 14, 19, 21, 23, 26, 29, 31, 35, 37, 38, 39, 40)
+touchy = [7, 12, 14, 19, 21, 23, 26, 29, 31, 35, 37, 38, 39, 40]  # gespeicherte Muster, Masken und Pfade sind eigene Einstellungen
+reviewed = "f3ee27abb0449c35"
 
 [rule."GSpot *"]
-risk = "touchy"  # Exporteinstellungen, auch eigene Namensvorgabe (Schlüssel 1, 2, 3)
+touchy = [1, 2, 3]  # Exporteinstellungen, auch eigene Namensvorgabe
+reviewed = "d4805537da38503d"
 
 [rule."Google Chrome Extension Cookies *"]
-risk = "touchy"  # Anmeldungen von Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen von Erweiterungen
+reviewed = "22d9e809778ce729"
 
 [rule."HP OMEN Gaming Hub *"]
-risk = "touchy"  # AC-Ordner und Cookies: Anmeldung (Schlüssel 3, 79, 97)
+touchy = [3, 15, 79, 97]  # AC-Ordner und Cookies: Anmeldung; Verlauf der eingebauten Web-Ansicht
+reviewed = "520ba606fa5effb7"
 
 [rule."HP Jumpstart *"]
-risk = "touchy"  # Extension Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Extension Cookies: Anmeldungen
+reviewed = "e52ebd04c26374d4"
 
 [rule."Grammarly *"]
-risk = "touchy"  # Cookies: Anmeldung (Schlüssel 12, 30)
+touchy = [12, 30]  # Cookies: Anmeldung
+reviewed = "b1933a825dfeb14e"
 
 [rule."IceCat Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen
+reviewed = "0189ddd1aec54f60"
 
 [rule."Hauppauge WinTV *"]
-risk = "touchy"  # Settings-old.xml ist eine Sicherungskopie der Einstellungen (Schlüssel 1)
+touchy = [1]  # Settings-old.xml ist eine Sicherungskopie der Einstellungen
+reviewed = "b91e5c8a52fab4c6"
 
 [rule."Honeyview *"]
-risk = "touchy"  # BMPath sind vermutlich Lesezeichen; externes Programm, Namensvorgabe und Zielordner sind Einstellungen (Schlüssel 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 45)
+touchy = [1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 45]  # BMPath sind vermutlich Lesezeichen; externes Programm, Namensvorgabe und Zielordner sind Einstellungen
+reviewed = "196259c758703387"
 
 [rule."Helium Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen bei Webseiten (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen bei Webseiten
+reviewed = "d26721fa612fb516"
 
 [rule."grepWin *"]
-risk = "touchy"  # Einstellung (Suchpfad) (Schlüssel 1)
+touchy = [1]  # Einstellung (Suchpfad)
+reviewed = "f70b8c1e1b1d3c21"
 
 [rule."Google Chrome Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen bei Webseiten (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen bei Webseiten
+reviewed = "cebf78daf8249612"
 
 [rule."Helium Caches *"]
-risk = "touchy"  # ServerCertificate: Datenbank selbst importierter Zertifikate, kein Verlauf (Schlüssel 3)
+touchy = [3]  # ServerCertificate: Datenbank selbst importierter Zertifikate, kein Verlauf
+reviewed = "d2c639ab3e1ee577"
 
 [rule."Heroes of the Storm *"]
-risk = "touchy"  # Cookies: Anmeldung (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldung
+reviewed = "bdcbea2ae5996af7"
 
 [rule."Google Chrome Web Browsing Session *"]
-risk = "touchy"  # offene und wiederherstellbare Tabs und Tab-Gruppen (Schlüssel 2)
+touchy = [2]  # offene und wiederherstellbare Tabs und Tab-Gruppen
+reviewed = "a089443e00a94f72"
 
 [rule."HP Support Assistant *"]
-risk = "touchy"  # AC mit Cookies; ganzer LocalCache kann umgeleitetes AppData mit Einstellungen und Anmeldung enthalten (Schlüssel 1, 2)
+touchy = [1, 2]  # AC mit Cookies; ganzer LocalCache kann umgeleitetes AppData mit Einstellungen und Anmeldung enthalten
+reviewed = "45d903e70c4346d7"
 
 [rule."HP Smart *"]
-risk = "touchy"  # AC mit Cookies; ganzer LocalCache kann umgeleitetes AppData mit Einstellungen und Anmeldung enthalten (Schlüssel 1, 2)
+touchy = [1, 2]  # AC mit Cookies; ganzer LocalCache kann umgeleitetes AppData mit Einstellungen und Anmeldung enthalten
+reviewed = "2540406d535782a1"
 
 [rule."Helium Default App Handlers *"]
-risk = "touchy"  # PreferredApps ist eine Einstellung (welche App Links öffnet) (Schlüssel 1)
+touchy = [1]  # PreferredApps ist eine Einstellung (welche App Links öffnet)
+reviewed = "d5473bae2a4d07c9"
 
 [rule."IconCool Editor *"]
-risk = "touchy"  # IconFileList kann eine selbst angelegte Dateiliste sein (Schlüssel 1)
+touchy = [1]  # IconFileList kann eine selbst angelegte Dateiliste sein
+reviewed = "cdeb3f6816c885bc"
 
 [rule."iZotope RX 2 *"]
-risk = "touchy"  # Sitzungsdaten sind Bearbeitungsstände eigener Audioprojekte (Schlüssel 1)
+touchy = [1]  # Sitzungsdaten sind Bearbeitungsstände eigener Audioprojekte
+reviewed = "e4a21d13cab25ce1"
 
 [rule."Jatter Caches *"]
-risk = "touchy"  # ServerCertificate enthält selbst importierte Zertifikate (Schlüssel 3)
+touchy = [3]  # ServerCertificate enthält selbst importierte Zertifikate
+reviewed = "e0e3399dd497ad95"
 
 [rule."Iridium Pinned Tabs *"]
-risk = "touchy"  # Gelöschter MAC setzt angeheftete Tabs zurück (Schlüssel 1)
+touchy = [1]  # Gelöschter MAC setzt angeheftete Tabs zurück
+reviewed = "c0070159f7c97cb6"
 
 [rule."IMVU *"]
-risk = "touchy"  # Cookies: Anmeldung geht verloren (Schlüssel 3)
+touchy = [3]  # Cookies: Anmeldung geht verloren
+reviewed = "80af63fac6e94319"
 
 [rule."Iridium DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen; Widevine kommt ggf. nicht von selbst wieder (Schlüssel 1, 2)
+touchy = [1, 2]  # DRM-Lizenzen; Widevine kommt ggf. nicht von selbst wieder
+reviewed = "347693ba8ea1a417"
 
 [rule."IceChat *"]
-risk = "touchy"  # IRC-Logs sind der Verlauf der Unterhaltungen (Schlüssel 1)
+touchy = [1]  # IRC-Logs sind der Verlauf der Unterhaltungen
+reviewed = "e46d90ed91f94bba"
 
 [rule."IObit Uninstaller *"]
-risk = "touchy"  # *Log trifft InstallLog: Installationsprotokolle, die zum restlosen Deinstallieren gebraucht werden (Schlüssel 1)
+touchy = [1]  # *Log trifft InstallLog: Installationsprotokolle, die zum restlosen Deinstallieren gebraucht werden
+reviewed = "74929545b6518d65"
 
 [rule."Iridium Extension Cookies *"]
-risk = "touchy"  # Anmeldungen von Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen von Erweiterungen
+reviewed = "1b99a61501e3cce9"
 
 [rule."ImagePrinter Pro *"]
-risk = "touchy"  # Ausgabe- und Temp-Pfad sind Einstellungen (Schlüssel 1, 2)
+touchy = [1, 2]  # Ausgabe- und Temp-Pfad sind Einstellungen
+reviewed = "1d7e30e91e12438a"
 
 [rule."iSkysoft Helper Compact *"]
-risk = "touchy"  # Ganzer HKLM-Schlüssel mit Einstellungen (Schlüssel 1, 2)
+touchy = [1, 2]  # Ganzer HKLM-Schlüssel mit Einstellungen
+reviewed = "2173c0df254d111e"
 
 [rule."Inpaint *"]
-risk = "touchy"  # Ordner-Einstellung (Schlüssel 3)
+touchy = [3]  # Ordner-Einstellung
+reviewed = "09ccedb6ab28c0aa"
 
 [rule."Jatter Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: alle Anmeldungen weg (Schlüssel 1)
+touchy = [1]  # Cookies: alle Anmeldungen weg
+reviewed = "5d5e3b5248998c35"
 
 [rule."Jatter DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen; Widevine kommt ggf. nicht von selbst wieder (Schlüssel 1, 2)
+touchy = [1, 2]  # DRM-Lizenzen; Widevine kommt ggf. nicht von selbst wieder
+reviewed = "e5f9c1adc04af634"
 
 [rule."JAJC *"]
-risk = "touchy"  # Jabber-Logs können Gesprächsverläufe sein (Schlüssel 2)
+touchy = [2]  # Jabber-Logs können Gesprächsverläufe sein
+reviewed = "0bf3e8735360dda5"
 
 [rule."Jatter Default App Handlers *"]
-risk = "touchy"  # PreferredApps ist eine Wahl des Benutzers (Schlüssel 1)
+touchy = [1]  # PreferredApps ist eine Wahl des Benutzers
+reviewed = "f4cef80f0954e0ab"
 
 [rule."Iridium Default App Handlers *"]
-risk = "touchy"  # PreferredApps ist eine Wahl des Benutzers (Schlüssel 1)
+touchy = [1]  # PreferredApps ist eine Wahl des Benutzers
+reviewed = "ef8fb30b3a6e9c86"
 
 [rule."Iridium Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: alle Anmeldungen weg (Schlüssel 1)
+touchy = [1]  # Cookies: alle Anmeldungen weg
+reviewed = "e9cd55c724adcecd"
 
 [rule."iMobie *"]
-risk = "touchy"  # Programmeinstellungen, womöglich samt Lizenzangaben (Schlüssel 1, 3, 7)
+touchy = [1, 3, 7]  # Programmeinstellungen, womöglich samt Lizenzangaben
+reviewed = "2d663345ba9ccaf1"
 
 [rule."Jatter Pinned Tabs *"]
-risk = "touchy"  # Gelöschter MAC setzt angeheftete Tabs zurück (Schlüssel 1)
+touchy = [1]  # Gelöschter MAC setzt angeheftete Tabs zurück
+reviewed = "30dad0b61a49d5a7"
 
 [rule."Internet Download Manager *"]
-risk = "touchy"  # Download-Liste und Warteschlange samt Fortsetzdaten (Schlüssel 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76)
+touchy = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76]  # Download-Liste und Warteschlange samt Fortsetzdaten
+reviewed = "6cbfcb0e26d18b3d"
 
 [rule."Iridium Web Browsing Session *"]
-risk = "touchy"  # Offene Tabs und Sitzungswiederherstellung (Schlüssel 2)
+touchy = [2]  # Offene Tabs und Sitzungswiederherstellung
+reviewed = "6121bb54ee913415"
 
 [rule."Injector DLL *"]
-risk = "touchy"  # Gespeicherte DLL-Einstellung (Schlüssel 1)
+touchy = [1]  # Gespeicherte DLL-Einstellung
+reviewed = "5e1484922500aaf1"
 
 [rule."Jatter Extension Cookies *"]
-risk = "touchy"  # Anmeldungen von Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen von Erweiterungen
+reviewed = "7343dc17a0b3c0de"
 
 [rule."ImTOO Video Converter Ultimate *"]
-risk = "touchy"  # Alte Einstellungen (Sicherung) und Ausgabe-Einstellungen (Schlüssel 1, 6)
+touchy = [1, 6]  # Alte Einstellungen (Sicherung) und Ausgabe-Einstellungen
+reviewed = "130fe7606772fe7e"
 
 [rule."Iridium Caches *"]
-risk = "touchy"  # ServerCertificate enthält selbst importierte Zertifikate (Schlüssel 3)
+touchy = [3]  # ServerCertificate enthält selbst importierte Zertifikate
+reviewed = "e68d3527c9c8b32c"
 
 [rule."Kerish Doctor *"]
-risk = "touchy"  # RegKeys InstallDate/ServerDate können Lizenz- oder Testzeitraum betreffen (Schlüssel 1, 6)
+touchy = [1, 6]  # RegKeys InstallDate/ServerDate können Lizenz- oder Testzeitraum betreffen
+reviewed = "f704188901b00e0a"
 
 [rule."Lenovo System Update *"]
-risk = "touchy"  # XML-Dateien können Konfiguration und Update-Verlauf sein (Schlüssel 2)
+touchy = [2]  # XML-Dateien können Konfiguration und Update-Verlauf sein
+reviewed = "872d3cc404c2e0d8"
 
 [rule."LimeWire *"]
-risk = "touchy"  # Incomplete: angefangene Downloads (Schlüssel 2)
+touchy = [2]  # Incomplete: angefangene Downloads
+reviewed = "00196a7d35d3d473"
 
 [rule."Kiwix JS *"]
-risk = "touchy"  # AC-Ordner der App kann gespeicherte Web-Daten und Einstellungen enthalten (Schlüssel 1)
+touchy = [1]  # AC-Ordner der App kann gespeicherte Web-Daten und Einstellungen enthalten
+reviewed = "d053205aa7a1a9c8"
 
 [rule."Leawo Prof. Media *"]
-risk = "touchy"  # Einstellungs-XML, Download-Listen/Warteschlange und heruntergeladene Dateien (Schlüssel 1, 5, 8)
+touchy = [1, 5, 8]  # Einstellungs-XML, Download-Listen/Warteschlange und heruntergeladene Dateien
+reviewed = "fc847dfe0c79eaa7"
 
 [rule."Logitech Astro Command Center *"]
-risk = "touchy"  # AC-Ordner der App kann Zustand und Einstellungen enthalten (Schlüssel 1)
+touchy = [1]  # AC-Ordner der App kann Zustand und Einstellungen enthalten
+reviewed = "30dbacedcc1dce06"
 
 [rule."Lunascape Phoebe Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen weg (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen weg
+reviewed = "33bae4158c79ada0"
 
 [rule."KoolPlaya *"]
-risk = "touchy"  # Videos-Schlüssel: Einstellungen oder Liste je Video (Schlüssel 2, 4)
+touchy = [2, 4]  # Videos-Schlüssel: Einstellungen oder Liste je Video
+reviewed = "a0109b01dd37d393"
 
 [rule."Legacy Games Launcher *"]
-risk = "touchy"  # Zustand/Einstellungen und Cookies (Anmeldung) (Schlüssel 1)
+touchy = [1]  # Zustand/Einstellungen und Cookies (Anmeldung)
+reviewed = "0f0feaf515d6e9aa"
 
 [rule."K-Lite Codec Pack *"]
-risk = "touchy"  # RegKeys: eingestellte Untertitel-Suchpfade (VSFilter) (Schlüssel 1, 2, 3)
+touchy = [1, 2, 3]  # RegKeys: eingestellte Untertitel-Suchpfade (VSFilter)
+reviewed = "ff4787cb5d4e80db"
 
 [rule."JDownloader *"]
-risk = "touchy"  # downloads = Standard-Downloadordner, container = Linklisten, CaptchaDialogDimensions = Einstellungen (Schlüssel 4, 10, 11, 14)
+touchy = [4, 10, 11, 14]  # downloads = Standard-Downloadordner, container = Linklisten, CaptchaDialogDimensions = Einstellungen
+reviewed = "d9a3fe57d3069a56"
 
 [rule."LibreWolf Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: alle Anmeldungen weg (Schlüssel 1)
+touchy = [1]  # Cookies: alle Anmeldungen weg
+reviewed = "6d8810714f2d18d9"
 
 [rule."LogMeIn Hamachi *"]
-risk = "touchy"  # *.bak/*.old im Dienstprofil: Sicherungen der Konfiguration (Schlüssel 2)
+touchy = [2]  # *.bak/*.old im Dienstprofil: Sicherungen der Konfiguration
+reviewed = "c1f4a9e16b886dc7"
 
 [rule."Lenovo Vantage *"]
-risk = "touchy"  # AC-Ordner und Cookies: Anmeldung und App-Daten (Schlüssel 1, 14, 32)
+touchy = [1, 14, 32]  # AC-Ordner und Cookies: Anmeldung und App-Daten
+reviewed = "7ee519713bef2b7b"
 
 [rule."Logitech G HUB - Window Size/Location *"]
-risk = "touchy"  # Fenstereinstellung (Schlüssel 1)
+touchy = [1]  # Fenstereinstellung
+reviewed = "e72f5bdfa16cb627"
 
 [rule."Jatter Web Browsing Session *"]
-risk = "touchy"  # Browsersitzung: offene Tabs gehen verloren (Schlüssel 2)
+touchy = [2]  # Browsersitzung: offene Tabs gehen verloren
+reviewed = "f5cca244044a85ff"
 
 [rule."Microsoft Edge Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "486611f959f5c72b"
 
 [rule."Microsoft Bing Wallpapers *"]
-risk = "touchy"  # Cookies; in 13 auch ServerCertificate (eigene Zertifikate) und PreferredApps (Schlüssel 13, 31)
+touchy = [13, 31]  # Cookies; in 13 auch ServerCertificate (eigene Zertifikate) und PreferredApps
+reviewed = "535a8df57be70085"
 
 [rule."Media Player Classic *"]
-risk = "touchy"  # selbst gewählte Pfade/Einstellungen (Schlüssel 24, 28, 30)
+touchy = [24, 28, 30]  # selbst gewählte Pfade/Einstellungen
+reviewed = "73b00e3bf8d63b99"
 
 [rule."Microsoft Edge Default App Handlers *"]
-risk = "touchy"  # PreferredApps: Wahl, welche App Links öffnet (Schlüssel 1)
+touchy = [1]  # PreferredApps: Wahl, welche App Links öffnet
+reviewed = "039bf5cfa04972cf"
 
 [rule."Macaw *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "95d652f585afe827"
 
 [rule."Mediachance UtraSnap Pro *"]
-risk = "touchy"  # selbst gewählte Pfade/Einstellungen (Schlüssel 1)
+touchy = [1]  # selbst gewählte Pfade/Einstellungen
+reviewed = "f0484806b90c4c67"
 
 [rule."Maxthon Caches *"]
-risk = "touchy"  # ServerCertificate: Datenbank selbst importierter Zertifikate (Schlüssel 3)
+touchy = [3]  # ServerCertificate: Datenbank selbst importierter Zertifikate
+reviewed = "581801dc892e83bd"
 
 [rule."Maxthon Default App Handlers *"]
-risk = "touchy"  # PreferredApps: Wahl, welche App Links öffnet (Schlüssel 1)
+touchy = [1]  # PreferredApps: Wahl, welche App Links öffnet
+reviewed = "2a60506366651dca"
 
 [rule."Microsoft Clipchamp *"]
-risk = "touchy"  # Cookies; in 13 auch ServerCertificate (eigene Zertifikate) und PreferredApps (Schlüssel 13, 31)
+touchy = [13, 31]  # Cookies; in 13 auch ServerCertificate (eigene Zertifikate) und PreferredApps
+reviewed = "55c0b3993bc649f1"
 
 [rule."Microsoft DirectX *"]
-risk = "touchy"  # eingestellte Aufnahmepfade (Schlüssel 3, 4)
+touchy = [3, 4]  # eingestellte Aufnahmepfade
+reviewed = "b7cbc9c2d6f259e3"
 
 [rule."Maxthon Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "29286c9ce35af144"
 
 [rule."ManiacTools mp3Tag Pro *"]
-risk = "touchy"  # selbst gewählte Pfade/Einstellungen (Schlüssel 1, 3, 5, 6)
+touchy = [1, 3, 5, 6]  # selbst gewählte Pfade/Einstellungen
+reviewed = "2b5ea147fb99c188"
 
 [rule."Microsoft Edge Pinned Tabs *"]
-risk = "touchy"  # ohne PreferenceMAC setzt der Browser die angehefteten Tabs zurück (Schlüssel 1, 2, 3, 4, 5)
+touchy = [1, 2, 3, 4, 5]  # ohne PreferenceMAC setzt der Browser die angehefteten Tabs zurück
+reviewed = "1746efe8e19f5eb2"
 
 [rule."Master PDF Editor *"]
-risk = "touchy"  # selbst gewählte Pfade/Einstellungen (Schlüssel 1, 2)
+touchy = [1, 2]  # selbst gewählte Pfade/Einstellungen
+reviewed = "3a8ca7cad2892577"
 
 [rule."Microsoft Edge Web Browsing Session *"]
-risk = "touchy"  # Sitzungen/offene Tabs gehen verloren (Schlüssel 2)
+touchy = [2]  # Sitzungen/offene Tabs gehen verloren
+reviewed = "fec9261286dd3fc3"
 
 [rule."Microsoft Message Analyzer *"]
-risk = "touchy"  # Traces in Dokumenten sind eigene Mitschnitte (Schlüssel 2)
+touchy = [2]  # Traces in Dokumenten sind eigene Mitschnitte
+reviewed = "5bedf8da472d7eeb"
 
 [rule."Maxthon Pinned Tabs *"]
-risk = "touchy"  # ohne PreferenceMAC setzt der Browser die angehefteten Tabs zurück (Schlüssel 1)
+touchy = [1]  # ohne PreferenceMAC setzt der Browser die angehefteten Tabs zurück
+reviewed = "a68eaeb3e09a82bc"
 
 [rule."Microsoft Edge DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen (Schlüssel 1)
+touchy = [1]  # DRM-Lizenzen
+reviewed = "855c526c43e63feb"
 
 [rule."ManiacTools Music Duplicate *"]
-risk = "touchy"  # eingerichtete Ordnerlisten (Schlüssel 2, 3, 4)
+touchy = [2, 3, 4]  # eingerichtete Ordnerlisten
+reviewed = "87b155bfef519d60"
 
 [rule."Microsoft Edge Caches *"]
-risk = "touchy"  # ServerCertificate: Datenbank selbst importierter Zertifikate (Schlüssel 3)
+touchy = [3]  # ServerCertificate: Datenbank selbst importierter Zertifikate
+reviewed = "3f2c27911bcb7180"
 
 [rule."Maxthon Extension Cookies *"]
-risk = "touchy"  # Cookies der Erweiterungen: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies der Erweiterungen: Anmeldungen
+reviewed = "4548ec8c0734486f"
 
 [rule."Maxthon Web Browsing Session *"]
-risk = "touchy"  # Sitzungen/offene Tabs gehen verloren (Schlüssel 2)
+touchy = [2]  # Sitzungen/offene Tabs gehen verloren
+reviewed = "c99f0de91ce7d047"
 
 [rule."MATLAB *"]
-risk = "touchy"  # MATLABDesktop.xml: Fensterlayout und Einstellungen (Schlüssel 1)
+touchy = [1]  # MATLABDesktop.xml: Fensterlayout und Einstellungen
+reviewed = "50d2e556c3b70149"
 
 [rule."Mercury Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "cc0ff0d0fc2e8100"
 
 [rule."Maxthon DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen (Schlüssel 1)
+touchy = [1]  # DRM-Lizenzen
+reviewed = "a4a93b8c73320e7a"
 
 [rule."Microsoft Edge Extension Cookies *"]
-risk = "touchy"  # Cookies der Erweiterungen: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies der Erweiterungen: Anmeldungen
+reviewed = "a9f471fd6059962a"
 
 [rule."Microsoft To Do *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "0948de412e48a5f1"
 
 [rule."Microsoft Whiteboard *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten; Cookies/Anmeldungen, eigene Zertifikate, HSTS (Schlüssel 1, 14, 32)
+touchy = [1, 14, 32]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten; Cookies/Anmeldungen, eigene Zertifikate, HSTS
+reviewed = "0a6fbd89a44b65cf"
 
 [rule."Minecraft *"]
-risk = "touchy"  # *log*.txt rekursiv in .minecraft trifft auch Mod-/Welt-Dateien; stats *.old: Sicherung der Spielstatistik; Launcher-Webcache mit Anmeldung; AC-Ordner kann Cookies/Anmeldungen und App-Daten halten; *.old/*log*.txt in Instanzen: Sicherungen, eigene Dateien (Schlüssel 1, 5, 6, 7, 14, 18)
+touchy = [1, 5, 6, 7, 14, 18]  # *log*.txt rekursiv in .minecraft trifft auch Mod-/Welt-Dateien; stats *.old: Sicherung der Spielstatistik; Launcher-Webcache mit Anmeldung; AC-Ordner kann Cookies/Anmeldungen und App-Daten halten; *.old/*log*.txt in Instanzen: Sicherungen, eigene Dateien
+reviewed = "a3340d98b28808f9"
 
 [rule."Microsoft VS Code *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen
+reviewed = "09bd1d8026aa8bbb"
 
 [rule."Microsoft Print 3D *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "b39e64b98e119744"
 
 [rule."MindGems Visual Similarity Duplicate Image Finder *"]
-risk = "touchy"  # eigene Filter- und Sucheinstellungen (Schlüssel 6, 7, 8, 9, 10, 12, 13, 14)
+touchy = [6, 7, 8, 9, 10, 12, 13, 14]  # eigene Filter- und Sucheinstellungen
+reviewed = "7db2023a3a76daba"
 
 [rule."Miranda IM Chat Logs *"]
-risk = "touchy"  # Chatverlaeufe (Schlüssel 1)
+touchy = [1]  # Chatverlaeufe
+reviewed = "11de1976f64d5514"
 
 [rule."Microsoft Sway *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "0934c7c5366c80ab"
 
 [rule."Microsoft PC Manager *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten; Cookies/Anmeldungen, eigene Zertifikate, HSTS (Schlüssel 1, 17, 35)
+touchy = [1, 17, 35]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten; Cookies/Anmeldungen, eigene Zertifikate, HSTS
+reviewed = "f68f95ef81735ce8"
 
 [rule."Microsoft Paint 3D *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "753594547117ade1"
 
 [rule."Microsoft PowerToys File Locksmith *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 2)
+touchy = [2]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "a0a0d87845417b79"
 
 [rule."Microsoft News *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "d2110414710947d0"
 
 [rule."Microsoft PowerToys *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 3)
+touchy = [3]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "5bf65826df5996a0"
 
 [rule."Microsoft Teams *"]
-risk = "touchy"  # Cookies/Anmeldungen, eigene Zertifikate, HSTS; Sitzungszustand; AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 13, 37, 45, 83)
+touchy = [13, 37, 45, 83]  # Cookies/Anmeldungen, eigene Zertifikate, HSTS; Sitzungszustand; AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "643e32b8d21a1b02"
 
 [rule."Microsoft Phone Link *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "d3f8f12b7e9ee0a0"
 
 [rule."Microsoft Tips *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "27996a87ace1cfaf"
 
 [rule."Microsoft Movies & TV *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten; PlayReady: Lizenzen geladener Inhalte (Schlüssel 1, 2)
+touchy = [1, 2]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten; PlayReady: Lizenzen geladener Inhalte
+reviewed = "62d278f6bf63cd68"
 
 [rule."mIRC Chat Logs *"]
-risk = "touchy"  # Chatverlaeufe (Schlüssel 1, 2)
+touchy = [1, 2]  # Chatverlaeufe
+reviewed = "e920d91b47c58446"
 
 [rule."Microsoft Ultimate Word Games *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "56a73f07ce75ad4c"
 
 [rule."Microsoft Solitaire Collection *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "56f488c94c66eed6"
 
 [rule."Microsoft PowerToys PowerRename *"]
-risk = "touchy"  # gespeicherte letzte Umbenenn-Einstellungen; AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 1, 2)
+touchy = [1, 2]  # gespeicherte letzte Umbenenn-Einstellungen; AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "a36dc88367f0430b"
 
 [rule."Microsoft Sticky Notes *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "5a167487448beae2"
 
 [rule."Microsoft Mobile Plans *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "c152a2233b8bcb28"
 
 [rule."Microsys Backgammon Classic *"]
-risk = "touchy"  # last*.gam: gespeicherter Spielstand (Schlüssel 1)
+touchy = [1]  # last*.gam: gespeicherter Spielstand
+reviewed = "5d20b4a24c1d4f72"
 
 [rule."Microsoft Outlook For Windows *"]
-risk = "touchy"  # Cookies/Anmeldungen, eigene Zertifikate, HSTS (Schlüssel 14, 32)
+touchy = [14, 32]  # Cookies/Anmeldungen, eigene Zertifikate, HSTS
+reviewed = "2a49cd8d6e34e21e"
 
 [rule."Mixilab Animotica *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten; Kaufbelege (Lizenz) (Schlüssel 1, 2)
+touchy = [1, 2]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten; Kaufbelege (Lizenz)
+reviewed = "f76e23ef14ce5f9e"
 
 [rule."Microsoft Surface *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "9673e1261e4a1afc"
 
 [rule."Microsoft XNA Game Studio *"]
-risk = "touchy"  # Redist-Pakete des SDK, kommen nicht von selbst wieder (Schlüssel 1)
+touchy = [1]  # Redist-Pakete des SDK, kommen nicht von selbst wieder
+reviewed = "07224bd0e542eed0"
 
 [rule."MindGems Fast Duplicate File Finder *"]
-risk = "touchy"  # eigene Filter- und Sucheinstellungen (Schlüssel 6, 7, 8, 9, 10, 12, 13, 14)
+touchy = [6, 7, 8, 9, 10, 12, 13, 14]  # eigene Filter- und Sucheinstellungen
+reviewed = "98e8282e762427b1"
 
 [rule."Monkey's Audio *"]
-risk = "touchy"  # eingestellter Ausgabeordner (Schlüssel 3)
+touchy = [3]  # eingestellter Ausgabeordner
+reviewed = "e9a23e1ba372e78c"
 
 [rule."Microsoft Mouse and Keyboard Center *"]
-risk = "touchy"  # Tasten-/Mauseinstellungen je Programm (Schlüssel 1, 2)
+touchy = [1, 2]  # Tasten-/Mauseinstellungen je Programm
+reviewed = "f825398615195ff9"
 
 [rule."Microsoft OneDrive *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 6)
+touchy = [6]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "c3d9a3b5cdc7e904"
 
 [rule."Microsoft PlayReady *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "ff0cf6be50358fe5"
 
 [rule."Microsoft Power Automate *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 2)
+touchy = [2]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "a740b717fc871012"
 
 [rule."Microsoft Mixed Reality Portal *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "d57c8ac0cb4114d5"
 
 [rule."Microsoft People *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "288d627cf3a8423c"
 
 [rule."Microsoft Store *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 7, 13)
+touchy = [7, 13]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "fe751477783dabf6"
 
 [rule."MindGems Audio Dedupe *"]
-risk = "touchy"  # eigene Filter- und Sucheinstellungen (Schlüssel 6, 7, 8, 9, 10, 12, 13, 14)
+touchy = [6, 7, 8, 9, 10, 12, 13, 14]  # eigene Filter- und Sucheinstellungen
+reviewed = "035da3dcfe3c59b5"
 
 [rule."Molotov.tv *"]
-risk = "touchy"  # Cookies: Anmeldung (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldung
+reviewed = "60534642957225b5"
 
 [rule."Microsoft Mixed Reality Link *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten (Schlüssel 1)
+touchy = [1]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten
+reviewed = "a60b45c32d48c0bc"
 
 [rule."Microsoft Xbox *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten; *log* rekursiv trifft auch login-/catalog-Dateien (Schlüssel 6, 8, 11)
+touchy = [6, 8, 11]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten; *log* rekursiv trifft auch login-/catalog-Dateien
+reviewed = "470bd9c1ee46f869"
 
 [rule."Microsoft OneNote *"]
-risk = "touchy"  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten; OneNote-Cache: nicht synchronisierte Notizen (Schlüssel 1, 5, 6)
+touchy = [1, 5, 6]  # AC-Ordner kann Cookies/Anmeldungen und App-Daten halten; OneNote-Cache: nicht synchronisierte Notizen
+reviewed = "d45f44e925cc5c00"
 
 [rule."Midori Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen
+reviewed = "1419383d7d70d43b"
 
 [rule."MonoSnap *"]
-risk = "touchy"  # recent-Ordner kann die Aufnahmen selbst enthalten (Schlüssel 3)
+touchy = [3]  # recent-Ordner kann die Aufnahmen selbst enthalten
+reviewed = "691345c8b33d34ed"
 
 [rule."NetSurf Browser *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "b51ae36715c1ae29"
 
 [rule."Net-Peeker *"]
-risk = "touchy"  # RegKey ConsoleName: Einstellung (Schlüssel 2)
+touchy = [2]  # RegKey ConsoleName: Einstellung
+reviewed = "c9245cd64db799c3"
 
 [rule."Mypal Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "54dddb422cf57611"
 
 [rule."Nero *"]
-risk = "touchy"  # nur RegKeys: Benennungsvorlagen, Projekt-/Aufnahmeordner und Einstellungen (Schlüssel 4, 5, 6, 7, 10, 12, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 40, 43, 44, 45, 46, 49, 51, 53, 54, 55, 56, 57, 58, 59, 61, 62, 63, 64, 66, 67, 69, 70, 71, 72, 73, 74, 75, 76, 79)
+touchy = [4, 5, 6, 7, 10, 12, 14, 15, 16, 17, 18, 19, 20, 22, 23, 24, 25, 27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 40, 43, 44, 45, 46, 49, 51, 53, 54, 55, 56, 57, 58, 59, 61, 62, 63, 64, 66, 67, 69, 70, 71, 72, 73, 74, 75, 76, 79]  # nur RegKeys: Benennungsvorlagen, Projekt-/Aufnahmeordner und Einstellungen
+reviewed = "23a3e9b1e3c70f68"
 
 [rule."My ViewPad *"]
-risk = "touchy"  # Einstellungsdatei (Schlüssel 1)
+touchy = [1]  # Einstellungsdatei
+reviewed = "49261539dc494a5d"
 
 [rule."NAVER Whale Default App Handlers *"]
-risk = "touchy"  # PreferredApps: vom Nutzer gewählte Standard-Apps (Schlüssel 1)
+touchy = [1]  # PreferredApps: vom Nutzer gewählte Standard-Apps
+reviewed = "df766195adbeaab2"
 
 [rule."MySMS *"]
-risk = "touchy"  # RegKey cookies: Anmeldung (Schlüssel 1)
+touchy = [1]  # RegKey cookies: Anmeldung
+reviewed = "0f93a7e445b6f6c3"
 
 [rule."Mozilla Firefox Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "f6675dfb49cc91d5"
 
 [rule."Netflix *"]
-risk = "touchy"  # AC enthält Cookies/Anmeldung (Schlüssel 1)
+touchy = [1]  # AC enthält Cookies/Anmeldung
+reviewed = "1250ba7bed06355e"
 
 [rule."MuseScore *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "82753cdfd9192838"
 
 [rule."NAVER Whale Extension Cookies *"]
-risk = "touchy"  # Anmeldungen der Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen der Erweiterungen
+reviewed = "4bbf4d0993423f0d"
 
 [rule."NCH Software PhotoPad Photo Editor *"]
-risk = "touchy"  # nur RegKeys: Einstellungen, Projektordner, Laufzeitzähler (Schlüssel 2, 3, 4)
+touchy = [2, 3, 4]  # nur RegKeys: Einstellungen, Projektordner, Laufzeitzähler
+reviewed = "9da1272449790f44"
 
 [rule."NAVER Whale Pinned Tabs *"]
-risk = "touchy"  # PreferenceMAC gelöscht: angeheftete Tabs werden zurückgesetzt (Schlüssel 1)
+touchy = [1]  # PreferenceMAC gelöscht: angeheftete Tabs werden zurückgesetzt
+reviewed = "fbf1d8969d1f054d"
 
 [rule."MyLanViewer *"]
-risk = "touchy"  # vom Nutzer vergebene Gerätenamen (Schlüssel 1)
+touchy = [1]  # vom Nutzer vergebene Gerätenamen
+reviewed = "fb50838ad361c8f5"
 
 [rule."Mth Degree Samsung TV Discovery Tool *"]
-risk = "touchy"  # AC kann Anmeldung/Zustand enthalten (Schlüssel 1)
+touchy = [1]  # AC kann Anmeldung/Zustand enthalten
+reviewed = "c40de2eddc48eab7"
 
 [rule."NAVER Whale Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "33b6a45ba0787ffb"
 
 [rule."NAVER Whale Web Browsing Session *"]
-risk = "touchy"  # Sessions: offene Tabs, Sitzungswiederherstellung (Schlüssel 2)
+touchy = [2]  # Sessions: offene Tabs, Sitzungswiederherstellung
+reviewed = "083d08230a83fe0b"
 
 [rule."NCH Software Express Burn *"]
-risk = "touchy"  # nur RegKeys: Einstellungen, Installationsdatum/Zähler (Lizenz/Testzeitraum) (Schlüssel 1, 2, 3, 4, 5, 6)
+touchy = [1, 2, 3, 4, 5, 6]  # nur RegKeys: Einstellungen, Installationsdatum/Zähler (Lizenz/Testzeitraum)
+reviewed = "8de50d41efe6f2b1"
 
 [rule."NCH Software Pixillion Image Converter *"]
-risk = "touchy"  # nur RegKeys: Ordner- und Formateinstellungen (Schlüssel 1, 2, 3, 4)
+touchy = [1, 2, 3, 4]  # nur RegKeys: Ordner- und Formateinstellungen
+reviewed = "906c3fe880b6b1ba"
 
 [rule."MP3Gain StartUp *"]
-risk = "touchy"  # gemerkte Einstellungen (Schlüssel 1, 2)
+touchy = [1, 2]  # gemerkte Einstellungen
+reviewed = "6149fb230b065f98"
 
 [rule."NAVER Whale Caches *"]
-risk = "touchy"  # ServerCertificate: selbst importierte Serverzertifikate (Schlüssel 3)
+touchy = [3]  # ServerCertificate: selbst importierte Serverzertifikate
+reviewed = "db8ed4fac65a1249"
 
 [rule."Mullvad Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "fa50033d36d124d6"
 
 [rule."NAVER Whale DRM Data *"]
-risk = "touchy"  # MediaFoundationCdmStore: DRM-Lizenzen (Schlüssel 1)
+touchy = [1]  # MediaFoundationCdmStore: DRM-Lizenzen
+reviewed = "c8ce9a8b5cb87080"
 
 [rule."Norton Neo Default App Handlers *"]
-risk = "touchy"  # PreferredApps ist die eigene Wahl, welche App Links öffnet (Schlüssel 1)
+touchy = [1]  # PreferredApps ist die eigene Wahl, welche App Links öffnet
+reviewed = "106582f2793c71e3"
 
 [rule."Norton Secure Browser Extension Cookies *"]
-risk = "touchy"  # Anmeldungen in Erweiterungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Anmeldungen in Erweiterungen gehen verloren
+reviewed = "57af1c2bb2a8ee40"
 
 [rule."Norton Secure Browser Pinned Tabs *"]
-risk = "touchy"  # Prüfwert der angehefteten Tabs; ohne ihn kann der Browser sie zurücksetzen (Schlüssel 1)
+touchy = [1]  # Prüfwert der angehefteten Tabs; ohne ihn kann der Browser sie zurücksetzen
+reviewed = "3d1e43302c9dad1e"
 
 [rule."OpalCalc *"]
-risk = "touchy"  # lastSession.txt kann die einzige Kopie der laufenden Berechnung sein (Schlüssel 1)
+touchy = [1]  # lastSession.txt kann die einzige Kopie der laufenden Berechnung sein
+reviewed = "0142d323bdee3796"
 
 [rule."Opera GX Default App Handlers *"]
-risk = "touchy"  # PreferredApps ist die eigene Wahl, welche App Links öffnet (Schlüssel 1, 2)
+touchy = [1, 2]  # PreferredApps ist die eigene Wahl, welche App Links öffnet
+reviewed = "07f349154fc599ab"
 
 [rule."NVIDIA Control Panel *"]
-risk = "touchy"  # *.log* trifft settings.dat.LOG1/LOG2, die Transaktionsprotokolle der App-Einstellungen (Schlüssel 3)
+touchy = [3]  # *.log* trifft settings.dat.LOG1/LOG2, die Transaktionsprotokolle der App-Einstellungen
+reviewed = "d14f87b4557cb8e4"
 
 [rule."Notepad++ - Session *"]
-risk = "touchy"  # session.xml hält offene Tabs samt Verweisen auf ungespeicherte Dateien (Schlüssel 1)
+touchy = [1]  # session.xml hält offene Tabs samt Verweisen auf ungespeicherte Dateien
+reviewed = "6876e50faababbcb"
 
 [rule."Opera Extension Cookies *"]
-risk = "touchy"  # Anmeldungen in Erweiterungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Anmeldungen in Erweiterungen gehen verloren
+reviewed = "686d23ba61cbfea3"
 
 [rule."Norton Neo Extension Cookies *"]
-risk = "touchy"  # Anmeldungen in Erweiterungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Anmeldungen in Erweiterungen gehen verloren
+reviewed = "4fca8b0a5f5bb74f"
 
 [rule."Ookla Speed Test *"]
-risk = "touchy"  # *.log* trifft settings.dat.LOG1/LOG2, die Transaktionsprotokolle der App-Einstellungen (Schlüssel 4)
+touchy = [4]  # *.log* trifft settings.dat.LOG1/LOG2, die Transaktionsprotokolle der App-Einstellungen
+reviewed = "f98e9b67320f81fa"
 
 [rule."OBS Studio *"]
-risk = "touchy"  # Browserquellen und Docks: Anmeldungen, Cookies und lokal gespeicherte Overlay-Einstellungen (Schlüssel 5)
+touchy = [5]  # Browserquellen und Docks: Anmeldungen, Cookies und lokal gespeicherte Overlay-Einstellungen
+reviewed = "c5cc5dbc7b3a662d"
 
 [rule."Norton Neo Pinned Tabs *"]
-risk = "touchy"  # Prüfwert der angehefteten Tabs; ohne ihn kann der Browser sie zurücksetzen (Schlüssel 1)
+touchy = [1]  # Prüfwert der angehefteten Tabs; ohne ihn kann der Browser sie zurücksetzen
+reviewed = "1368730bc57feaf3"
 
 [rule."Opera Default App Handlers *"]
-risk = "touchy"  # PreferredApps ist die eigene Wahl, welche App Links öffnet (Schlüssel 1)
+touchy = [1]  # PreferredApps ist die eigene Wahl, welche App Links öffnet
+reviewed = "9b168eae933b67ad"
 
 [rule."Norton Neo DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen, auch für Offline-Inhalte (Schlüssel 1)
+touchy = [1]  # DRM-Lizenzen, auch für Offline-Inhalte
+reviewed = "d57507fe4c7e297e"
 
 [rule."Norton Secure Browser Web Browsing Cookies *"]
-risk = "touchy"  # Alle Website-Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Alle Website-Anmeldungen gehen verloren
+reviewed = "1c478cdaca8ac572"
 
 [rule."OpenOffice.org *"]
-risk = "touchy"  # *.tmp im uno_packages-Cache gehört zur Registrierung installierter Erweiterungen (Schlüssel 8)
+touchy = [8]  # *.tmp im uno_packages-Cache gehört zur Registrierung installierter Erweiterungen
+reviewed = "f99f11644f51a890"
 
 [rule."Norton Secure Browser Default App Handlers *"]
-risk = "touchy"  # PreferredApps ist die eigene Wahl, welche App Links öffnet (Schlüssel 1)
+touchy = [1]  # PreferredApps ist die eigene Wahl, welche App Links öffnet
+reviewed = "a09188e2b9227918"
 
 [rule."Norton Secure Browser Web Browsing Session *"]
-risk = "touchy"  # Offene Tabs und Sitzung kommen nicht wieder (Schlüssel 2)
+touchy = [2]  # Offene Tabs und Sitzung kommen nicht wieder
+reviewed = "b4e4e3b8851f612b"
 
 [rule."NirSoft RegScanner *"]
-risk = "touchy"  # report.html (FileKey 1, 2) kann ein selbst gespeicherter Export sein; Suchvorgaben und Ausschlussliste (RegKey 1-6) sind Einstellungen (Schlüssel 1, 2, 3, 4, 5, 6)
+touchy = [1, 2, 3, 4, 5, 6]  # report.html (FileKey 1, 2) kann ein selbst gespeicherter Export sein; Suchvorgaben und Ausschlussliste (RegKey 1-6) sind Einstellungen
+reviewed = "c2e285b3c5abf174"
 
 [rule."Norton Neo Web Browsing Session *"]
-risk = "touchy"  # Offene Tabs und Sitzung kommen nicht wieder (Schlüssel 2)
+touchy = [2]  # Offene Tabs und Sitzung kommen nicht wieder
+reviewed = "ba21f996010d7eb4"
 
 [rule."Norton Neo Web Browsing Cookies *"]
-risk = "touchy"  # Alle Website-Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Alle Website-Anmeldungen gehen verloren
+reviewed = "ee74a0b43beb5f83"
 
 [rule."Norton Secure Browser DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen, auch für Offline-Inhalte (Schlüssel 1)
+touchy = [1]  # DRM-Lizenzen, auch für Offline-Inhalte
+reviewed = "734531e76edcd9fa"
 
 [rule."Okular *"]
-risk = "touchy"  # docdata enthält eigene Anmerkungen und Lesezeichen zu Dokumenten (Schlüssel 1)
+touchy = [1]  # docdata enthält eigene Anmerkungen und Lesezeichen zu Dokumenten
+reviewed = "d325fe05f80b3c23"
 
 [rule."Opera DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen, auch für Offline-Inhalte (Schlüssel 1)
+touchy = [1]  # DRM-Lizenzen, auch für Offline-Inhalte
+reviewed = "75e290ced0ea5b63"
 
 [rule."One More Multiverse *"]
-risk = "touchy"  # *State (Local State, Einstellungen und Schlüssel) und Cookies (Anmeldung) (Schlüssel 1)
+touchy = [1]  # *State (Local State, Einstellungen und Schlüssel) und Cookies (Anmeldung)
+reviewed = "3acb13d5252b0895"
 
 [rule."Opera GX DRM Data *"]
-risk = "touchy"  # DRM-Lizenzspeicher (auch Offline-Lizenzen) (Schlüssel 3)
+touchy = [3]  # DRM-Lizenzspeicher (auch Offline-Lizenzen)
+reviewed = "3f8f70c2462d14d3"
 
 [rule."phase-6 *"]
-risk = "touchy"  # gespeicherte Fensterposition (Einstellung) (Schlüssel 1)
+touchy = [1]  # gespeicherte Fensterposition (Einstellung)
+reviewed = "0f8965e040d43639"
 
 [rule."Photo Stamp Remover *"]
-risk = "touchy"  # als Einstellung eingestufter Registry-Wert (Schlüssel 1)
+touchy = [1]  # als Einstellung eingestufter Registry-Wert
+reviewed = "d74de610b9cdc231"
 
 [rule."Pandion Chat Logs *"]
-risk = "touchy"  # *.log sind hier Unterhaltungsverläufe (Schlüssel 1)
+touchy = [1]  # *.log sind hier Unterhaltungsverläufe
+reviewed = "5a78d602fffe795a"
 
 [rule."Passware Encryption Analyzer *"]
-risk = "touchy"  # config.json sind Einstellungen (Schlüssel 2)
+touchy = [2]  # config.json sind Einstellungen
+reviewed = "f518d626b5021280"
 
 [rule."Photo Print Calendar 3.00E Beta *"]
-risk = "touchy"  # update.bmp im Programmordner ist eher Oberflächengrafik als Update-Rest (Schlüssel 1)
+touchy = [1]  # update.bmp im Programmordner ist eher Oberflächengrafik als Update-Rest
+reviewed = "0a9d662ae7565185"
 
 [rule."PDF Explorer *"]
-risk = "touchy"  # eingestellter Startordner (Schlüssel 2)
+touchy = [2]  # eingestellter Startordner
+reviewed = "b5657ec1fab97f09"
 
 [rule."Pidgin Chat Logs *"]
-risk = "touchy"  # Chatverläufe, keine Programmprotokolle (Schlüssel 1)
+touchy = [1]  # Chatverläufe, keine Programmprotokolle
+reviewed = "1a95c6d9a41b2574"
 
 [rule."Phorest *"]
-risk = "touchy"  # gespeicherte Layout-Einstellungen (Schlüssel 1, 2, 3, 4)
+touchy = [1, 2, 3, 4]  # gespeicherte Layout-Einstellungen
+reviewed = "f31b968f2f9ea086"
 
 [rule."Patch My PC *"]
-risk = "touchy"  # * auf den ganzen Datenordner, kann Einstellungen enthalten (Schlüssel 1)
+touchy = [1]  # * auf den ganzen Datenordner, kann Einstellungen enthalten
+reviewed = "574a72fcdd8d8725"
 
 [rule."Opera GX Web Browsing Session *"]
-risk = "touchy"  # offene Tabs und Sitzung gehen verloren (Schlüssel 4)
+touchy = [4]  # offene Tabs und Sitzung gehen verloren
+reviewed = "0d7da50569ee14c2"
 
 [rule."Passware Search Index Examiner *"]
-risk = "touchy"  # Settings.bin sind Einstellungen (Schlüssel 1)
+touchy = [1]  # Settings.bin sind Einstellungen
+reviewed = "ad109de700253bc6"
 
 [rule."Pointstone Registry Cleaner *"]
-risk = "touchy"  # Statistics.xml kommt nicht wieder (Schlüssel 1)
+touchy = [1]  # Statistics.xml kommt nicht wieder
+reviewed = "1cbf6afd46cbf618"
 
 [rule."PhotoZoom Pro *"]
-risk = "touchy"  # eingestellter Ordner (Schlüssel 1, 3, 5)
+touchy = [1, 3, 5]  # eingestellter Ordner
+reviewed = "2bae5ae955d03d9e"
 
 [rule."Opera Web Browsing Session *"]
-risk = "touchy"  # offene Tabs und Sitzung gehen verloren (Schlüssel 2)
+touchy = [2]  # offene Tabs und Sitzung gehen verloren
+reviewed = "d3c6e1cfed4a84e2"
 
 [rule."RadioBOSS *"]
-risk = "touchy"  # Sende-Berichte (CSV), z. B. fuer Abrechnung (Schlüssel 4)
+touchy = [4]  # Sende-Berichte (CSV), z. B. fuer Abrechnung
+reviewed = "b6e09628a6641e76"
 
 [rule."QQBrowser Pinned Tabs *"]
-risk = "touchy"  # angeheftete Tabs (Schlüssel 1)
+touchy = [1]  # angeheftete Tabs
+reviewed = "986791f131524ba5"
 
 [rule."Rename Expert *"]
-risk = "touchy"  # Restore-Daten zum Rueckgaengigmachen (Schlüssel 2)
+touchy = [2]  # Restore-Daten zum Rueckgaengigmachen
+reviewed = "5a40cc947b245eda"
 
 [rule."RegVac Registry Cleaner *"]
-risk = "touchy"  # XML-Einstellungen (Schlüssel 1)
+touchy = [1]  # XML-Einstellungen
+reviewed = "1cdcd9e920331ae2"
 
 [rule."QQBrowser DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen (Schlüssel 1)
+touchy = [1]  # DRM-Lizenzen
+reviewed = "7d86fb11684a3e98"
 
 [rule."Puran Delete Empty Folders *"]
-risk = "touchy"  # Laufwerksauswahl ist Einstellung (Schlüssel 1, 2)
+touchy = [1, 2]  # Laufwerksauswahl ist Einstellung
+reviewed = "4d628dec9cb40397"
 
 [rule."QQBrowser Caches *"]
-risk = "touchy"  # ServerCertificate: selbst hinterlegte Zertifikate (Schlüssel 3)
+touchy = [3]  # ServerCertificate: selbst hinterlegte Zertifikate
+reviewed = "7de78e011c2233f7"
 
 [rule."QuickFind Autoplay Repair *"]
-risk = "touchy"  # gesicherte deaktivierte Autostart-Eintraege (Schlüssel 1, 2, 3, 4)
+touchy = [1, 2, 3, 4]  # gesicherte deaktivierte Autostart-Eintraege
+reviewed = "72d42ff3b407bae1"
 
 [rule."Reckless Racing *"]
-risk = "touchy"  # ganzer AC-Ordner, Zustand/Anmeldung moeglich (Schlüssel 1)
+touchy = [1]  # ganzer AC-Ordner, Zustand/Anmeldung moeglich
+reviewed = "3633266af235eee2"
 
 [rule."QuickDic *"]
-risk = "touchy"  # QuickDic.ini: Einstellungen (Schlüssel 1)
+touchy = [1]  # QuickDic.ini: Einstellungen
+reviewed = "7b82f9bdbdfc8fad"
 
 [rule."Qt Framework *"]
-risk = "touchy"  # ganzer OrganizationDefaults-Schluessel, Einstellungen vieler Qt-Programme (Schlüssel 3)
+touchy = [3]  # ganzer OrganizationDefaults-Schluessel, Einstellungen vieler Qt-Programme
+reviewed = "7587c0090191720f"
 
 [rule."QTTabBar *"]
-risk = "touchy"  # Tabs des letzten Fensters (Sitzung) (Schlüssel 1)
+touchy = [1]  # Tabs des letzten Fensters (Sitzung)
+reviewed = "3f7cfefa9fd688a1"
 
 [rule."QQBrowser Web Browsing Session *"]
-risk = "touchy"  # offene Tabs und Sitzungen (Schlüssel 2)
+touchy = [2]  # offene Tabs und Sitzungen
+reviewed = "f0f7babab476a4c7"
 
 [rule."PortForward.com PortChecker *"]
-risk = "touchy"  # gespeicherte Port-Einstellung (Schlüssel 1)
+touchy = [1]  # gespeicherte Port-Einstellung
+reviewed = "8009906cf501caca"
 
 [rule."PySol Fan Club edition *"]
-risk = "touchy"  # statistics.dat: Spielstatistik (Schlüssel 1)
+touchy = [1]  # statistics.dat: Spielstatistik
+reviewed = "28d9309fb9733aa4"
 
 [rule."QQBrowser Default App Handlers *"]
-risk = "touchy"  # PreferredApps: eigene Zuordnungen (Schlüssel 1)
+touchy = [1]  # PreferredApps: eigene Zuordnungen
+reviewed = "c6bc3aa9ef48010e"
 
 [rule."Real Network Monitor *"]
-risk = "touchy"  # XML-Einstellungen (Schlüssel 1)
+touchy = [1]  # XML-Einstellungen
+reviewed = "5e9b86e593cfd161"
 
 [rule."QQBrowser Extension Cookies *"]
-risk = "touchy"  # Anmeldungen von Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen von Erweiterungen
+reviewed = "70fbcb5f60963b07"
 
 [rule."QuickTime Player *"]
-risk = "touchy"  # Favoriten (Schlüssel 1, 3)
+touchy = [1, 3]  # Favoriten
+reviewed = "28abf0e039a8da28"
 
 [rule."QQBrowser Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen
+reviewed = "99b735a8ad3f2f17"
 
 [rule."PowerZip *"]
-risk = "touchy"  # Registry-Schluessel Doc mit Einstellungen (Schlüssel 1)
+touchy = [1]  # Registry-Schluessel Doc mit Einstellungen
+reviewed = "537e7b8aa5948a80"
 
 [rule."Puran Fix Shortcuts *"]
-risk = "touchy"  # Laufwerksauswahl ist Einstellung (Schlüssel 1, 2)
+touchy = [1, 2]  # Laufwerksauswahl ist Einstellung
+reviewed = "bfbe302e3e99b760"
 
 [rule."RealPlayer *"]
-risk = "touchy"  # cookies.txt: Anmeldungen (Schlüssel 1, 21)
+touchy = [1, 21]  # cookies.txt: Anmeldungen
+reviewed = "13b35dbcc82f0f21"
 
 [rule."Programmer's Notepad *"]
-risk = "touchy"  # User*.xml: eigene Einstellungen/Werkzeuge (Schlüssel 1)
+touchy = [1]  # User*.xml: eigene Einstellungen/Werkzeuge
+reviewed = "166055a4400232d2"
 
 [rule."Recent Files Scanner *"]
-risk = "touchy"  # Paths vermutlich eingestellte Suchpfade (Schlüssel 1)
+touchy = [1]  # Paths vermutlich eingestellte Suchpfade
+reviewed = "43cf567cdf8cbb24"
 
 [rule."PortScan & Stuff *"]
-risk = "touchy"  # Scan-Bereich als Einstellung (Schlüssel 1, 2)
+touchy = [1, 2]  # Scan-Bereich als Einstellung
+reviewed = "c1fd84b97300f30e"
 
 [rule."Roxio Creator Pro *"]
-risk = "touchy"  # Einstellungen und Benutzerdaten (Common SDK Users) (Schlüssel 3, 4, 6, 7, 9, 10, 15, 16, 17, 18)
+touchy = [3, 4, 6, 7, 9, 10, 15, 16, 17, 18]  # Einstellungen und Benutzerdaten (Common SDK Users)
+reviewed = "b8a6dd7b1132a997"
 
 [rule."Samsung Internet Default App Handlers *"]
-risk = "touchy"  # Einstellung, welche App Links oeffnet (Schlüssel 1)
+touchy = [1]  # Einstellung, welche App Links oeffnet
+reviewed = "1b5aba22c0dd222a"
 
 [rule."Rkill *"]
-risk = "touchy"  # *rkill*.* trifft beliebige Desktop-Dateien samt Programm; Ordner rkill kann Registry-Sicherungen enthalten (Schlüssel 1, 2)
+touchy = [1, 2]  # *rkill*.* trifft beliebige Desktop-Dateien samt Programm; Ordner rkill kann Registry-Sicherungen enthalten
+reviewed = "43f73ab0b8fd08de"
 
 [rule."Samsung Printer Experience *"]
-risk = "touchy"  # XML-Dateien in LocalState: Einstellungen (Schlüssel 2)
+touchy = [2]  # XML-Dateien in LocalState: Einstellungen
+reviewed = "439fca51039b80eb"
 
 [rule."Romain Petges Attribute Changer *"]
-risk = "touchy"  # Programmeinstellungen (Schlüssel 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60)
+touchy = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60]  # Programmeinstellungen
+reviewed = "9e31cd34e1cccffe"
 
 [rule."Samsung Account *"]
-risk = "touchy"  # Anmeldedaten: AC-Ordner und Cookies (Schlüssel 1, 13, 31, 70)
+touchy = [1, 13, 31, 70]  # Anmeldedaten: AC-Ordner und Cookies
+reviewed = "6bdde4b28477dc09"
 
 [rule."Samsung Internet Extension Cookies *"]
-risk = "touchy"  # Anmeldungen der Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen der Erweiterungen
+reviewed = "7340dc3e3aee3fd3"
 
 [rule."Samsung HMD Odyssey Home *"]
-risk = "touchy"  # XML-Dateien in LocalState: Einstellungen (Schlüssel 2)
+touchy = [2]  # XML-Dateien in LocalState: Einstellungen
+reviewed = "b1d8bed885f7f3e8"
 
 [rule."Samsung Gallery *"]
-risk = "touchy"  # XML-Dateien in LocalState: Einstellungen (Schlüssel 2)
+touchy = [2]  # XML-Dateien in LocalState: Einstellungen
+reviewed = "9d449568e827b1bc"
 
 [rule."Samsung Magician *"]
-risk = "touchy"  # Registry-Einstellungen (RegKey 1) (Schlüssel 1)
+touchy = [1]  # Registry-Einstellungen (RegKey 1)
+reviewed = "181c41b97e2a4d74"
 
 [rule."Samsung Internet Caches *"]
-risk = "touchy"  # ServerCertificate kann selbst importierte Zertifikate enthalten (Schlüssel 3)
+touchy = [3]  # ServerCertificate kann selbst importierte Zertifikate enthalten
+reviewed = "67bf78e08431eb92"
 
 [rule."Samsung Internet Pinned Tabs *"]
-risk = "touchy"  # angeheftete Tabs gehen verloren (Schlüssel 1)
+touchy = [1]  # angeheftete Tabs gehen verloren
+reviewed = "b28150bc3f466e7a"
 
 [rule."Samsung Studio Plus *"]
-risk = "touchy"  # Sitzungszustand, evtl. offenes Projekt (Schlüssel 2)
+touchy = [2]  # Sitzungszustand, evtl. offenes Projekt
+reviewed = "2280d73e01c09a71"
 
 [rule."Restorator 2007 *"]
-risk = "touchy"  # Einstellungen des Grab-Dialogs (Schlüssel 3)
+touchy = [3]  # Einstellungen des Grab-Dialogs
+reviewed = "02b13682e90c3cd9"
 
 [rule."Samsung Internet Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "724a9993d831a196"
 
 [rule."Samsung Internet DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen (Schlüssel 1)
+touchy = [1]  # DRM-Lizenzen
+reviewed = "99aff38936a76f6f"
 
 [rule."Samsung Internet Web Browsing Session *"]
-risk = "touchy"  # offene Tabs und Sitzung (Schlüssel 2)
+touchy = [2]  # offene Tabs und Sitzung
+reviewed = "186b135de882bf7a"
 
 [rule."Samsung SmartThings *"]
-risk = "touchy"  # Cookies: Anmeldung geht verloren (Schlüssel 15, 33)
+touchy = [15, 33]  # Cookies: Anmeldung geht verloren
+reviewed = "d017baf26f108d91"
 
 [rule."Riot Client *"]
-risk = "touchy"  # Cookies: Anmeldung geht verloren (Schlüssel 3)
+touchy = [3]  # Cookies: Anmeldung geht verloren
+reviewed = "c8bbd6c684bfafcc"
 
 [rule."Resource Hacker *"]
-risk = "touchy"  # ResHacker.ini sind die Programmeinstellungen (Schlüssel 1)
+touchy = [1]  # ResHacker.ini sind die Programmeinstellungen
+reviewed = "d060cb0f4165431e"
 
 [rule."Screenpresso *"]
-risk = "touchy"  # Sicherungskopie der Einstellungen (Schlüssel 1)
+touchy = [1]  # Sicherungskopie der Einstellungen
+reviewed = "7c69726091ada68e"
 
 [rule."SeaMonkey Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "aa2d576f9b74b097"
 
 [rule."Shift Caches *"]
-risk = "touchy"  # ServerCertificate: vom Benutzer importierte Zertifikate (Schlüssel 3)
+touchy = [3]  # ServerCertificate: vom Benutzer importierte Zertifikate
+reviewed = "2e4fe246fb6396c0"
 
 [rule."SecurityXploded LDAP Search *"]
-risk = "touchy"  # LDAP-Verbindungseinstellungen samt Login-DN und Zertifikatspfad (Schlüssel 1, 2, 3, 4, 5)
+touchy = [1, 2, 3, 4, 5]  # LDAP-Verbindungseinstellungen samt Login-DN und Zertifikatspfad
+reviewed = "ea49087388d9f558"
 
 [rule."Sleipnir Web Browsing Session *"]
-risk = "touchy"  # offene Tabs / Sitzung geht verloren (Schlüssel 1, 3)
+touchy = [1, 3]  # offene Tabs / Sitzung geht verloren
+reviewed = "29ae904e7dfa45a0"
 
 [rule."Security Task Manager *"]
-risk = "touchy"  # HostKnown: gemerkte bekannte Hosts, kommt nicht von selbst wieder (Schlüssel 2)
+touchy = [2]  # HostKnown: gemerkte bekannte Hosts, kommt nicht von selbst wieder
+reviewed = "a25e3615893b564d"
 
 [rule."Sigma Extension Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "fc3ced6f52bb0e34"
 
 [rule."Shift Pinned Tabs *"]
-risk = "touchy"  # ohne Prüfwert setzt der Browser die angehefteten Tabs zurück (Schlüssel 1)
+touchy = [1]  # ohne Prüfwert setzt der Browser die angehefteten Tabs zurück
+reviewed = "b4e1f400d462666e"
 
 [rule."Soda Player *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "feb17b348d4cdb9f"
 
 [rule."Sigma Caches *"]
-risk = "touchy"  # ServerCertificate: vom Benutzer importierte Zertifikate (Schlüssel 3)
+touchy = [3]  # ServerCertificate: vom Benutzer importierte Zertifikate
+reviewed = "25a8bc158959ab8b"
 
 [rule."Sleipnir DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen und Entschlüsselungsmodul, Offline-Lizenzen gehen verloren (Schlüssel 1, 2)
+touchy = [1, 2]  # DRM-Lizenzen und Entschlüsselungsmodul, Offline-Lizenzen gehen verloren
+reviewed = "0349986620c4df71"
 
 [rule."Shift Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "4a9826a5d96395bd"
 
 [rule."Sleipnir Caches *"]
-risk = "touchy"  # ServerCertificate: importierte Zertifikate; Service Worker: Offline-Daten von Seiten und Erweiterungen (Schlüssel 8, 18)
+touchy = [8, 18]  # ServerCertificate: importierte Zertifikate; Service Worker: Offline-Daten von Seiten und Erweiterungen
+reviewed = "d9e6288cf840aa70"
 
 [rule."Shareaza *"]
-risk = "touchy"  # unfertige Downloads (Warteschlange) samt Fortschritt (Schlüssel 1)
+touchy = [1]  # unfertige Downloads (Warteschlange) samt Fortschritt
+reviewed = "bff546dd62ce4b2e"
 
 [rule."Sleipnir Default App Handlers *"]
-risk = "touchy"  # Einstellungen, welche Programme Links öffnen (Schlüssel 1, 2)
+touchy = [1, 2]  # Einstellungen, welche Programme Links öffnen
+reviewed = "50f4068f25fe3ee2"
 
 [rule."Sleipnir Preferences Backups *"]
-risk = "touchy"  # Sicherungskopie der Einstellungen (Schlüssel 1)
+touchy = [1]  # Sicherungskopie der Einstellungen
+reviewed = "4242dbd41f74e9c4"
 
 [rule."SecurityXploded Windows Spy Keylogger *"]
-risk = "touchy"  # ganzer Einstellungsschlüssel des Programms (Schlüssel 1)
+touchy = [1]  # ganzer Einstellungsschlüssel des Programms
+reviewed = "ad36046862593962"
 
 [rule."Sigma Web Browsing Session *"]
-risk = "touchy"  # Sitzungen: offene Tabs gehen verloren (Schlüssel 2)
+touchy = [2]  # Sitzungen: offene Tabs gehen verloren
+reviewed = "fd09d03435d34b83"
 
 [rule."Shift Extension Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "8256312af2b35283"
 
 [rule."Sigma Pinned Tabs *"]
-risk = "touchy"  # ohne Prüfwert setzt der Browser die angehefteten Tabs zurück (Schlüssel 1)
+touchy = [1]  # ohne Prüfwert setzt der Browser die angehefteten Tabs zurück
+reviewed = "b190bdd27b0804a2"
 
 [rule."Shift Default App Handlers *"]
-risk = "touchy"  # PreferredApps: gewählte Programme zum Öffnen von Links (Schlüssel 1)
+touchy = [1]  # PreferredApps: gewählte Programme zum Öffnen von Links
+reviewed = "cc9db686e6d3be92"
 
 [rule."Sigma Default App Handlers *"]
-risk = "touchy"  # PreferredApps: gewählte Programme zum Öffnen von Links (Schlüssel 1)
+touchy = [1]  # PreferredApps: gewählte Programme zum Öffnen von Links
+reviewed = "f0625d2811415041"
 
 [rule."Sigma Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "354321b881f0fabe"
 
 [rule."Shift Web Browsing Session *"]
-risk = "touchy"  # Sitzungen: offene Tabs gehen verloren (Schlüssel 2)
+touchy = [2]  # Sitzungen: offene Tabs gehen verloren
+reviewed = "7e9b47341b1da947"
 
 [rule."Sigma DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen und Entschlüsselungsmodul, Offline-Lizenzen gehen verloren (Schlüssel 1, 2)
+touchy = [1, 2]  # DRM-Lizenzen und Entschlüsselungsmodul, Offline-Lizenzen gehen verloren
+reviewed = "7a3e0d38944178a4"
 
 [rule."Sobolsoft Remove Metadata In Multiple Files Software *"]
-risk = "touchy"  # Programmeinstellungen (Ausgabeordner, Snapshot-Option) (Schlüssel 1, 2)
+touchy = [1, 2]  # Programmeinstellungen (Ausgabeordner, Snapshot-Option)
+reviewed = "60b2477bc2db5a2c"
 
 [rule."Sleipnir Extension Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "c0ddc4b5ccf7896d"
 
 [rule."Shift DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen und Entschlüsselungsmodul, Offline-Lizenzen gehen verloren (Schlüssel 1, 2)
+touchy = [1, 2]  # DRM-Lizenzen und Entschlüsselungsmodul, Offline-Lizenzen gehen verloren
+reviewed = "4e00be9b7a9fb9da"
 
 [rule."Sleipnir Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen gehen verloren (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen gehen verloren
+reviewed = "775bd2ea625e2caa"
 
 [rule."Snagit *"]
-risk = "touchy"  # Einstellungen: eigener Stempelordner und gewählte Miniaturgröße (Schlüssel 1, 2, 7, 14, 21, 28, 35, 42, 49, 56)
+touchy = [1, 2, 7, 14, 21, 28, 35, 42, 49, 56]  # Einstellungen: eigener Stempelordner und gewählte Miniaturgröße
+reviewed = "902aaf8fddfd536a"
 
 [rule."Supermium Web Browsing Cookies *"]
-risk = "touchy"  # Cookies, Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies, Anmeldungen
+reviewed = "1440b700de2199d8"
 
 [rule."Staxel *"]
-risk = "touchy"  # Cookies, Anmeldung (Schlüssel 2)
+touchy = [2]  # Cookies, Anmeldung
+reviewed = "ebe5d79601b9858a"
 
 [rule."Soulseek *"]
-risk = "touchy"  # search.cfg und config\search (FileKey 1, RegKey 2): Suchen/Wunschliste, Einstellungen (Schlüssel 1, 2)
+touchy = [1, 2]  # search.cfg und config\search (FileKey 1, RegKey 2): Suchen/Wunschliste, Einstellungen
+reviewed = "fc88a3e7adbc469a"
 
 [rule."Supermium Pinned Tabs *"]
-risk = "touchy"  # ohne MAC setzt der Browser die angehefteten Tabs zurück (Schlüssel 1)
+touchy = [1]  # ohne MAC setzt der Browser die angehefteten Tabs zurück
+reviewed = "65384f516e458ddc"
 
 [rule."Sublime Text Session *"]
-risk = "touchy"  # Sitzung mit ungespeicherten Texten, Einstellungen (Schlüssel 1, 2, 3)
+touchy = [1, 2, 3]  # Sitzung mit ungespeicherten Texten, Einstellungen
+reviewed = "fe486e66939bea19"
 
 [rule."Supermium Default App Handlers *"]
-risk = "touchy"  # PreferredApps ist eine Einstellung, kein Verlauf (Schlüssel 1)
+touchy = [1]  # PreferredApps ist eine Einstellung, kein Verlauf
+reviewed = "8b2cb888f85c7ed1"
 
 [rule."Solway Control3 *"]
-risk = "touchy"  # RegKey: eingestellte Standardordner (Schlüssel 2, 3, 4)
+touchy = [2, 3, 4]  # RegKey: eingestellte Standardordner
+reviewed = "9883bc8b135f962e"
 
 [rule."Supermium Web Browsing Session *"]
-risk = "touchy"  # offene Tabs und Sitzung (Schlüssel 2)
+touchy = [2]  # offene Tabs und Sitzung
+reviewed = "80a0e07e114ce043"
 
 [rule."Star Downloader *"]
-risk = "touchy"  # unfertige Downloads (Schlüssel 2)
+touchy = [2]  # unfertige Downloads
+reviewed = "91b94b2f02705292"
 
 [rule."SolarWinds Wake-On-Lan *"]
-risk = "touchy"  # RegKey 1, 2: gespeicherte IP- und MAC-Adressen (Schlüssel 1, 2)
+touchy = [1, 2]  # RegKey 1, 2: gespeicherte IP- und MAC-Adressen
+reviewed = "58bf2410d2396740"
 
 [rule."Soulseek Chat History *"]
-risk = "touchy"  # Verläufe von Unterhaltungen (Schlüssel 1, 2, 3, 4)
+touchy = [1, 2, 3, 4]  # Verläufe von Unterhaltungen
+reviewed = "97b47fd9b62126cf"
 
 [rule."Spybot Search and Destroy *"]
-risk = "touchy"  # Konfigurations-Schnappschüsse dienen als Sicherung (Schlüssel 2)
+touchy = [2]  # Konfigurations-Schnappschüsse dienen als Sicherung
+reviewed = "8e6c32172613a71f"
 
 [rule."SuniSoft Registry Clean Expert *"]
-risk = "touchy"  # fixlog.ini kann zum Rückgängigmachen nötig sein (Schlüssel 1)
+touchy = [1]  # fixlog.ini kann zum Rückgängigmachen nötig sein
+reviewed = "b45fa9445c6d5947"
 
 [rule."StarCraft I/II *"]
-risk = "touchy"  # Cookies, Anmeldung (Schlüssel 2)
+touchy = [2]  # Cookies, Anmeldung
+reviewed = "0697c9d48676b3d5"
 
 [rule."Supermium Extension Cookies *"]
-risk = "touchy"  # Anmeldungen der Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen der Erweiterungen
+reviewed = "afbcf449c13a4de9"
 
 [rule."STDU Viewer *"]
-risk = "touchy"  # Ansichtseinstellungen und Sitzungen (Schlüssel 1, 2)
+touchy = [1, 2]  # Ansichtseinstellungen und Sitzungen
+reviewed = "bb29c8b24cfe2710"
 
 [rule."StudioLine Photo Basic *"]
-risk = "touchy"  # RegKey 2: Fenstereinstellungen (Schlüssel 2)
+touchy = [2]  # RegKey 2: Fenstereinstellungen
+reviewed = "83bc4386d12aecfb"
 
 [rule."Solway Disk Investigator *"]
-risk = "touchy"  # Einstellung (Schlüssel 1)
+touchy = [1]  # Einstellung
+reviewed = "93c33b83ceda498c"
 
 [rule."Steam Games *"]
-risk = "touchy"  # downloads in Spielordnern (eigene Inhalte möglich), config\html Einstellungen (Schlüssel 2, 4)
+touchy = [2, 4]  # downloads in Spielordnern (eigene Inhalte möglich), config\html Einstellungen
+reviewed = "3ccd37b032714312"
 
 [rule."Supermium DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen und Widevine-Modul (Schlüssel 1, 2)
+touchy = [1, 2]  # DRM-Lizenzen und Widevine-Modul
+reviewed = "8000bebf7e2fa260"
 
 [rule."STOIK Video Converter 2 *"]
-risk = "touchy"  # Einstellungen (*.ini) (Schlüssel 1)
+touchy = [1]  # Einstellungen (*.ini)
+reviewed = "298b30e58f02efaa"
 
 [rule."SQLite Expert 3 *"]
-risk = "touchy"  # Liste registrierter Datenbanken samt Einstellungen (Schlüssel 1, 2)
+touchy = [1, 2]  # Liste registrierter Datenbanken samt Einstellungen
+reviewed = "6bcb085f72e9d748"
 
 [rule."SuperMP3Download *"]
-risk = "touchy"  # unfertige Downloads (Schlüssel 2)
+touchy = [2]  # unfertige Downloads
+reviewed = "8eb2baed2e6e911f"
 
 [rule."Thorium Pinned Tabs *"]
-risk = "touchy"  # Fehlender MAC kann angeheftete Tabs zurücksetzen (Schlüssel 1)
+touchy = [1]  # Fehlender MAC kann angeheftete Tabs zurücksetzen
+reviewed = "413b5446f21e5b99"
 
 [rule."System Tray Cleaner *"]
-risk = "touchy"  # RegKey TrayApplications: eigene Einstellungen (Schlüssel 1)
+touchy = [1]  # RegKey TrayApplications: eigene Einstellungen
+reviewed = "2b519d49e7826368"
 
 [rule."Sysinternals ZoomIt *"]
-risk = "touchy"  # FilePath ist Einstellung (Schlüssel 1)
+touchy = [1]  # FilePath ist Einstellung
+reviewed = "e739bf796bb410d7"
 
 [rule."The Sims Medieval *"]
-risk = "touchy"  # *.xml in Dokumenten: Einstellungen (Schlüssel 1)
+touchy = [1]  # *.xml in Dokumenten: Einstellungen
+reviewed = "0b5eac1bc83ec332"
 
 [rule."Tencent WeChat Work *"]
-risk = "touchy"  # WXWorkCapture-Bilder sind Bildschirmaufnahmen (Schlüssel 2)
+touchy = [2]  # WXWorkCapture-Bilder sind Bildschirmaufnahmen
+reviewed = "7bf46c53d15ec9c9"
 
 [rule."Thunderbird Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen
+reviewed = "9c3f8e7465268b21"
 
 [rule."Tag&Rename *"]
-risk = "touchy"  # Spaltenlayout ist Einstellung (Schlüssel 7)
+touchy = [7]  # Spaltenlayout ist Einstellung
+reviewed = "fb6c2714e08cb3a6"
 
 [rule."Toolbar Cleaner *"]
-risk = "touchy"  # *.txt im Programmordner als Einstellungen (Schlüssel 1)
+touchy = [1]  # *.txt im Programmordner als Einstellungen
+reviewed = "d58bf4a8c361071f"
 
 [rule."Thorium Telemetry *"]
-risk = "touchy"  # *.log trifft auch LevelDB-Datendateien (Schlüssel 3, 5)
+touchy = [3, 5]  # *.log trifft auch LevelDB-Datendateien
+reviewed = "0ec2c15c0e72eae3"
 
 [rule."Sysinternals Process Explorer *"]
-risk = "touchy"  # SymbolPath ist selbst eingetragene Einstellung (Schlüssel 1, 2, 3)
+touchy = [1, 2, 3]  # SymbolPath ist selbst eingetragene Einstellung
+reviewed = "20cc9ac7b4666c60"
 
 [rule."Thorium Default App Handlers *"]
-risk = "touchy"  # PreferredApps: eigene Wahl der Standard-Apps (Schlüssel 1)
+touchy = [1]  # PreferredApps: eigene Wahl der Standard-Apps
+reviewed = "d8db11d01d59cd77"
 
 [rule."Sysinternals VMMap *"]
-risk = "touchy"  # SourcePath ist Einstellung (Schlüssel 1)
+touchy = [1]  # SourcePath ist Einstellung
+reviewed = "3e5b889f65f91217"
 
 [rule."Thorium Extension Cookies *"]
-risk = "touchy"  # Anmeldungen von Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen von Erweiterungen
+reviewed = "fc0e21acbb951b1b"
 
 [rule."Thorium Web Browsing Session *"]
-risk = "touchy"  # Offene Tabs und Sitzung (Schlüssel 2)
+touchy = [2]  # Offene Tabs und Sitzung
+reviewed = "f16154ff4229856f"
 
 [rule."TeraCopy *"]
-risk = "touchy"  # FileList.dat kann offene Kopier-Warteschlange sein (Schlüssel 1, 3)
+touchy = [1, 3]  # FileList.dat kann offene Kopier-Warteschlange sein
+reviewed = "516420a50e33604c"
 
 [rule."Tixati Incomplete Pieces *"]
-risk = "touchy"  # Teile laufender Downloads (Schlüssel 1)
+touchy = [1]  # Teile laufender Downloads
+reviewed = "be15e261493ad01b"
 
 [rule."Thorium Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen
+reviewed = "7bdbff9d13980ff3"
 
 [rule."Synchronize It! *"]
-risk = "touchy"  # Als Einstellungen geführte Combo-Listen, evtl. eigene Ordnerpaare (Schlüssel 1, 2)
+touchy = [1, 2]  # Als Einstellungen geführte Combo-Listen, evtl. eigene Ordnerpaare
+reviewed = "a198d61abd4719cf"
 
 [rule."Team Fortress 2 *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen
+reviewed = "261a766272cac609"
 
 [rule."Time Adjuster *"]
-risk = "touchy"  # Gespeicherte Verzeichnisse als Einstellung (Schlüssel 1, 2, 3, 4)
+touchy = [1, 2, 3, 4]  # Gespeicherte Verzeichnisse als Einstellung
+reviewed = "f846e4c0d88c4c21"
 
 [rule."Sysinternals Process Monitor *"]
-risk = "touchy"  # SourcePath ist Einstellung (Schlüssel 2)
+touchy = [2]  # SourcePath ist Einstellung
+reviewed = "b01f887f28ba76ff"
 
 [rule."TeXnicCenter *"]
-risk = "touchy"  # Sitzung mit geöffneten Dokumenten (Schlüssel 3, 7)
+touchy = [3, 7]  # Sitzung mit geöffneten Dokumenten
+reviewed = "b9de736887c7695a"
 
 [rule."Thorium DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen und Widevine-Modul (Schlüssel 1, 2)
+touchy = [1, 2]  # DRM-Lizenzen und Widevine-Modul
+reviewed = "0aed9421b3859d66"
 
 [rule."Ventrilo Chat Logs *"]
-risk = "touchy"  # Verläufe von Unterhaltungen (Schlüssel 1)
+touchy = [1]  # Verläufe von Unterhaltungen
+reviewed = "3f9e6d23bf40fb1c"
 
 [rule."Video Thumbnails Maker *"]
-risk = "touchy"  # *_bkp.exe ist eine Sicherungskopie (Schlüssel 1)
+touchy = [1]  # *_bkp.exe ist eine Sicherungskopie
+reviewed = "d8b104c1b93b1e59"
 
 [rule."Virtual Clone Drive *"]
-risk = "touchy"  # Laufwerkskonfiguration (Schlüssel 2)
+touchy = [2]  # Laufwerkskonfiguration
+reviewed = "da48ab79fe37ce54"
 
 [rule."UC Extension Cookies *"]
-risk = "touchy"  # Cookies: Anmeldung in Erweiterungen (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldung in Erweiterungen
+reviewed = "9f3bde4f9fb08a84"
 
 [rule."UC Pinned Tabs *"]
-risk = "touchy"  # Prüfsumme gelöscht, angeheftete Tabs werden zurückgesetzt (Schlüssel 1)
+touchy = [1]  # Prüfsumme gelöscht, angeheftete Tabs werden zurückgesetzt
+reviewed = "43ad6615b033a560"
 
 [rule."Trillian *"]
-risk = "touchy"  # Kontaktliste; logs sind Chatverläufe (Schlüssel 2, 5)
+touchy = [2, 5]  # Kontaktliste; logs sind Chatverläufe
+reviewed = "1a5f0bb666f36a40"
 
 [rule."Ulaa DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen (Schlüssel 1)
+touchy = [1]  # DRM-Lizenzen
+reviewed = "be0454ed5192b9b6"
 
 [rule."Ulaa Web Browsing Session *"]
-risk = "touchy"  # offene Tabs und Sitzung (Schlüssel 2)
+touchy = [2]  # offene Tabs und Sitzung
+reviewed = "6117420e1483912d"
 
 [rule."Ulaa Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen
+reviewed = "85a9a736886a8cfd"
 
 [rule."UC Default App Handlers *"]
-risk = "touchy"  # PreferredApps: gewählte App-Zuordnungen (Schlüssel 1)
+touchy = [1]  # PreferredApps: gewählte App-Zuordnungen
+reviewed = "8f78b4e5d7a50765"
 
 [rule."Total Uninstall *"]
-risk = "touchy"  # *.Folders ggf. Programmdaten; rekursiv *.txt/*.rtf inkl. Lizenztexte im Programmordner (Schlüssel 1, 2)
+touchy = [1, 2]  # *.Folders ggf. Programmdaten; rekursiv *.txt/*.rtf inkl. Lizenztexte im Programmordner
+reviewed = "ad1bd6ecbbab5b3a"
 
 [rule."UC Web Browsing Session *"]
-risk = "touchy"  # offene Tabs und Sitzung (Schlüssel 2)
+touchy = [2]  # offene Tabs und Sitzung
+reviewed = "59681d26d1020435"
 
 [rule."Universal Windows Platform *"]
-risk = "touchy"  # WebCache-Datenbank, winget-LocalState (Einstellungen), Anmeldezustand in AC, Fenstereinstellungen (Schlüssel 4, 7, 11, 15, 19)
+touchy = [4, 7, 11, 15, 19]  # WebCache-Datenbank, winget-LocalState (Einstellungen), Anmeldezustand in AC, Fenstereinstellungen
+reviewed = "baa9622e38eabc16"
 
 [rule."V - The File Viewer *"]
-risk = "touchy"  # unklare Einstellungen (PathC, QathH) (Schlüssel 2, 3)
+touchy = [2, 3]  # unklare Einstellungen (PathC, QathH)
+reviewed = "f192ad9040a32577"
 
 [rule."Ulaa Default App Handlers *"]
-risk = "touchy"  # PreferredApps: gewählte App-Zuordnungen (Schlüssel 1)
+touchy = [1]  # PreferredApps: gewählte App-Zuordnungen
+reviewed = "9464386c5775b83f"
 
 [rule."Treesize *"]
-risk = "touchy"  # Sicherungskopie der Einstellungen (Schlüssel 1)
+touchy = [1]  # Sicherungskopie der Einstellungen
+reviewed = "21a9b276c718c450"
 
 [rule."Twitch *"]
-risk = "touchy"  # Cookies: Anmeldung (Schlüssel 2)
+touchy = [2]  # Cookies: Anmeldung
+reviewed = "7ebf2d1868c011d8"
 
 [rule."Ulaa Extension Cookies *"]
-risk = "touchy"  # Cookies: Anmeldung in Erweiterungen (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldung in Erweiterungen
+reviewed = "d96b8b335492ec3a"
 
 [rule."Violett *"]
-risk = "touchy"  # report.ini als Einstellungen eingestuft (Schlüssel 1)
+touchy = [1]  # report.ini als Einstellungen eingestuft
+reviewed = "af14724b419f3c14"
 
 [rule."UC DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen (Schlüssel 1)
+touchy = [1]  # DRM-Lizenzen
+reviewed = "ac8086b9b11f2989"
 
 [rule."Total Uninstall Backups *"]
-risk = "touchy"  # Sicherungen, Snapshots und Installationsprotokolle für spätere Deinstallation (Schlüssel 1, 2)
+touchy = [1, 2]  # Sicherungen, Snapshots und Installationsprotokolle für spätere Deinstallation
+reviewed = "0fb5dc54d3efc95f"
 
 [rule."TuneIn Radio *"]
-risk = "touchy"  # App-Zustand in AC, Anmeldung kann verloren gehen (Schlüssel 5)
+touchy = [5]  # App-Zustand in AC, Anmeldung kann verloren gehen
+reviewed = "ca93e2dae67fb999"
 
 [rule."Touch *"]
-risk = "touchy"  # ganzer Programmschlüssel mit Einstellungen (Schlüssel 1)
+touchy = [1]  # ganzer Programmschlüssel mit Einstellungen
+reviewed = "b487a983e1479f86"
 
 [rule."Ulaa Pinned Tabs *"]
-risk = "touchy"  # Prüfsumme gelöscht, angeheftete Tabs werden zurückgesetzt (Schlüssel 1)
+touchy = [1]  # Prüfsumme gelöscht, angeheftete Tabs werden zurückgesetzt
+reviewed = "fa7129fbd6ae15b6"
 
 [rule."UC Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen
+reviewed = "5d0d984d76dd042e"
 
 [rule."Universal Extractor *"]
-risk = "touchy"  # als Einstellungen eingestufte Registry-Schlüssel (Schlüssel 1, 2)
+touchy = [1, 2]  # als Einstellungen eingestufte Registry-Schlüssel
+reviewed = "755dbd7c375a5608"
 
 [rule."Twitter *"]
-risk = "touchy"  # AC: Anmeldung; *.log in Indexed DB sind Datenbank-Transaktionsprotokolle (Schlüssel 1, 2)
+touchy = [1, 2]  # AC: Anmeldung; *.log in Indexed DB sind Datenbank-Transaktionsprotokolle
+reviewed = "549517200c95f59a"
 
 [rule."Windows Notifications *"]
-risk = "touchy"  # WPN*: Benachrichtigungsdatenbank samt Registrierungen (Schlüssel 2)
+touchy = [2]  # WPN*: Benachrichtigungsdatenbank samt Registrierungen
+reviewed = "578b2a342e91d528"
 
 [rule."Windows AutoPlay Devices *"]
-risk = "touchy"  # KnownDevices: AutoPlay-Geräteeinstellungen (RegKey) (Schlüssel 1)
+touchy = [1]  # KnownDevices: AutoPlay-Geräteeinstellungen (RegKey)
+reviewed = "d16768877fe8f6cf"
 
 [rule."Vizzed Retro Game Room *"]
-risk = "touchy"  # Downloads: heruntergeladene Spiele, evtl. mit Spielständen (Schlüssel 1)
+touchy = [1]  # Downloads: heruntergeladene Spiele, evtl. mit Spielständen
+reviewed = "9240d3b5f60340cc"
 
 [rule."VSO Converter *"]
-risk = "touchy"  # gemerkte Ordner und Medienbezeichnung (Einstellungen, RegKey) (Schlüssel 1, 2, 3, 10, 11, 12)
+touchy = [1, 2, 3, 10, 11, 12]  # gemerkte Ordner und Medienbezeichnung (Einstellungen, RegKey)
+reviewed = "29b82bc4c051432f"
 
 [rule."Vivaldi Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen
+reviewed = "31fa81a901a593b9"
 
 [rule."Wavebox DRM Data *"]
-risk = "touchy"  # MediaFoundationCdmStore: DRM-Lizenzen (Schlüssel 1)
+touchy = [1]  # MediaFoundationCdmStore: DRM-Lizenzen
+reviewed = "f838138bd8c5efd0"
 
 [rule."Windows CD Burning Queue *"]
-risk = "touchy"  # StagingInfo: Zustand der Brenn-Warteschlange (RegKey) (Schlüssel 1)
+touchy = [1]  # StagingInfo: Zustand der Brenn-Warteschlange (RegKey)
+reviewed = "47a08b1941178f72"
 
 [rule."Windows Notepad *"]
-risk = "touchy"  # Fensterposition und Such-/Ersetzungstext: Einstellungen (RegKey) (Schlüssel 1, 2, 3, 4, 5, 6)
+touchy = [1, 2, 3, 4, 5, 6]  # Fensterposition und Such-/Ersetzungstext: Einstellungen (RegKey)
+reviewed = "8e7087c71ef5663a"
 
 [rule."Vivaldi Caches *"]
-risk = "touchy"  # ServerCertificate (3) sind selbst importierte Zertifikate; GCM Store (9) enthält Push-Abos (Schlüssel 3, 9)
+touchy = [3, 9]  # ServerCertificate (3) sind selbst importierte Zertifikate; GCM Store (9) enthält Push-Abos
+reviewed = "2b65b553a6d66106"
 
 [rule."Wavebox Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen
+reviewed = "618d8a9fbdb6133c"
 
 [rule."Vivaldi Web Browsing Session *"]
-risk = "touchy"  # Sessions: offene Tabs und Sitzungswiederherstellung (Schlüssel 2)
+touchy = [2]  # Sessions: offene Tabs und Sitzungswiederherstellung
+reviewed = "20f7fe7cf9ec0522"
 
 [rule."Winamp *"]
-risk = "touchy"  # feedback.ini und ml_pmp_device_*.ini: Plugin- und Geräteeinstellungen (Schlüssel 2, 3, 6)
+touchy = [2, 3, 6]  # feedback.ini und ml_pmp_device_*.ini: Plugin- und Geräteeinstellungen
+reviewed = "dbf703a2b5818279"
 
 [rule."Vuze *"]
-risk = "touchy"  # gesammelte Statistiken des Nutzers, nicht wiederherstellbar (Schlüssel 2)
+touchy = [2]  # gesammelte Statistiken des Nutzers, nicht wiederherstellbar
+reviewed = "d23ddc7ef777db92"
 
 [rule."Windows Photos *"]
-risk = "touchy"  # LocalState *.xml Einstellungen (3, 11); ManagedByApp (RegKey 2) gemerkte Datei-/Ordnerzugriffe (Schlüssel 2, 3, 11)
+touchy = [2, 3, 11]  # LocalState *.xml Einstellungen (3, 11); ManagedByApp (RegKey 2) gemerkte Datei-/Ordnerzugriffe
+reviewed = "39f1fdd284fcebe8"
 
 [rule."VSO Downloader *"]
-risk = "touchy"  # *.item: Download-Liste bzw. Warteschlange (Schlüssel 1, 2)
+touchy = [1, 2]  # *.item: Download-Liste bzw. Warteschlange
+reviewed = "61cdc413af23e939"
 
 [rule."Wavebox Caches *"]
-risk = "touchy"  # ServerCertificate (3) sind selbst importierte Zertifikate; GCM Store (9) enthält Push-Abos (Schlüssel 3, 9)
+touchy = [3, 9]  # ServerCertificate (3) sind selbst importierte Zertifikate; GCM Store (9) enthält Push-Abos
+reviewed = "0fd8798e2aef3382"
 
 [rule."Vivaldi DRM Data *"]
-risk = "touchy"  # MediaFoundationCdmStore: DRM-Lizenzen (Schlüssel 1)
+touchy = [1]  # MediaFoundationCdmStore: DRM-Lizenzen
+reviewed = "a49ea4b9d5e89a21"
 
 [rule."Windows Error Reporting *"]
-risk = "touchy"  # LocalDumps: vom Admin oder Entwickler gesetzte Dump-Konfiguration (RegKey) (Schlüssel 6)
+touchy = [6]  # LocalDumps: vom Admin oder Entwickler gesetzte Dump-Konfiguration (RegKey)
+reviewed = "208877a659d1d656"
 
 [rule."Windows Mail and Calendar *"]
-risk = "touchy"  # AC kann Anmeldungen enthalten; dbStore\LogFiles sind Transaktionsprotokolle des Mailspeichers (Schlüssel 3, 7)
+touchy = [3, 7]  # AC kann Anmeldungen enthalten; dbStore\LogFiles sind Transaktionsprotokolle des Mailspeichers
+reviewed = "bc5292cb8d86595c"
 
 [rule."Windows Photo Gallery *"]
-risk = "touchy"  # Dateinamenvorlagen und Zielordner für den Import (Einstellungen) (Schlüssel 2, 3, 5, 6, 7, 8)
+touchy = [2, 3, 5, 6, 7, 8]  # Dateinamenvorlagen und Zielordner für den Import (Einstellungen)
+reviewed = "c0f014dec4f8512d"
 
 [rule."Winaero Tweaker *"]
-risk = "touchy"  # SetupDir: Installationspfad, den das Programm braucht (RegKey) (Schlüssel 1)
+touchy = [1]  # SetupDir: Installationspfad, den das Programm braucht (RegKey)
+reviewed = "4ba1ac45e7105a72"
 
 [rule."Windows Image Acquisition *"]
-risk = "touchy"  # ganzer WIA-Schlüssel: Scanner-Einstellungen (RegKey) (Schlüssel 1)
+touchy = [1]  # ganzer WIA-Schlüssel: Scanner-Einstellungen (RegKey)
+reviewed = "a09c445129c2d54e"
 
 [rule."Vivaldi Pinned Tabs *"]
-risk = "touchy"  # Löschen der PreferenceMAC kann angeheftete Tabs zurücksetzen (RegKey) (Schlüssel 1)
+touchy = [1]  # Löschen der PreferenceMAC kann angeheftete Tabs zurücksetzen (RegKey)
+reviewed = "fbd09d3d4d68b313"
 
 [rule."Wavebox Web Browsing Session *"]
-risk = "touchy"  # Sessions: offene Tabs und Sitzungswiederherstellung (Schlüssel 2)
+touchy = [2]  # Sessions: offene Tabs und Sitzungswiederherstellung
+reviewed = "f67400bd0823d25b"
 
 [rule."Wavebox Default App Handlers *"]
-risk = "touchy"  # PreferredApps: vom Nutzer gewählte Standard-App-Zuordnungen (Einstellung) (Schlüssel 1)
+touchy = [1]  # PreferredApps: vom Nutzer gewählte Standard-App-Zuordnungen (Einstellung)
+reviewed = "63e7029c4d45750e"
 
 [rule."Wavebox Extension Cookies *"]
-risk = "touchy"  # Erweiterungs-Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Erweiterungs-Cookies: Anmeldungen
+reviewed = "c0a9996b57e2abb8"
 
 [rule."Vivaldi Extension Cookies *"]
-risk = "touchy"  # Erweiterungs-Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Erweiterungs-Cookies: Anmeldungen
+reviewed = "4b11e735c990f483"
 
 [rule."Vortex *"]
-risk = "touchy"  # ModManifest.txt: Mod-Konfiguration eines Spiels (Schlüssel 10)
+touchy = [10]  # ModManifest.txt: Mod-Konfiguration eines Spiels
+reviewed = "e4e6fc0a960a06f1"
 
 [rule."Windows File Manager *"]
-risk = "touchy"  # LocalCache\Roaming\*: kann echte App-Einstellungen und Daten enthalten (Schlüssel 5, 15)
+touchy = [5, 15]  # LocalCache\Roaming\*: kann echte App-Einstellungen und Daten enthalten
+reviewed = "acd5d80c271aa7f3"
 
 [rule."Wavebox Pinned Tabs *"]
-risk = "touchy"  # Löschen der PreferenceMAC kann angeheftete Tabs zurücksetzen (RegKey) (Schlüssel 1)
+touchy = [1]  # Löschen der PreferenceMAC kann angeheftete Tabs zurücksetzen (RegKey)
+reviewed = "93834fbfc378a2f5"
 
 [rule."Waterfox Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen
+reviewed = "8c62328961f2b0b6"
 
 [rule."Windows Media Player *"]
-risk = "touchy"  # DRM-Lizenzen (PlayReady), AppState/ini-Einstellungen, Datenbankprotokolle (Schlüssel 1, 5, 6, 7)
+touchy = [1, 5, 6, 7]  # DRM-Lizenzen (PlayReady), AppState/ini-Einstellungen, Datenbankprotokolle
+reviewed = "b5de2b07eaa998d1"
 
 [rule."Windows Grep *"]
-risk = "touchy"  # Replace String: gespeicherte Ersetzungs-Einstellung (RegKey) (Schlüssel 1)
+touchy = [1]  # Replace String: gespeicherte Ersetzungs-Einstellung (RegKey)
+reviewed = "c6f86279b70ffb84"
 
 [rule."Vivaldi Default App Handlers *"]
-risk = "touchy"  # PreferredApps: vom Nutzer gewählte Standard-App-Zuordnungen (Einstellung) (Schlüssel 1)
+touchy = [1]  # PreferredApps: vom Nutzer gewählte Standard-App-Zuordnungen (Einstellung)
+reviewed = "d1bd2424e17b14a3"
 
 [rule."WinDjView *"]
-risk = "touchy"  # Documents: je Dokument Einstellungen, Lesezeichen, letzte Seite (RegKey) (Schlüssel 1)
+touchy = [1]  # Documents: je Dokument Einstellungen, Lesezeichen, letzte Seite (RegKey)
+reviewed = "5a51d46db2a773d5"
 
 [rule."Yandex Pinned Tabs *"]
-risk = "touchy"  # ohne Prüfwert kann der Browser angeheftete Tabs zurücksetzen (Schlüssel 1, 2)
+touchy = [1, 2]  # ohne Prüfwert kann der Browser angeheftete Tabs zurücksetzen
+reviewed = "bf317ccee46494c6"
 
 [rule."Xara WebDesigner *"]
-risk = "touchy"  # Arbeitsbereich-Einstellungen (Schlüssel 1)
+touchy = [1]  # Arbeitsbereich-Einstellungen
+reviewed = "1e4487239a6a15ee"
 
 [rule."Windows Scan *"]
-risk = "touchy"  # RegKey 1 ManagedByApp: gemerkter eigener Speicherordner (Schlüssel 1)
+touchy = [1]  # RegKey 1 ManagedByApp: gemerkter eigener Speicherordner
+reviewed = "a419893352b48cc1"
 
 [rule."Yandex DRM Data *"]
-risk = "touchy"  # DRM-Lizenzen und Widevine-Modul (Schlüssel 2, 3)
+touchy = [2, 3]  # DRM-Lizenzen und Widevine-Modul
+reviewed = "bc80875e05bbfb43"
 
 [rule."Yandex Web Browsing Session *"]
-risk = "touchy"  # Sessions: offene Tabs (Schlüssel 2)
+touchy = [2]  # Sessions: offene Tabs
+reviewed = "abdcc958f2c6690f"
 
 [rule."Yandex Default App Handlers *"]
-risk = "touchy"  # PreferredApps: gewählte Programme für Links (Schlüssel 1)
+touchy = [1]  # PreferredApps: gewählte Programme für Links
+reviewed = "e86c62c97867cab7"
 
 [rule."Wondershare Video Editor *"]
-risk = "touchy"  # Favorites.xml: eigene Favoriten (Schlüssel 1)
+touchy = [1]  # Favorites.xml: eigene Favoriten
+reviewed = "2d1469322a682be9"
 
 [rule."Windows Volume Mixer *"]
-risk = "touchy"  # Lautstärke-Einstellungen je Programm (Schlüssel 1)
+touchy = [1]  # Lautstärke-Einstellungen je Programm
+reviewed = "6c95513cdc21b570"
 
 [rule."Windows Shell *"]
-risk = "touchy"  # RegKeys: FileExts = gewählte Standardprogramme; ScreenshotIndex = Zähler der Bildschirmfotos (Schlüssel 1, 2, 5)
+touchy = [1, 2, 5]  # RegKeys: FileExts = gewählte Standardprogramme; ScreenshotIndex = Zähler der Bildschirmfotos
+reviewed = "53057c56b6c64e0d"
 
 [rule."Wondershare SafeEraser *"]
-risk = "touchy"  # Einstellungen (Schlüssel 1)
+touchy = [1]  # Einstellungen
+reviewed = "e6b48aa20663580c"
 
 [rule."Xara Photo & Graphic Designer *"]
-risk = "touchy"  # Arbeitsbereich-Einstellungen (Schlüssel 3)
+touchy = [3]  # Arbeitsbereich-Einstellungen
+reviewed = "90bf2470dc038fc7"
 
 [rule."Windows PowerShell *"]
-risk = "touchy"  # user.config: ISE-Einstellungen (Schlüssel 4)
+touchy = [4]  # user.config: ISE-Einstellungen
+reviewed = "3f06cb422833054a"
 
 [rule."Windows Shell - Folder/Dialog Box View Settings *"]
-risk = "touchy"  # Ordneransichten und Fenstereinstellungen; BagMRU/StreamMRU sind deren Index (Schlüssel 1, 2, 3, 4, 9, 10, 11, 12, 13, 14)
+touchy = [1, 2, 3, 4, 9, 10, 11, 12, 13, 14]  # Ordneransichten und Fenstereinstellungen; BagMRU/StreamMRU sind deren Index
+reviewed = "b1a28028cfe8be88"
 
 [rule."Wondershare AllMyTube *"]
-risk = "touchy"  # XML mit Download-Liste bzw. Einstellungen (Schlüssel 3, 7)
+touchy = [3, 7]  # XML mit Download-Liste bzw. Einstellungen
+reviewed = "29e7894a36cf2403"
 
 [rule."Yandex Telemetry *"]
-risk = "touchy"  # Session Log* kann Sitzungsdaten enthalten (Schlüssel 5)
+touchy = [5]  # Session Log* kann Sitzungsdaten enthalten
+reviewed = "4c03b1eb756c7ecc"
 
 [rule."Windows Snipping Tool *"]
-risk = "touchy"  # TempState kann ungespeicherte Aufnahmen und Bildschirmfotos enthalten (Schlüssel 6, 7, 8)
+touchy = [6, 7, 8]  # TempState kann ungespeicherte Aufnahmen und Bildschirmfotos enthalten
+reviewed = "b9806f321fa75333"
 
 [rule."Yandex Web Browsing Cookies *"]
-risk = "touchy"  # Cookies: Anmeldungen (Schlüssel 1)
+touchy = [1]  # Cookies: Anmeldungen
+reviewed = "d90ab904120735b1"
 
 [rule."XnView *"]
-risk = "touchy"  # eingestellte Ordner (Schlüssel 21, 23, 25)
+touchy = [21, 23, 25]  # eingestellte Ordner
+reviewed = "db355329e8e3b17c"
 
 [rule."Yandex Extension Cookies *"]
-risk = "touchy"  # Anmeldungen in Erweiterungen (Schlüssel 1)
+touchy = [1]  # Anmeldungen in Erweiterungen
+reviewed = "92ec0e1abc2c338e"
 
 [rule."yWriter *"]
-risk = "touchy"  # alle *.txt in Documents\Logs, allgemeiner eigener Ordner (Schlüssel 2)
+touchy = [2]  # alle *.txt in Documents\Logs, allgemeiner eigener Ordner
+reviewed = "5b31ec1766314358"
 
 [rule."Xilisoft Video Converter *"]
-risk = "touchy"  # settings.old (Sicherung) und Ausgabe-Einstellungen (Schlüssel 1, 9, 19)
+touchy = [1, 9, 19]  # settings.old (Sicherung) und Ausgabe-Einstellungen
+reviewed = "8cb03a6d931c82cb"
 
 [rule."Wondershare *"]
-risk = "touchy"  # *Log* trifft auch Ordner wie Login oder Catalog (Schlüssel 2)
+touchy = [2]  # *Log* trifft auch Ordner wie Login oder Catalog
+reviewed = "e57607b565add6e2"
 
 [rule."Wise Video/YouTube Downloader *"]
-risk = "touchy"  # Download-Liste/Warteschlange und Konfiguration (Schlüssel 1)
+touchy = [1]  # Download-Liste/Warteschlange und Konfiguration
+reviewed = "fe60a6c675bed3cd"
 
 [rule."Windows Taskbar *"]
-risk = "touchy"  # Sprunglisten enthalten angeheftete Ordner und Dateien (Schnellzugriff) (Schlüssel 2, 3)
+touchy = [2, 3]  # Sprunglisten enthalten angeheftete Ordner und Dateien (Schnellzugriff)
+reviewed = "5fbcd761631873b0"
 
 [rule."WinImage *"]
-risk = "touchy"  # PathExtract: Einstellung (Schlüssel 10)
+touchy = [10]  # PathExtract: Einstellung
+reviewed = "2638faad9514b0df"
 
 [rule."Zen Web Browsing Cookies *"]
-risk = "touchy"  # Löscht alle Cookies: Anmeldungen bei Webseiten und dort gespeicherte Einstellungen kommen nicht von selbst wieder. (Schlüssel 1)
+touchy = [1]  # Löscht alle Cookies: Anmeldungen bei Webseiten und dort gespeicherte Einstellungen kommen nicht von selbst wieder.
+reviewed = "0e05b15d3ac84d5c"
 
 [rule."Abelssoft MovieCut *"]
 reviewed = "99fbcb9d7efc56b3"

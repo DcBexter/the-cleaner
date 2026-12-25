@@ -1,0 +1,24 @@
+┌ The Cleaner [1 Aufräumen] 2 Programme  3 Hintergrund  4 Tempo  5 Verlauf ────┐
+│ Gewählt: 25,6 GB · 23 von 61 Funden, 162,5 GB                                │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ ► [-] Sicher  23 von 27 gewählt                                      29,4 GB │
+│   [x] wetterstation (Rust)  Ergebnisse vom Bauen, seit Woc            6,5 GB │
+│   [ ] schachuhr (Rust)  Ergebnisse vom Bauen, seit Wochen             3,7 GB │
+│   [x] Temporäre Dateien  Reste von Installationen und Upda            3,2 GB │
+│   [x] npm  Heruntergeladene Pakete                                    2,6 GB │
+│   [x] Chrome: Zwischenspeicher  Zwischenspeicher von Chrom            2,1 GB │
+│   [x] Cargo  Heruntergeladene Pakete                                  1,9 GB │
+│   [x] vereinsseite (Node)  Ergebnisse vom Bauen, seit Woch            1,4 GB │
+│   [x] Firefox: Zwischenspeicher  firefox läuft noch  Zwisc            1,4 GB │
+│   [x] pip  Heruntergeladene Pakete                                    1,1 GB │
+│   [x] Musikbox  Zwischenspeicher von Musikbox                         1,1 GB │
+│   [x] Teams  Zwischenspeicher von Teams                             869,1 MB │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ Sicher                                                                       │
+│ Entsteht von selbst neu oder wird nicht mehr gebraucht.                      │
+│ Die Leertaste klappt die Gruppe auf und zu.                                  │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└ Leer Haken  Enter aufräumen  d mehr  f Bereich  ? Hilfe  q Ende ─────── 1/30 ┘

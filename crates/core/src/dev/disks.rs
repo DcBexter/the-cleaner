@@ -6,7 +6,7 @@
 
 use crate::context::Context;
 use crate::finding::{Area, Finding, Part, Plan, Risk};
-use crate::orphans::Key;
+use crate::key::Key;
 use crate::places;
 use crate::text::t;
 use std::fs;

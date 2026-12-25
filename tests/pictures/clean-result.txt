@@ -1,0 +1,24 @@
+┌ The Cleaner [1 Aufräumen] 2 Programme  3 Hintergrund  4 Tempo  5 Verlauf ────┐
+│ Ergebnis                                                                     │
+│                                                                              │
+│ Erledigt: 20 Funde, 24,7 GB                                                  │
+│ Einiges liegt im Papierkorb. Der Platz wird frei, sobald er geleert ist.     │
+│ Änderungen lassen sich im Verlauf zurückholen.                               │
+│                                                                              │
+│ Offen geblieben:                                                             │
+│ Temporäre Dateien des Systems  Braucht Adminrechte                           │
+│ Protokolle von Updates  Braucht Adminrechte                                  │
+│ Schriften  Braucht Adminrechte                                               │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└ ↑↓ blättern  Esc zurück ─────────────────────────────────────────────────────┘

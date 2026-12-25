@@ -446,7 +446,7 @@ pub(crate) struct Checked {
     pub entry: FileSet,
     /// The names of what is only here
     own: Vec<String>,
-    /// Files Git has that are missing in the folder already
+    /// Files Git has that are missing in the folder already: none or all
     missing: usize,
     size: Size,
 }
@@ -472,7 +472,7 @@ fn check(cx: &Context, git: Option<&Git>, entry: &Path, offered: &[PathBuf], now
     checked.map_err(|no| No { tell: no.tell && is_old, ..no })
 }
 
-/// Everything in it, but nothing newer than now.
+/// Everything in it that has not changed after `newest`.
 fn proven(folder: &Path, newest: i64) -> FileSet {
     let built = Built { newest, count: u64::MAX, repos: &[], proven: true };
     FileSet { whole: true, built: Some(built), ..FileSet::all(folder.to_path_buf(), Way::ForGood) }
@@ -646,7 +646,11 @@ fn check_tree(
     let repo = Repo::open(git, &pair, &stop)?;
     let status = status(&repo, top)?;
     let main = pair.main.as_deref();
-    let changed = status.changed + status.untracked.iter().filter(|name| !is_shared_link(top, main, name)).count();
+    // Deleting a file is a change like any other. When not a single one is left, nobody works on them: then the rest is
+    // what an earlier cleaning could not delete.
+    let missing = if status.missing < status.tracked.len() { status.missing } else { 0 };
+    let changed =
+        status.changed + missing + status.untracked.iter().filter(|name| !is_shared_link(top, main, name)).count();
     if changed > 0 {
         let (de, en) = if changed == 1 { ("Datei", "file") } else { ("Dateien", "files") };
         return Err(No::tell(&format!("{changed} {de} ohne Commit"), &format!("{changed} {en} without a commit")));
@@ -693,15 +697,12 @@ fn check_tree(
     let mut unknown = seen.unknown.into_inner().unwrap_or_else(|e| e.into_inner());
     unknown.sort();
     let mut left = COMPARED;
-    let is_copy = |(path, bytes): &(PathBuf, u64)| {
+    let mut is_copy = |(path, bytes): &(PathBuf, u64)| {
         let Some(other) = main.and_then(|main| Some(main.join(path.strip_prefix(top).ok()?))) else { return false };
         left = left.saturating_sub(*bytes);
         left > 0 && is_same_file(path, &other)
     };
-    unknown.retain({
-        let mut is_copy = is_copy;
-        move |file| !is_copy(file)
-    });
+    unknown.retain(|file| !is_copy(file));
     let inside = |path: &Path| path.strip_prefix(top).unwrap_or(path).to_string_lossy().replace('\\', "/");
     if let Some((path, _)) = unknown.iter().find(|(path, _)| is_key(path)) {
         let name = inside(path);
@@ -853,7 +854,12 @@ pub(crate) fn still(one: &Worktree, progress: &Progress) -> Result<Checked, Text
     cx.watch(progress);
     let git = Git::find(&cx);
     let checked = check(&cx, git.as_ref(), &one.entry, &[], sweep::files::now()).map_err(|no| no.why)?;
-    if checked.pair.gone != one.gone || checked.own.iter().any(|name| !one.own.contains(name)) {
+    let told: HashSet<&str> = one.own.iter().map(String::as_str).collect();
+    // Of a build folder only the first few names are told, and then that there are more.
+    let more: Vec<&str> =
+        told.iter().filter(|name| name.ends_with("/…")).map(|name| name.trim_end_matches('…')).collect();
+    let is_told = |name: &str| told.contains(name) || more.iter().any(|folder| name.starts_with(folder));
+    if checked.pair.gone != one.gone || !checked.own.iter().all(|name| is_told(name)) {
         return Err(t(
             "Seit der Suche hat sich etwas geändert, bitte noch einmal suchen",
             "Something has changed since the search, please search again",
@@ -1031,13 +1037,7 @@ fn of_tree(one: &Checked) -> Finding {
     });
     let is_temp = cfg!(windows) && places::temp_root(&pair.folder);
     // Everything has one place in the list. Build folders have their own finding, and so has the temp folder.
-    let counted = if is_temp {
-        0
-    } else if built + rest > *built && *rest < built + rest {
-        (*rest).min(*bytes)
-    } else {
-        *bytes
-    };
+    let counted = if is_temp { 0 } else { (*rest).min(*bytes) };
     let ((all_de, all_en), (built_de, built_en)) = (size(*bytes), size(*built));
     what.push(if *built > 0 {
         t(
@@ -1088,10 +1088,8 @@ fn of_tree(one: &Checked) -> Finding {
     });
     if *missing > 0 {
         what.push(t(
-            &format!("Eingecheckte Dateien, die hier schon fehlen: {missing}. Im Repository sind sie noch da."),
-            &format!(
-                "Files of the repository that are missing here already: {missing}. The repository still has them."
-            ),
+            &format!("Alle {missing} eingecheckten Dateien fehlen hier schon, im Repository sind sie noch da."),
+            &format!("All {missing} files of the repository are missing here already, the repository still has them."),
         ));
     }
     let risk = if own.is_empty() && *missing == 0 { Risk::Costs } else { Risk::Touchy };

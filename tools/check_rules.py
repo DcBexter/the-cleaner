@@ -8,6 +8,8 @@ Winapp2 helpers:
   --classes            classify every FileKey and RegKey part, print JSON (last line)
   --batches <folder>   write stapel-NN.json, 150 entries each, for review
   --merge <folder>     read urteil-NN.json and write rules/winapp2/overrides.toml
+  --stamp <name> ...   somebody looked at every key of these entries: write their fingerprints
+  --digest             the class of every part as one SHA-256, for the test in rules/winapp2.rs
 """
 
 import getpass
@@ -23,8 +25,9 @@ from pathlib import Path
 AREAS = {"programs", "system", "developer", "traces"}
 RISKS = {"safe", "costs", "touchy"}
 ADVICE = {"keep", "optional", "off"}
-KINDS = {"service", "task", "autostart", "timer"}
+KINDS = {"service", "task", "autostart", "timer", "process"}
 OSES = {"windows", "linux"}
+PROGRAM_KINDS = {"store", "setup", "package", "snap"}
 
 # table name -> (required fields, at least one of these places or fields)
 SPEC = {
@@ -35,10 +38,13 @@ SPEC = {
     "tool": (["id", "title", "source"], ["windows", "linux", "env"]),
     "project": (["title", "marker", "folders", "risk", "after"], ["folders"]),
     "entry": (["match", "os", "kind", "advice", "what", "source"], ["match"]),
-    "class": (["match", "area", "risk", "what", "after"], ["match"]),
+    "class": (["id", "match", "area", "risk", "what", "after"], ["match"]),
+    "app": (["match", "kind", "without"], ["match"]),
+    "needed": (["match", "kind", "why"], ["match"]),
 }
 TWO_TEXT = {"rule": ["what", "after"], "generic": ["what", "after"],
-            "class": ["what", "after"], "entry": ["what"]}
+            "class": ["what", "after"], "entry": ["what"],
+            "app": ["without"], "needed": ["why"]}
 PLACE_KEYS = ["windows", "linux", "env"]
 DASHES = ("\u2014", "\u2013")  # em dash, en dash
 ROOTS = {
@@ -71,10 +77,17 @@ DRIVE = re.compile(r"^[A-Za-z]:[\\/]")
 
 errors = []
 counts = {}
+NAMES = set()
 
 
 def err(path, msg):
     errors.append(f"{path}: {msg}")
+
+
+def winapp_names():
+    if not NAMES:
+        NAMES.update(e["name"] for e in read_ini())
+    return NAMES
 
 
 def norm(p):
@@ -134,6 +147,8 @@ def check_table(path, table, entry, seen_ids):
             err(path, f"entry {eid}: os unknown")
         if entry.get("advice") in ("optional", "off") and not entry.get("why"):
             err(path, f"entry {eid}: why is required for advice {entry.get('advice')}")
+    if table in ("app", "needed") and entry.get("kind") not in PROGRAM_KINDS:
+        err(path, f"{table} {eid}: kind unknown")
     for field in TWO_TEXT.get(table, []):
         value = entry.get(field)
         if value is not None and (not isinstance(value, list) or len(value) != 2
@@ -143,8 +158,13 @@ def check_table(path, table, entry, seen_ids):
         src = entry.get("source")
         if table != "project" and (not isinstance(src, str) or not src.strip()):
             err(path, f"{table} {eid}: source is required")
-        if isinstance(src, str) and src.startswith("http://"):
-            err(path, f"{table} {eid}: source must use https")
+        if table != "project" and isinstance(src, str) and not src.startswith("https://") \
+                and not (src.startswith("Winapp2: ") and src[9:] in winapp_names()):
+            err(path, f"{table} {eid}: source must be an https address or 'Winapp2: <entry>' ({src})")
+    title = entry.get("title")
+    if table in ("rule", "generic") and not (isinstance(title, str) or (
+            isinstance(title, list) and len(title) == 2 and all(isinstance(t, str) and t.strip() for t in title))):
+        err(path, f"{table} {eid}: title must be a name or [deutsch, englisch]")
     for key in PLACE_KEYS:
         for value in entry.get(key, []) if isinstance(entry.get(key), list) else []:
             check_place(path, table, entry, key, value)
@@ -167,6 +187,8 @@ def check_file(path, rel, seen_ids):
     for key, value in data.get("rule", {}).items() if isinstance(data.get("rule"), dict) else []:
         if "risk" in value and value["risk"] not in RISKS:
             err(rel, f"override '{key}': risk unknown")
+        if "touchy" in value and "reviewed" not in value:
+            err(rel, f"override '{key}': the numbers in touchy need a stamp (--stamp)")
         counts[rel] = counts.get(rel, 0) + 1
 
 
@@ -262,6 +284,11 @@ def load_classes():
     return classes
 
 
+def compared(path, pattern):
+    """What a part is compared as. LocalCache is where a Store app keeps its data, not a cache."""
+    return f"{path}|{pattern}".lower().replace("\\", "/").replace("localcache", "localdata")
+
+
 def classify(text, classes):
     """First class that matches and is not excluded by 'not' wins."""
     for cls in classes:
@@ -274,8 +301,7 @@ def classified(entries, classes):
     """Yield (entry, art, nr, path, pattern, class) for every part."""
     for entry in entries:
         for art, nr, path, pattern in parts(entry):
-            text = f"{path}|{pattern}".lower().replace("\\", "/")
-            yield entry, art, nr, path, pattern, classify(text, classes)
+            yield entry, art, nr, path, pattern, classify(compared(path, pattern), classes)
 
 
 def classes_report():
@@ -374,8 +400,9 @@ def merge(folder):
             if name in weg:
                 skips[name] = weg[name]
             elif name in heikel:
-                nrs = ", ".join(str(n) for n in heikel[name].get("schluessel", []))
-                risks[name] = f"{heikel[name]['grund']} (Schlüssel {nrs})"
+                risks[name] = heikel[name]
+                if heikel[name].get("schluessel"):
+                    stamps[name] = fingerprint(entries[name])
             elif name in entries:
                 stamps[name] = fingerprint(entries[name])
             else:
@@ -384,7 +411,8 @@ def merge(folder):
     lines = text.splitlines()
     lines = add_skips(lines, skips, old)
     for name, grund in risks.items():
-        lines = set_values(lines, name, {"risk": '"touchy"'}, grund)
+        nrs = sorted(set(grund.get("schluessel", [])))
+        lines = set_values(lines, name, {"touchy": nrs} if nrs else {"risk": '"touchy"'}, grund["grund"])
     for name, fp in stamps.items():
         lines = set_values(lines, name, {"reviewed": f'"{fp}"'})
     new = "\n".join(lines) + "\n"
@@ -394,7 +422,37 @@ def merge(folder):
     return 0
 
 
+def stamp(names):
+    entries = {e["name"]: e for e in read_ini()}
+    missing = [n for n in names if n not in entries]
+    if missing:
+        print(f"ERROR not in winapp2.ini: {', '.join(missing)}")
+        return 1
+    overrides = WINAPP / "overrides.toml"
+    lines = overrides.read_text(encoding="utf-8").splitlines()
+    for name in names:
+        lines = set_values(lines, name, {"reviewed": f'"{fingerprint(entries[name])}"'})
+    new = "\n".join(lines) + "\n"
+    tomllib.loads(new)  # refuse to write broken TOML
+    overrides.write_text(new, encoding="utf-8", newline="\n")
+    print(f"reviewed {len(names)}")
+    return 0
+
+
+def digest():
+    total = hashlib.sha256()
+    for entry, art, nr, path, pattern, cls in classified(read_ini(), load_classes()):
+        number = int(cls["id"].split()[0]) if cls else 0
+        total.update(f"{entry['name']}\t{art}{nr}\t{path}|{pattern}\t{number}\n".encode())
+    print(total.hexdigest())
+    return 0
+
+
 def main():
+    if sys.argv[1:2] == ["--stamp"] and len(sys.argv) > 2:
+        return stamp(sys.argv[2:])
+    if sys.argv[1:2] == ["--digest"]:
+        return digest()
     if sys.argv[1:2] == ["--classes"]:
         return classes_report()
     if sys.argv[1:2] == ["--batches"] and len(sys.argv) == 3:

@@ -184,11 +184,19 @@ pub struct Vars<'a> {
     pub with: &'a [(&'a str, &'a str)],
 }
 
-/// Starts the program as the root of a tree. `bound`: without a window, and it ends with us.
-fn start(program: &Path, args: &[&str], vars: Vars, bound: bool) -> Result<(Child, Tree), RunError> {
+/// Where the answer of a program comes from
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Heard {
+    Output,
+    Errors,
+}
+
+/// Starts the program as the root of a tree. `heard`: it answers a question, so it has no window and ends with us.
+fn start(program: &Path, args: &[&str], vars: Vars, heard: Option<Heard>) -> Result<(Child, Tree), RunError> {
     if !program.is_absolute() {
         return Err(RunError::NotAbsolute);
     }
+    let bound = heard.is_some();
     let mut command = Command::new(program);
     let out = |name: &std::ffi::OsString| {
         let (name, start) = (name.as_encoded_bytes(), vars.without.as_bytes());
@@ -196,8 +204,8 @@ fn start(program: &Path, args: &[&str], vars: Vars, bound: bool) -> Result<(Chil
     };
     std::env::vars_os().map(|(name, _)| name).filter(out).for_each(|name| _ = command.env_remove(name));
     command.envs(vars.with.iter().copied());
-    command.stdin(Stdio::null()).stderr(Stdio::null());
-    command.stdout(if bound { Stdio::piped() } else { Stdio::null() });
+    let pipe = |from| if heard == Some(from) { Stdio::piped() } else { Stdio::null() };
+    command.stdin(Stdio::null()).stdout(pipe(Heard::Output)).stderr(pipe(Heard::Errors));
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -264,7 +272,7 @@ impl Family {
     fn start(program: &Path, args: &[&str]) -> Result<Self, RunError> {
         #[cfg(windows)]
         let strangers = processes().into_iter().map(|(id, _)| id).collect();
-        match start(program, args, Vars::default(), false) {
+        match start(program, args, Vars::default(), None) {
             Ok((child, tree)) => Ok(Self {
                 #[cfg(windows)]
                 line: Descent::new(strangers, child.id()),
@@ -286,7 +294,7 @@ impl Family {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::{Foundation::HANDLE, System::Threading::GetProcessId};
         let strangers = processes().into_iter().map(|(id, _)| id).collect();
-        let process = shell_start(program, &args.join(" "), verb)?;
+        let process = shell_start(program, &args.join(" "), verb, false)?;
         // SAFETY: the handle is ours while `process` lives.
         let id = unsafe { GetProcessId(HANDLE(process.as_raw_handle())) };
         Ok(Self { first: First::Elevated(process), code: None, tree: None, line: Descent::new(strangers, id) })
@@ -429,14 +437,24 @@ fn processes() -> Vec<(u32, u32)> {
 /// Starts a program as the desktop does. With the verb `runas` Windows asks the user first and gives it administrator
 /// rights; a no is the error 1223. `args` goes to the program as it is.
 #[cfg(windows)]
-fn shell_start(program: &Path, args: &str, verb: &str) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+fn shell_start(
+    program: &Path,
+    args: &str,
+    verb: &str,
+    hidden: bool,
+) -> std::io::Result<std::os::windows::io::OwnedHandle> {
     // A thread of its own, because the call wants COM in the way of windows, which may not fit the caller.
-    let work = || shell_start_here(program, args, verb);
+    let work = || shell_start_here(program, args, verb, hidden);
     thread::scope(|scope| scope.spawn(work).join()).unwrap_or_else(|_| Err(std::io::Error::other("the start crashed")))
 }
 
 #[cfg(windows)]
-fn shell_start_here(program: &Path, args: &str, verb: &str) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+fn shell_start_here(
+    program: &Path,
+    args: &str,
+    verb: &str,
+    hidden: bool,
+) -> std::io::Result<std::os::windows::io::OwnedHandle> {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use windows::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
@@ -468,7 +486,7 @@ fn shell_start_here(program: &Path, args: &str, verb: &str) -> std::io::Result<s
         lpParameters: PCWSTR(args.as_ptr()),
         lpDirectory: PCWSTR(folder.as_ptr()),
         // Tests start console programs and shall not leave windows behind.
-        nShow: if cfg!(test) { SW_HIDE.0 } else { SW_SHOWNORMAL.0 },
+        nShow: if hidden || cfg!(test) { SW_HIDE.0 } else { SW_SHOWNORMAL.0 },
         ..Default::default()
     };
     // SAFETY: this thread is ours and has not set up COM yet. Every success is matched by CoUninitialize below.
@@ -592,7 +610,7 @@ fn decode(bytes: &[u8]) -> String {
 /// Starts `program` with `args`. When the time is up or `stop` is set, the whole tree ends. Only for questions, never for
 /// something that changes the system.
 pub fn run(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> Result<Output, RunError> {
-    run_with(program, args, Vars::default(), limits, stop)
+    ask(program, args, Vars::default(), limits, stop, Heard::Output)
 }
 
 /// [`run`] with other variables than ours.
@@ -603,8 +621,28 @@ pub fn run_with(
     limits: Limits,
     stop: &AtomicBool,
 ) -> Result<Output, RunError> {
-    let (mut child, tree) = start(program, args, vars, true)?;
-    let pipe = child.stdout.take();
+    ask(program, args, vars, limits, stop, Heard::Output)
+}
+
+/// Like [`run`], but the output is what the program writes as errors. For tools that answer that way, such as rpm.
+#[cfg(unix)]
+pub fn run_for_errors(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> Result<Output, RunError> {
+    ask(program, args, Vars::default(), limits, stop, Heard::Errors)
+}
+
+fn ask(
+    program: &Path,
+    args: &[&str],
+    vars: Vars,
+    limits: Limits,
+    stop: &AtomicBool,
+    heard: Heard,
+) -> Result<Output, RunError> {
+    let (mut child, tree) = start(program, args, vars, Some(heard))?;
+    let pipe: Option<Box<dyn Read + Send>> = match heard {
+        Heard::Output => child.stdout.take().map(|pipe| Box::new(pipe) as _),
+        Heard::Errors => child.stderr.take().map(|pipe| Box::new(pipe) as _),
+    };
     let max = limits.max_output;
     // The output is always read, a full pipe would block. That happens in a thread of its own.
     let (out_tx, out_rx) = mpsc::channel();
@@ -654,9 +692,122 @@ pub fn run_with(
     Ok(Output { code, stdout: String::from_utf8_lossy(&kept).into_owned(), timed_out, stopped })
 }
 
+/// What [`show`] opens in another program of the desktop.
+#[derive(Clone, Copy, Debug)]
+pub enum Shown<'a> {
+    /// In the file manager. The folder of a file when it is one: a file itself would be started.
+    Folder(&'a Path),
+    /// In the editor of the system
+    Text(&'a Path),
+    /// A page of the Windows settings, `ms-settings:…`
+    Settings(&'a str),
+    /// The recycle bin, in the file manager
+    Bin,
+}
+
+/// Opens something for the person and does not wait for it.
+pub fn show(what: Shown) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let folder;
+    let target = match what {
+        Shown::Folder(path) => {
+            folder = path.ancestors().find(|path| path.is_dir()).filter(|path| path.parent().is_some());
+            folder.ok_or(ErrorKind::NotFound)?.as_os_str()
+        }
+        Shown::Text(path) if path.is_absolute() && path.is_file() => path.as_os_str(),
+        Shown::Text(_) => return Err(ErrorKind::NotFound.into()),
+        Shown::Settings(page) if cfg!(windows) && page.starts_with("ms-settings:") => page.as_ref(),
+        Shown::Settings(_) => return Err(ErrorKind::Unsupported.into()),
+        Shown::Bin => (if cfg!(windows) { "shell:RecycleBinFolder" } else { "trash:///" }).as_ref(),
+    };
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let system = windows_folder()?;
+        let program = if matches!(what, Shown::Text(_)) { "System32\\notepad.exe" } else { "explorer.exe" };
+        let mut command = Command::new(system.join(program));
+        // Explorer reads its command line itself and would take a comma for the start of the next argument.
+        // Nothing here can contain a quote, Windows allows none in names.
+        let mut quoted = std::ffi::OsString::from("\"");
+        quoted.push(target);
+        quoted.push("\"");
+        command.raw_arg(quoted);
+        command
+    };
+    #[cfg(unix)]
+    let mut command = {
+        let mut command = Command::new("/usr/bin/xdg-open");
+        command.arg(target);
+        command
+    };
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| Error::new(e.kind(), format!("{}: {e}", command.get_program().display())))?;
+    // Somebody must take note of its end, otherwise it stays in the list of processes on Linux.
+    thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// Asks Windows. The variable `SystemRoot` comes from whoever started us and could name a folder with another
+/// explorer.exe, which would then run with our rights.
+#[cfg(windows)]
+pub(crate) fn windows_folder() -> std::io::Result<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut name = [0; 260];
+    // SAFETY: the call gets the memory with its length and says how much of it is filled.
+    let length = unsafe { windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW(Some(&mut name)) };
+    match name.get(..length as usize) {
+        Some(name) if length > 0 => Ok(std::ffi::OsString::from_wide(name).into()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+/// Starts our own helper through `by`, that is pkexec or sudo, which ask for the password. We talk through its input
+/// and output, see `elevate`.
+#[cfg(unix)]
+pub(crate) fn helper(by: &Path, args: &[&std::ffi::OsStr], errors: bool) -> Result<std::process::Child, RunError> {
+    if !by.is_absolute() {
+        return Err(RunError::NotAbsolute);
+    }
+    // In the same process group as we are: only then may sudo read the password from the terminal.
+    let mut command = Command::new(by);
+    command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped());
+    command.stderr(if errors { Stdio::inherit() } else { Stdio::null() });
+    command.spawn().map_err(RunError::Spawn)
+}
+
+/// Starts our own helper without a window. With the verb `runas` Windows asks the user first and gives it administrator
+/// rights; a no is the error 1223. `args` goes to the helper as it is, so it must not need any quotes.
+#[cfg(windows)]
+pub(crate) fn helper(program: &Path, args: &str, verb: &str) -> Result<std::os::windows::io::OwnedHandle, RunError> {
+    if !program.is_absolute() {
+        return Err(RunError::NotAbsolute);
+    }
+    shell_start(program, args, verb, true).map_err(RunError::Spawn)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs itself once more with another `SystemRoot`.
+    #[cfg(windows)]
+    #[test]
+    fn the_folder_of_windows_does_not_come_from_a_variable() {
+        const AGAIN: &str = "CLEANER_TEST_AGAIN";
+        let folder = windows_folder().unwrap();
+        assert!(folder.join("explorer.exe").is_file(), "{}", folder.display());
+        if std::env::var_os(AGAIN).is_none() {
+            let name = "run::tests::the_folder_of_windows_does_not_come_from_a_variable";
+            let dir = tempfile::tempdir().unwrap();
+            let mut again = Command::new(std::env::current_exe().unwrap());
+            again.args(["--exact", name]).env(AGAIN, "1").env("SystemRoot", dir.path());
+            assert!(again.stdout(Stdio::null()).status().unwrap().success());
+        }
+    }
 
     fn limits(ms: u64) -> Limits {
         Limits { timeout: Duration::from_millis(ms), max_output: 16 }
@@ -733,7 +884,7 @@ mod tests {
         let out = family.wait(false, None, &AtomicBool::new(false)).unwrap();
         assert_eq!(out.code, Some(3));
         assert!(started.elapsed() > Duration::from_secs(4), "did not wait for the third process");
-        let missing = shell_start(&cmd.with_file_name("surely-not-here.exe"), "", "open").unwrap_err();
+        let missing = shell_start(&cmd.with_file_name("surely-not-here.exe"), "", "open", true).unwrap_err();
         assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
     }
 
@@ -748,6 +899,14 @@ mod tests {
         assert!(line.goes_on(&[(10, 7), (13, 10), (12, 11)]));
         assert_eq!(line.members, [12].into());
         assert!(!line.goes_on(&[(10, 7), (13, 10)]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_what_is_asked_for_is_heard() {
+        let (stop, args) = (AtomicBool::new(false), ["-c", "echo a; echo b >&2"]);
+        assert_eq!(run(Path::new("/bin/sh"), &args, limits(5000), &stop).unwrap().stdout, "a\n");
+        assert_eq!(run_for_errors(Path::new("/bin/sh"), &args, limits(5000), &stop).unwrap().stdout, "b\n");
     }
 
     #[cfg(unix)]
@@ -809,5 +968,16 @@ mod tests {
         assert!(out.timed_out);
         std::thread::sleep(Duration::from_millis(5000));
         assert!(!mark.exists(), "the grandchild lived on");
+    }
+
+    /// Only what is refused: the rest would open a window here.
+    #[test]
+    fn only_folders_texts_and_settings_can_be_shown() {
+        let missing = std::env::temp_dir().join("surely-not-here.txt");
+        assert!(show(Shown::Text(&missing)).is_err());
+        assert!(show(Shown::Text(Path::new("Cargo.toml"))).is_err(), "not absolute");
+        assert!(show(Shown::Folder(Path::new("relative/and/missing"))).is_err());
+        assert!(show(Shown::Settings("https://example.com")).is_err());
+        assert!(show(Shown::Settings("cmd.exe")).is_err());
     }
 }

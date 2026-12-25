@@ -1,224 +1,224 @@
 # Verified app rules (Windows). Only cache and log subfolders are listed, never the whole app folder,
 # because the app folder holds sign-in, saves, settings and chats.
 # Electron and Chromium programs are not listed here: rules/generic.toml finds them by their layout.
-# Source "checked": looked at on the reference machine (names only, read-only). "winapp2": path fact from winapp2.ini.
+# Source: an address, or the winapp2 entry that names the same place ("Winapp2: Steam *").
 
 # --- Game platforms ---
 
 [[rule]]
 id = "steam-htmlcache"
-title = "Steam (Web-Zwischenspeicher)"
+title = ["Steam (Web-Zwischenspeicher)", "Steam (web cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischengespeicherte Seiten des Steam-Fensters", "Cached pages of the Steam window"]
 after = ["Steam lädt die Seiten beim nächsten Öffnen neu. Anmeldung bleibt.", "Steam loads the pages again when you open it next. Sign-in stays."]
 windows = ["%LOCALAPPDATA%/Steam/htmlcache"]
 busy = ["steam"]
-source = "checked"
+source = "Winapp2: Steam *"
 
 [[rule]]
 id = "steam-shadercache"
-title = "Steam (Shader pro Spiel)"
+title = ["Steam (Shader pro Spiel)", "Steam (shaders of the games)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischengespeicherte Shader der Spiele", "Cached shaders of the games"]
 after = ["Spiele bauen die Shader beim nächsten Start neu. Das kann dauern.", "Games rebuild the shaders at the next start. This can take a while."]
 windows = ["%ProgramFiles(x86)%/Steam/steamapps/shadercache"]
 busy = ["steam"]
-source = "winapp2"
+source = "Winapp2: Steam Games *"
 
 [[rule]]
 id = "steam-httpcache"
-title = "Steam (Download-Zwischenspeicher)"
+title = ["Steam (Download-Zwischenspeicher)", "Steam (download cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischengespeicherte Downloads des Steam-Clients", "Cached downloads of the Steam client"]
 after = ["Steam lädt sie bei Bedarf neu.", "Steam loads them again when needed."]
 windows = ["%ProgramFiles(x86)%/Steam/appcache/httpcache"]
 busy = ["steam"]
-source = "winapp2"
+source = "Winapp2: Steam *"
 
 [[rule]]
 id = "epic-webcache"
-title = "Epic Games Launcher (Zwischenspeicher)"
+title = ["Epic Games Launcher (Zwischenspeicher)", "Epic Games Launcher (cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischengespeicherte Seiten des Epic Games Launchers", "Cached pages of the Epic Games Launcher"]
 after = ["Der Launcher lädt sie beim nächsten Öffnen neu.", "The launcher loads them again when you open it next."]
 windows = ["%LOCALAPPDATA%/EpicGamesLauncher/Saved/webcache"]
 busy = ["EpicGamesLauncher"]
-source = "winapp2"
+source = "Winapp2: Epic Games Launcher *"
 
 [[rule]]
 id = "battlenet-cache"
-title = "Battle.net (Zwischenspeicher)"
+title = ["Battle.net (Zwischenspeicher)", "Battle.net (cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischengespeicherte Daten des Battle.net-Clients", "Cached data of the Battle.net client"]
 after = ["Der Client lädt sie beim nächsten Start neu.", "The client loads them again at the next start."]
 windows = ["%ProgramData%/Battle.net/Agent/data/*cache", "%ProgramData%/Blizzard Entertainment/Battle.net/Cache"]
 busy = ["Battle.net"]
-source = "winapp2"
+source = "Winapp2: Battle.net *"
 
 [[rule]]
 id = "gog-galaxy-webcache"
-title = "GOG Galaxy (Zwischenspeicher)"
+title = ["GOG Galaxy (Zwischenspeicher)", "GOG Galaxy (cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischengespeicherte Seiten von GOG Galaxy", "Cached pages of GOG Galaxy"]
 after = ["GOG Galaxy lädt sie beim nächsten Öffnen neu.", "GOG Galaxy loads them again when you open it next."]
 windows = ["%ProgramData%/GOG.com/Galaxy/webcache"]
 busy = ["GalaxyClient"]
-source = "winapp2"
+source = "Winapp2: GOG Galaxy *"
 
 [[rule]]
 id = "ubisoft-connect-cache"
-title = "Ubisoft Connect (Zwischenspeicher)"
+title = ["Ubisoft Connect (Zwischenspeicher)", "Ubisoft Connect (cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischengespeicherte Daten des Ubisoft-Launchers", "Cached data of the Ubisoft launcher"]
 after = ["Der Launcher lädt sie beim nächsten Start neu.", "The launcher loads them again at the next start."]
 windows = ["%LOCALAPPDATA%/Ubisoft Game Launcher/cache"]
 busy = ["UbisoftGameLauncher"]
-source = "winapp2"
+source = "Winapp2: Ubisoft Connect *"
 
 [[rule]]
 id = "ea-app-cache"
-title = "EA app (Zwischenspeicher)"
+title = ["EA app (Zwischenspeicher)", "EA app (cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischengespeicherte Seiten des EA-Launchers", "Cached pages of the EA launcher"]
 after = ["Der Launcher lädt sie beim nächsten Öffnen neu.", "The launcher loads them again when you open it next."]
 windows = ["%LOCALAPPDATA%/Electronic Arts/EA Desktop/CEF/Cache"]
 busy = ["EADesktop"]
-source = "winapp2"
+source = "Winapp2: EA App *"
 
 [[rule]]
 id = "roblox-logs"
-title = "Roblox (Protokolle)"
+title = ["Roblox (Protokolle)", "Roblox (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle des Roblox-Clients", "Logs of the Roblox client"]
 after = ["Neue Protokolle entstehen beim nächsten Spiel.", "New logs appear with the next game."]
 windows = ["%LOCALAPPDATA%/Roblox/logs"]
 busy = ["RobloxPlayerBeta"]
-source = "winapp2"
+source = "Winapp2: Roblox *"
 
 [[rule]]
 id = "fortnite-logs"
-title = "Fortnite (Protokolle)"
+title = ["Fortnite (Protokolle)", "Fortnite (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle des Spiels Fortnite", "Logs of the game Fortnite"]
 after = ["Neue Protokolle entstehen beim nächsten Start.", "New logs appear at the next start."]
 windows = ["%LOCALAPPDATA%/FortniteGame/Saved/Logs"]
 busy = ["FortniteClient-Win64-Shipping"]
-source = "winapp2"
+source = "Winapp2: Fortnite *"
 
 [[rule]]
 id = "league-logs"
-title = "League of Legends (Protokolle)"
+title = ["League of Legends (Protokolle)", "League of Legends (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle des Spiels League of Legends", "Logs of the game League of Legends"]
 after = ["Neue Protokolle entstehen beim nächsten Spiel.", "New logs appear with the next game."]
 windows = ["%LOCALAPPDATA%/Riot Games/League of Legends/Logs"]
 busy = ["LeagueClient", "League of Legends"]
-source = "winapp2"
+source = "Winapp2: League of Legends *"
 
 [[rule]]
 id = "rockstar-launcher-cache"
-title = "Rockstar Games Launcher (Zwischenspeicher)"
+title = ["Rockstar Games Launcher (Zwischenspeicher)", "Rockstar Games Launcher (cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischengespeicherte Seiten des Rockstar-Launchers", "Cached pages of the Rockstar launcher"]
 after = ["Der Launcher lädt sie beim nächsten Öffnen neu.", "The launcher loads them again when you open it next."]
 windows = ["%LOCALAPPDATA%/Rockstar Games/Launcher/cache"]
 busy = ["Launcher"]
-source = "winapp2"
+source = "Winapp2: Rockstar Games Launcher *"
 
 [[rule]]
 id = "minecraft-logs"
-title = "Minecraft Java (Protokolle)"
+title = ["Minecraft Java (Protokolle)", "Minecraft Java (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle des Spiels Minecraft", "Logs of the game Minecraft"]
 after = ["Neue Protokolle entstehen beim nächsten Spiel.", "New logs appear with the next game."]
 windows = ["%APPDATA%/.minecraft/logs"]
 busy = ["javaw"]
-source = "winapp2"
+source = "Winapp2: Minecraft *"
 
 [[rule]]
 id = "minecraft-crash-reports"
-title = "Minecraft Java (Absturzberichte)"
+title = ["Minecraft Java (Absturzberichte)", "Minecraft Java (crash reports)"]
 area = "programs"
 risk = "safe"
 what = ["Berichte über abgestürzte Spiele von Minecraft", "Reports about crashed Minecraft games"]
 after = ["Neue Berichte entstehen bei neuen Abstürzen.", "New reports appear with new crashes."]
 windows = ["%APPDATA%/.minecraft/crash-reports"]
 busy = ["javaw"]
-source = "winapp2"
+source = "Winapp2: Minecraft *"
 
 # --- Streaming, media, communication ---
 
 [[rule]]
 id = "obs-logs"
-title = "OBS Studio (Protokolle)"
+title = ["OBS Studio (Protokolle)", "OBS Studio (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle von OBS Studio", "Logs of OBS Studio"]
 after = ["OBS schreibt neue Protokolle beim nächsten Start.", "OBS writes new logs at the next start."]
 windows = ["%APPDATA%/obs-studio/logs"]
 busy = ["obs64", "obs32"]
-source = "winapp2"
+source = "Winapp2: OBS Studio *"
 
 [[rule]]
 id = "obs-crashes"
-title = "OBS Studio (Absturzberichte)"
+title = ["OBS Studio (Absturzberichte)", "OBS Studio (crash reports)"]
 area = "programs"
 risk = "safe"
 what = ["Berichte über abgestürzte Aufnahmen von OBS Studio", "Reports about crashed OBS recordings"]
 after = ["Neue Berichte entstehen bei neuen Abstürzen.", "New reports appear with new crashes."]
 windows = ["%APPDATA%/obs-studio/crashes"]
 busy = ["obs64", "obs32"]
-source = "winapp2"
+source = "Winapp2: OBS Studio *"
 
 [[rule]]
 id = "zoom-logs"
-title = "Zoom (Protokolle)"
+title = ["Zoom (Protokolle)", "Zoom (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle von Zoom", "Logs of Zoom"]
 after = ["Zoom schreibt neue Protokolle bei der nächsten Besprechung.", "Zoom writes new logs at the next meeting."]
 windows = ["%APPDATA%/Zoom/logs"]
 busy = ["Zoom"]
-source = "winapp2"
+source = "Winapp2: Zoom *"
 
 [[rule]]
 id = "spotify-data"
-title = "Spotify (Zwischenspeicher)"
+title = ["Spotify (Zwischenspeicher)", "Spotify (cache)"]
 area = "programs"
 risk = "touchy"
 what = ["Zwischengespeicherte Daten des Spotify-Programms", "Cached data of the Spotify app"]
 after = ["Spotify lädt sie beim nächsten Start neu. Offline-Titel können dabei verloren gehen.", "Spotify loads them again at the next start. Offline songs can be lost in the process."]
 windows = ["%LOCALAPPDATA%/Spotify/Data"]
 busy = ["Spotify"]
-source = "winapp2"
+source = "Winapp2: Spotify *"
 
 [[rule]]
 id = "signal-logs"
-title = "Signal (Protokolle)"
+title = ["Signal (Protokolle)", "Signal (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle von Signal", "Logs of Signal"]
 after = ["Signal schreibt neue Protokolle beim nächsten Start.", "Signal writes new logs at the next start."]
 windows = ["%APPDATA%/Signal/logs"]
 busy = ["Signal"]
-source = "winapp2"
+source = "Winapp2: Signal Messenger *"
 
 [[rule]]
 id = "plex-logs"
-title = "Plex Media Server (Protokolle)"
+title = ["Plex Media Server (Protokolle)", "Plex Media Server (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Alte Protokolle des Plex-Servers", "Old logs of the Plex server"]
@@ -226,57 +226,57 @@ after = ["Der Server schreibt neue Protokolle weiter.", "The server keeps writin
 windows = ["%LOCALAPPDATA%/Plex Media Server/Logs"]
 only = ["*.log", "*.old"]
 busy = ["Plex Media Server"]
-source = "winapp2"
+source = "Winapp2: Plex Media Server *"
 
 [[rule]]
 id = "kodi-temp"
-title = "Kodi (Zwischenspeicher)"
+title = ["Kodi (Zwischenspeicher)", "Kodi (cache)"]
 area = "programs"
 risk = "safe"
 what = ["Temporäre Dateien von Kodi", "Temporary files of Kodi"]
 after = ["Kodi legt neue Dateien an, wenn es sie braucht.", "Kodi creates new files when it needs them."]
 windows = ["%APPDATA%/Kodi/temp"]
 busy = ["kodi"]
-source = "winapp2"
+source = "Winapp2: Kodi *"
 
 [[rule]]
 id = "handbrake-logs"
-title = "HandBrake (Protokolle)"
+title = ["HandBrake (Protokolle)", "HandBrake (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle von HandBrake", "Logs of HandBrake"]
 after = ["HandBrake schreibt neue Protokolle beim nächsten Lauf.", "HandBrake writes new logs at the next run."]
 windows = ["%APPDATA%/HandBrake/logs"]
 busy = ["HandBrake"]
-source = "winapp2"
+source = "Winapp2: HandBrake *"
 
 [[rule]]
 id = "sharex-logs"
-title = "ShareX (Protokolle)"
+title = ["ShareX (Protokolle)", "ShareX (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle von ShareX", "Logs of ShareX"]
 after = ["ShareX schreibt neue Protokolle beim nächsten Start.", "ShareX writes new logs at the next start."]
 windows = ["%APPDATA%/ShareX/Logs"]
 busy = ["ShareX"]
-source = "winapp2"
+source = "Winapp2: ShareX *"
 
 [[rule]]
 id = "teamviewer-logs"
-title = "TeamViewer (Protokolle)"
+title = ["TeamViewer (Protokolle)", "TeamViewer (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle von TeamViewer", "Logs of TeamViewer"]
 after = ["TeamViewer schreibt neue Protokolle bei der nächsten Verbindung.", "TeamViewer writes new logs at the next connection."]
 windows = ["%LOCALAPPDATA%/TeamViewer/Logs", "%APPDATA%/TeamViewer/Logs"]
 busy = ["TeamViewer"]
-source = "winapp2"
+source = "Winapp2: TeamViewer *"
 
 # --- Office, cloud and system tools ---
 
 [[rule]]
 id = "onedrive-logs"
-title = "OneDrive (Protokolle)"
+title = ["OneDrive (Protokolle)", "OneDrive (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle der OneDrive-Synchronisierung", "Logs of the OneDrive sync"]
@@ -284,33 +284,33 @@ after = ["OneDrive schreibt neue Protokolle weiter.", "OneDrive keeps writing ne
 windows = ["%LOCALAPPDATA%/Microsoft/OneDrive/logs"]
 only = ["*.log", "*.etl"]
 busy = ["OneDrive"]
-source = "winapp2"
+source = "Winapp2: Microsoft OneDrive *"
 
 [[rule]]
 id = "office-file-cache"
-title = "Office (Zwischenspeicher für Dokumente)"
+title = ["Office (Zwischenspeicher für Dokumente)", "Office (document cache)"]
 area = "programs"
 risk = "touchy"
 what = ["Kopien von Dokumenten, die Office zwischengespeichert hat", "Copies of documents that Office cached"]
 after = ["Office lädt sie bei Bedarf neu. Nicht gespeicherte Änderungen können fehlen.", "Office loads them again when needed. Unsaved changes can be missing."]
 windows = ["%LOCALAPPDATA%/Microsoft/Office/16.0/OfficeFileCache"]
 busy = ["WINWORD", "EXCEL", "POWERPNT"]
-source = "winapp2"
+source = "Winapp2: Microsoft Office *"
 
 [[rule]]
 id = "java-deployment-cache"
-title = "Java (Zwischenspeicher)"
+title = ["Java (Zwischenspeicher)", "Java (cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischengespeicherte Java-Programme aus dem Browser", "Cached Java programs from the browser"]
 after = ["Java lädt sie bei Bedarf neu.", "Java loads them again when needed."]
 windows = ["%APPDATA%/Sun/Java/Deployment/cache"]
 busy = ["javaw"]
-source = "winapp2"
+source = "Winapp2: Oracle Java *"
 
 [[rule]]
 id = "docker-install-logs"
-title = "Docker Desktop (Installationsprotokolle)"
+title = ["Docker Desktop (Installationsprotokolle)", "Docker Desktop (setup logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle der Installation von Docker Desktop", "Logs of the Docker Desktop installation"]
@@ -318,11 +318,11 @@ after = ["Neue Protokolle entstehen bei der nächsten Installation.", "New logs 
 windows = ["%LOCALAPPDATA%/Docker"]
 only = ["install-*.txt"]
 busy = ["Docker Desktop"]
-source = "checked"
+source = "https://docs.docker.com/desktop/troubleshoot-and-support/troubleshoot/"
 
 [[rule]]
 id = "godot-asset-cache"
-title = "Godot (Bild-Zwischenspeicher der Asset-Bibliothek)"
+title = ["Godot (Bild-Zwischenspeicher der Asset-Bibliothek)", "Godot (image cache of the asset library)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischengespeicherte Vorschaubilder der Godot-Asset-Bibliothek", "Cached preview images of the Godot asset library"]
@@ -330,95 +330,84 @@ after = ["Godot lädt sie beim nächsten Öffnen der Bibliothek neu.", "Godot lo
 windows = ["%LOCALAPPDATA%/Godot"]
 only = ["assetimage_*"]
 busy = ["Godot"]
-source = "checked"
+source = "https://docs.godotengine.org/en/stable/tutorials/io/data_paths.html"
 
 [[rule]]
 id = "unity-editor-cache"
-title = "Unity (Import-Zwischenspeicher)"
+title = ["Unity (Import-Zwischenspeicher)", "Unity (import cache)"]
 area = "programs"
 risk = "costs"
 what = ["Zwischengespeicherte Importe und Pakete des Unity-Editors", "Cached imports and packages of the Unity editor"]
 after = ["Unity importiert die Projekte beim nächsten Öffnen neu. Das dauert länger.", "Unity imports the projects again when you open them. This takes longer."]
 windows = ["%LOCALAPPDATA%/Unity/cache"]
 busy = ["Unity"]
-source = "winapp2"
+source = "https://docs.unity3d.com/Manual/upm-cache.html"
 
 [[rule]]
 id = "unity-hub-logs"
-title = "Unity Hub (Protokolle)"
+title = ["Unity Hub (Protokolle)", "Unity Hub (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle von Unity Hub", "Logs of Unity Hub"]
 after = ["Unity Hub schreibt neue Protokolle beim nächsten Start.", "Unity Hub writes new logs at the next start."]
 windows = ["%APPDATA%/UnityHub/logs"]
 busy = ["Unity Hub"]
-source = "winapp2"
+source = "https://docs.unity3d.com/Manual/log-files.html"
 
 [[rule]]
 id = "vs-componentmodel-cache"
-title = "Visual Studio (Komponenten-Zwischenspeicher)"
+title = ["Visual Studio (Komponenten-Zwischenspeicher)", "Visual Studio (component cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischengespeicherte Informationen über installierte Komponenten von Visual Studio", "Cached information about installed Visual Studio components"]
 after = ["Visual Studio baut sie beim nächsten Start neu auf. Das dauert kurz.", "Visual Studio rebuilds them at the next start. This takes a moment."]
 windows = ["%LOCALAPPDATA%/Microsoft/VisualStudio/*/ComponentModelCache"]
 busy = ["devenv"]
-source = "winapp2"
+source = "Winapp2: Microsoft Visual Studio *"
 
 [[rule]]
 id = "jetbrains-logs"
-title = "JetBrains-Programme (Protokolle)"
+title = ["JetBrains-Programme (Protokolle)", "JetBrains programs (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle von IntelliJ, PyCharm, WebStorm und anderen JetBrains-Programmen", "Logs of IntelliJ, PyCharm, WebStorm and other JetBrains programs"]
 after = ["Die Programme schreiben neue Protokolle beim nächsten Start.", "The programs write new logs at the next start."]
 windows = ["%LOCALAPPDATA%/JetBrains/*/log"]
 busy = ["idea64", "pycharm64", "webstorm64", "rider64"]
-source = "winapp2"
-
-[[rule]]
-id = "vscode-cacheddata"
-title = "Visual Studio Code (Zwischenspeicher)"
-area = "programs"
-risk = "safe"
-what = ["Zwischengespeicherte Daten und Erweiterungs-Pakete von VS Code", "Cached data and extension packages of VS Code"]
-after = ["VS Code lädt sie beim nächsten Start neu. Erweiterungen bleiben.", "VS Code loads them again at the next start. Extensions stay."]
-windows = ["%APPDATA%/Code/CachedData"]
-busy = ["Code"]
-source = "winapp2"
+source = "https://www.jetbrains.com/help/idea/directories-used-by-the-ide-to-store-settings-caches-plugins-and-logs.html"
 
 [[rule]]
 id = "vscode-logs"
-title = "Visual Studio Code (Protokolle)"
+title = ["Visual Studio Code (Protokolle)", "Visual Studio Code (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle von VS Code", "Logs of VS Code"]
 after = ["VS Code schreibt neue Protokolle beim nächsten Start.", "VS Code writes new logs at the next start."]
 windows = ["%APPDATA%/Code/logs"]
 busy = ["Code"]
-source = "winapp2"
+source = "https://code.visualstudio.com/docs/supporting/FAQ"
 
 [[rule]]
 id = "sublime-cache"
-title = "Sublime Text (Zwischenspeicher)"
+title = ["Sublime Text (Zwischenspeicher)", "Sublime Text (cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischengespeicherte Daten von Sublime Text", "Cached data of Sublime Text"]
 after = ["Sublime Text baut sie beim nächsten Öffnen neu auf.", "Sublime Text rebuilds them when you open it next."]
-windows = ["%APPDATA%/Sublime Text/Cache"]
+windows = ["%LOCALAPPDATA%/Sublime Text/Cache", "%LOCALAPPDATA%/Sublime Text 3/Cache", "%APPDATA%/Sublime Text/Cache"]
 busy = ["sublime_text"]
-source = "winapp2"
+source = "https://www.sublimetext.com/docs/revert.html"
 
 [[rule]]
 id = "github-desktop-logs"
-title = "GitHub Desktop (Protokolle)"
+title = ["GitHub Desktop (Protokolle)", "GitHub Desktop (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle von GitHub Desktop", "Logs of GitHub Desktop"]
 after = ["GitHub Desktop schreibt neue Protokolle beim nächsten Start.", "GitHub Desktop writes new logs at the next start."]
 windows = ["%LOCALAPPDATA%/GitHubDesktop/logs"]
 busy = ["GitHubDesktop"]
-source = "winapp2"
+source = "Winapp2: GitHub Desktop *"
 
 [[rule]]
 id = "discord-cache"
@@ -435,29 +424,29 @@ source = "https://support.discord.com/hc/en-us/articles/31623498041623-Discord-T
 
 [[rule]]
 id = "dropbox-logs"
-title = "Dropbox (Protokolle)"
+title = ["Dropbox (Protokolle)", "Dropbox (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle und Absturzberichte von Dropbox", "Logs and crash reports of Dropbox"]
 after = ["Dropbox legt neue Protokolle beim nächsten Start an.", "Dropbox creates new logs at the next start."]
 windows = ["%LOCALAPPDATA%/Dropbox/Logs", "%LOCALAPPDATA%/Dropbox/CrashReports"]
 busy = ["Dropbox"]
-source = "winapp2"
+source = "Winapp2: Dropbox *"
 
 [[rule]]
 id = "evernote-updates"
-title = "Evernote (Update-Dateien)"
+title = ["Evernote (Update-Dateien)", "Evernote (update files)"]
 area = "programs"
 risk = "safe"
 what = ["Heruntergeladene Update-Dateien von Evernote", "Downloaded update files of Evernote"]
 after = ["Evernote lädt Updates bei Bedarf neu.", "Evernote downloads updates again when needed."]
 windows = ["%LOCALAPPDATA%/Evernote/Evernote/Updates"]
 busy = ["Evernote"]
-source = "winapp2"
+source = "Winapp2: Evernote *"
 
 [[rule]]
 id = "libreoffice-logs"
-title = "LibreOffice (Protokolle)"
+title = ["LibreOffice (Protokolle)", "LibreOffice (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle von LibreOffice", "Logs of LibreOffice"]
@@ -465,187 +454,187 @@ after = ["LibreOffice schreibt neue Protokolle beim nächsten Start.", "LibreOff
 windows = ["%APPDATA%/LibreOffice/*/cache"]
 only = ["*.log"]
 busy = ["soffice"]
-source = "winapp2"
+source = "Winapp2: LibreOffice *"
 
 [[rule]]
 id = "libreoffice-crash"
-title = "LibreOffice (Absturzberichte)"
+title = ["LibreOffice (Absturzberichte)", "LibreOffice (crash reports)"]
 area = "programs"
 risk = "safe"
 what = ["Absturzberichte von LibreOffice", "Crash reports of LibreOffice"]
 after = ["Neue Berichte entstehen bei einem Absturz.", "New reports appear after a crash."]
 windows = ["%APPDATA%/LibreOffice/*/crash"]
 busy = ["soffice"]
-source = "winapp2"
+source = "Winapp2: LibreOffice *"
 
 [[rule]]
 id = "krita-cache"
-title = "Krita (Zwischenspeicher)"
+title = ["Krita (Zwischenspeicher)", "Krita (cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischenspeicher von Krita", "Cache of Krita"]
 after = ["Krita baut ihn beim nächsten Start neu auf.", "Krita rebuilds it at the next start."]
 windows = ["%LOCALAPPDATA%/krita/cache"]
 busy = ["krita"]
-source = "winapp2"
+source = "Winapp2: Krita *"
 
 [[rule]]
 id = "audacity-crashreports"
-title = "Audacity (Absturzberichte)"
+title = ["Audacity (Absturzberichte)", "Audacity (crash reports)"]
 area = "programs"
 risk = "safe"
 what = ["Absturzberichte von Audacity", "Crash reports of Audacity"]
 after = ["Neue Berichte entstehen bei einem Absturz.", "New reports appear after a crash."]
 windows = ["%LOCALAPPDATA%/Audacity/CrashReports"]
 busy = ["Audacity"]
-source = "winapp2"
+source = "Winapp2: Audacity *"
 
 [[rule]]
 id = "google-earth-cache"
-title = "Google Earth (Zwischenspeicher)"
+title = ["Google Earth (Zwischenspeicher)", "Google Earth (cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischengespeicherte Karten von Google Earth", "Cached maps of Google Earth"]
 after = ["Google Earth lädt die Karten bei Bedarf neu.", "Google Earth loads the maps again when needed."]
 windows = ["%USERPROFILE%/AppData/LocalLow/Google/GoogleEarth/Cache"]
 busy = ["googleearth"]
-source = "winapp2"
+source = "Winapp2: Google Earth *"
 
 [[rule]]
 id = "telegram-cache"
-title = "Telegram Desktop (Zwischenspeicher)"
+title = ["Telegram Desktop (Zwischenspeicher)", "Telegram Desktop (cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischengespeicherte Dateien von Telegram Desktop", "Cached files of Telegram Desktop"]
 after = ["Telegram lädt Bilder und Medien bei Bedarf neu.", "Telegram loads images and media again when needed."]
 windows = ["%APPDATA%/Telegram Desktop/tdata/User_Data/*Cache"]
 busy = ["Telegram"]
-source = "winapp2"
+source = "Winapp2: Telegram Desktop *"
 
 [[rule]]
 id = "slack-cache"
-title = "Slack (Zwischenspeicher)"
+title = ["Slack (Zwischenspeicher)", "Slack (cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischenspeicher des Slack-Fensters", "Cache of the Slack window"]
 after = ["Slack baut ihn beim nächsten Start neu auf. Anmeldung bleibt.", "Slack rebuilds it at the next start. Sign-in stays."]
 windows = ["%APPDATA%/Slack/*Cache"]
 busy = ["slack"]
-source = "winapp2"
+source = "Winapp2: Slack *"
 
 [[rule]]
 id = "slack-logs"
-title = "Slack (Protokolle)"
+title = ["Slack (Protokolle)", "Slack (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle von Slack", "Logs of Slack"]
 after = ["Slack schreibt neue Protokolle beim nächsten Start.", "Slack writes new logs at the next start."]
 windows = ["%APPDATA%/Slack/logs"]
 busy = ["slack"]
-source = "winapp2"
+source = "Winapp2: Slack *"
 
 [[rule]]
 id = "whatsapp-cache"
-title = "WhatsApp (Zwischenspeicher)"
+title = ["WhatsApp (Zwischenspeicher)", "WhatsApp (cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischenspeicher des WhatsApp-Fensters", "Cache of the WhatsApp window"]
 after = ["WhatsApp baut ihn beim nächsten Start neu auf. Chats bleiben.", "WhatsApp rebuilds it at the next start. Chats stay."]
 windows = ["%APPDATA%/WhatsApp/*Cache"]
 busy = ["WhatsApp"]
-source = "winapp2"
+source = "Winapp2: WhatsApp *"
 
 [[rule]]
 id = "whatsapp-logs"
-title = "WhatsApp (Protokolle)"
+title = ["WhatsApp (Protokolle)", "WhatsApp (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle von WhatsApp", "Logs of WhatsApp"]
 after = ["WhatsApp schreibt neue Protokolle beim nächsten Start.", "WhatsApp writes new logs at the next start."]
 windows = ["%APPDATA%/WhatsApp/Logs"]
 busy = ["WhatsApp"]
-source = "winapp2"
+source = "Winapp2: WhatsApp *"
 
 [[rule]]
 id = "discord-logs"
-title = "Discord (Protokolle)"
+title = ["Discord (Protokolle)", "Discord (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle von Discord", "Logs of Discord"]
 after = ["Discord schreibt neue Protokolle beim nächsten Start.", "Discord writes new logs at the next start."]
 windows = ["%APPDATA%/discord/Logs"]
 busy = ["Discord"]
-source = "winapp2"
+source = "Winapp2: Discord *"
 
 [[rule]]
 id = "teams-logs"
-title = "Microsoft Teams (Protokolle)"
+title = ["Microsoft Teams (Protokolle)", "Microsoft Teams (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle von Microsoft Teams", "Logs of Microsoft Teams"]
 after = ["Teams schreibt neue Protokolle beim nächsten Start.", "Teams writes new logs at the next start."]
 windows = ["%APPDATA%/Microsoft Teams/Logs"]
 busy = ["Teams"]
-source = "winapp2"
+source = "Winapp2: Microsoft Teams *"
 
 [[rule]]
 id = "epic-logs-crashes"
-title = "Epic Games Launcher (Protokolle und Absturzberichte)"
+title = ["Epic Games Launcher (Protokolle und Absturzberichte)", "Epic Games Launcher (logs and crash reports)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle und Absturzberichte des Epic Games Launchers", "Logs and crash reports of the Epic Games Launcher"]
 after = ["Neue entstehen beim nächsten Start des Launchers.", "New ones appear with the next start of the launcher."]
 windows = ["%LOCALAPPDATA%/EpicGamesLauncher/Saved/Logs", "%LOCALAPPDATA%/EpicGamesLauncher/Saved/Crashes"]
 busy = ["EpicGamesLauncher"]
-source = "winapp2"
+source = "Winapp2: Epic Games Launcher *"
 
 [[rule]]
 id = "gog-galaxy-logs"
-title = "GOG Galaxy (Protokolle und Absturzberichte)"
+title = ["GOG Galaxy (Protokolle und Absturzberichte)", "GOG Galaxy (logs and crash reports)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle und Absturzberichte von GOG Galaxy", "Logs and crash reports of GOG Galaxy"]
 after = ["Neue entstehen beim nächsten Start von GOG Galaxy.", "New ones appear with the next start of GOG Galaxy."]
 windows = ["%ProgramData%/GOG.com/Galaxy/logs", "%ProgramData%/GOG.com/Galaxy/crashdumps"]
 busy = ["GalaxyClient"]
-source = "winapp2"
+source = "Winapp2: GOG Galaxy *"
 
 [[rule]]
 id = "battlenet-logs"
-title = "Battle.net (Protokolle und Fehler)"
+title = ["Battle.net (Protokolle und Fehler)", "Battle.net (logs and errors)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle und Fehlerberichte von Battle.net", "Logs and error reports of Battle.net"]
 after = ["Battle.net schreibt neue beim nächsten Start.", "Battle.net writes new ones at the next start."]
 windows = ["%LOCALAPPDATA%/Battle.net/Logs", "%LOCALAPPDATA%/Battle.net/Errors"]
 busy = ["Battle.net"]
-source = "winapp2"
+source = "Winapp2: Battle.net *"
 
 [[rule]]
 id = "vs-textmate-cache"
-title = "Visual Studio (TextMate-Zwischenspeicher)"
+title = ["Visual Studio (TextMate-Zwischenspeicher)", "Visual Studio (TextMate cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischenspeicher für Syntax-Farben in Visual Studio", "Cache for syntax colors in Visual Studio"]
 after = ["Visual Studio baut ihn beim nächsten Öffnen neu auf.", "Visual Studio rebuilds it the next time it opens."]
 windows = ["%LOCALAPPDATA%/Microsoft/VisualStudio/*/TextMateCache"]
 busy = ["devenv"]
-source = "winapp2"
+source = "Winapp2: Microsoft Visual Studio *"
 
 [[rule]]
 id = "vs-projectassemblies"
-title = "Visual Studio (Projekt-Zwischenspeicher)"
+title = ["Visual Studio (Projekt-Zwischenspeicher)", "Visual Studio (project cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischengespeicherte Projektbausteine von Visual Studio", "Cached project assemblies of Visual Studio"]
 after = ["Visual Studio baut sie beim nächsten Laden neu auf. Das dauert kurz.", "Visual Studio rebuilds them at the next load. This takes a moment."]
 windows = ["%LOCALAPPDATA%/Microsoft/VisualStudio/*/ProjectAssemblies"]
 busy = ["devenv"]
-source = "winapp2"
+source = "Winapp2: Microsoft Visual Studio *"
 
 [[rule]]
 id = "vs-extensions-cache"
-title = "Visual Studio (Erweiterungs-Zwischenspeicher)"
+title = ["Visual Studio (Erweiterungs-Zwischenspeicher)", "Visual Studio (extension cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischenspeicher der Erweiterungen von Visual Studio", "Cache of the extensions of Visual Studio"]
@@ -653,11 +642,11 @@ after = ["Visual Studio legt ihn beim nächsten Start neu an.", "Visual Studio c
 windows = ["%LOCALAPPDATA%/Microsoft/VisualStudio/*/Extensions"]
 only = ["*.cache"]
 busy = ["devenv"]
-source = "winapp2"
+source = "Winapp2: Microsoft Visual Studio *"
 
 [[rule]]
 id = "acrobat-cache"
-title = "Adobe Acrobat (Zwischenspeicher)"
+title = ["Adobe Acrobat (Zwischenspeicher)", "Adobe Acrobat (cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischengespeicherte Listen von Adobe Acrobat", "Cached lists of Adobe Acrobat"]
@@ -665,33 +654,33 @@ after = ["Acrobat legt sie beim nächsten Start neu an.", "Acrobat creates them 
 windows = ["%LOCALAPPDATA%/Adobe/Acrobat/DC/Cache"]
 only = ["*.lst"]
 busy = ["Acrobat", "AcroRd32"]
-source = "winapp2"
+source = "Winapp2: Adobe Acrobat *"
 
 [[rule]]
 id = "adobe-dynamiclink-logs"
-title = "Adobe Premiere und Media Encoder (Protokolle)"
+title = ["Adobe Premiere und Media Encoder (Protokolle)", "Adobe Premiere and Media Encoder (logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle der Adobe-Video-Verknüpfung", "Logs of the Adobe video link"]
 after = ["Neue Protokolle entstehen beim nächsten Export oder Schnitt.", "New logs appear with the next export or edit."]
 windows = ["%APPDATA%/Adobe/dynamiclinkmediaserver/*/logs"]
 busy = ["Adobe Premiere Pro", "Adobe Media Encoder"]
-source = "winapp2"
+source = "Winapp2: Adobe Premiere Pro *"
 
 [[rule]]
 id = "spotify-store-cache"
-title = "Spotify (Store-Zwischenspeicher)"
+title = ["Spotify (Store-Zwischenspeicher)", "Spotify (Store cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischenspeicher der Spotify-App aus dem Store", "Cache of the Spotify app from the Store"]
 after = ["Spotify lädt ihn beim nächsten Start neu.", "Spotify loads it again at the next start."]
 windows = ["%LOCALAPPDATA%/Packages/SpotifyAB.SpotifyMusic_zpdnekdrzrea0/LocalCache/Spotify"]
 busy = ["Spotify"]
-source = "winapp2"
+source = "Winapp2: Spotify *"
 
 [[rule]]
 id = "foxit-cloud-cache"
-title = "Foxit Reader (Cloud-Zwischenspeicher)"
+title = ["Foxit Reader (Cloud-Zwischenspeicher)", "Foxit Reader (cloud cache)"]
 area = "programs"
 risk = "safe"
 what = ["Zwischenspeicher der Cloud-Funktion von Foxit Reader", "Cache of the cloud feature of Foxit Reader"]
@@ -699,4 +688,4 @@ after = ["Foxit lädt ihn bei Bedarf neu.", "Foxit loads it again when needed."]
 windows = ["%APPDATA%/Foxit Software/Foxit Reader/Foxit Cloud/DownloadCache"]
 only = ["*.cache"]
 busy = ["FoxitPDFReader"]
-source = "winapp2"
+source = "Winapp2: Foxit Reader *"

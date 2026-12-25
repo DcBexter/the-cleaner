@@ -13,11 +13,18 @@ Für Bilder der Oberfläche: `the-cleaner --screenshot bild.png`.
 
 ## Aufbau
 
-- `src/main.rs`: das Fenster. `src/cli.rs`: das Terminal (`the-cleaner-cli`), für Server und Skripte.
+- `src/main.rs`: das Fenster. `src/cli.rs` mit `src/cli/`: die Befehle von `the-cleaner-cli`, `src/tui/`: die Ansicht mit den Tasten, beide für Server und Skripte. `src/launcher.rs`: damit `the-cleaner` im Terminal dorthin führt.
 - `crates/core`: die ganze Arbeit ohne Oberfläche. `finding.rs` ist der Vertrag zwischen Quellen und Aufräumen, `scan.rs` ruft alle Quellen auf, `context.rs` fragt das System je einmal, `run.rs` startet Programme, `journal.rs` führt Protokoll und Sicherungen.
 - Ein Ordner je Bereich (`rules`, `browsers`, `system`, `orphans`, `dev`, `background`, `programs`), jeder liefert eine Quelle `find`.
 - **Ein Weg zum Löschen:** nur `crates/core/src/sweep/` ändert Dateien und Registry, nur `run.rs` startet Programme, nur `journal.rs` schreibt Protokoll. `crates/core/tests/guard.rs` prüft das im Quelltext und schlägt an, wenn anderswo etwa `remove_file` oder `Command::new` steht.
 - Tests mit Adminrechten laufen nur auf den Wegwerf-Runnern von GitHub (`CLEANER_SYSTEM_TESTS=1`, Job `system` in der CI, unter Linux auch mit `sudo`). Auf dem eigenen Rechner nie.
+
+## Terminal
+
+- `the-cleaner-cli --demo` zeigt Beispieldaten und ändert nie etwas. Damit ansehen und ausprobieren, nicht am eigenen Rechner.
+- Befehle, Optionen, Vervollständigung und Handbuchseite kommen aus einer Tabelle in `src/cli/args.rs`.
+- Die Form von `--json` ist fest. Sie steht in [docs/terminal.md](docs/terminal.md), ein Test vergleicht jedes Beispiel dort mit der Ausgabe.
+- Bilder der Ansicht liegen als Text in `tests/pictures`. Soll sie anders aussehen: `CLEANER_PICTURES=new cargo test --bin the-cleaner-cli pictures`, dann den Unterschied in Git ansehen.
 
 ## Gemeinsame Bausteine
 

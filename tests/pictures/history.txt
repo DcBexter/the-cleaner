@@ -1,0 +1,24 @@
+┌ The Cleaner  1 Aufräumen  2 Programme  3 Hintergrund  4 Tempo [5 Verlauf]────┐
+│ 6 Läufe · bleiben 90 Tage                                                    │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ ► Heute, 10:00                         8,0 GB   7 umkehrbar                  │
+│   25. November 2026, 10:00             4,4 GB   nicht umkehrbar              │
+│   17. November 2026, 10:00        14 Einträge   zurückgeholt                 │
+│   4. November 2026, 10:00             34,3 GB   nicht umkehrbar              │
+│   21. Oktober 2026, 10:00     19.696 Einträge   nicht umkehrbar              │
+│   17. September 2026, 10:00               0 B   3 umkehrbar                  │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ Heute, 10:00                                                                 │
+│           3,2 GB  Temporäre Dateien                                          │
+│           2,1 GB  Chrome: Zwischenspeicher                                   │
+│           2,6 GB  npm                                                        │
+│            12 KB  Verknüpfungen ins Leere                                    │
+│                                                                              │
+│                                                                              │
+└ Enter zurückholen  d mehr  x leeren  s Einstellungen  ? Hilfe  q Ende ── 1/6 ┘

@@ -207,7 +207,8 @@ fn started(cx: &Context) -> (Vec<String>, Vec<PathBuf>) {
 /// What the system starts by itself, and what the user starts with a click.
 #[cfg(windows)]
 fn started(_: &Context) -> (Vec<String>, Vec<PathBuf>) {
-    use crate::orphans::{Key, shortcuts};
+    use crate::key::Key;
+    use crate::orphans::shortcuts;
     let mut commands = Vec::new();
     if let Some(services) = Key::open(r"HKLM\SYSTEM\CurrentControlSet\Services") {
         for service in services.names().iter().filter_map(|name| services.child(name)) {
@@ -323,7 +324,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_shortcut_counts_wherever_the_desktop_is() {
-        use crate::orphans::{Key, shortcuts};
+        use crate::key::Key;
+        use crate::orphans::shortcuts;
         let (_dir, root) = crate::dev::test::folder();
         let desktop = root.join("OneDrive/Schreibtisch");
         fs::create_dir_all(desktop.join("mehr")).unwrap();

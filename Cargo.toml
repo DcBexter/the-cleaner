@@ -37,10 +37,18 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # Aussehen, Einstellungen und Updates, für alle Programme gleich
 rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", branch = "dateikern", features = ["look", "settings", "update", "window", "files"] }
 # Terminal, the same as in Platzwart. crossterm comes with it: ratatui::crossterm
-ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+# The unstable part only says how many rows a wrapped text takes, so that a question shows its end.
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "unstable-rendered-line-info"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rfd = "0.18"
+# Local time and the language of the system. Both are in the tree already, by way of eframe and the core.
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+sys-locale = "0.3"
+
+[dev-dependencies]
+egui_kittest = "0.38"
+tempfile = "3"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = { version = "0.1", default-features = false }

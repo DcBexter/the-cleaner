@@ -1,0 +1,819 @@
+//! The window with sample data, operated like a person does: by what it says aloud, with keyboard and mouse. Nothing
+//! here reads or changes this computer.
+
+use super::*;
+use cleaner_core::finding::{Done, Open, Risk};
+use cleaner_core::text::Text;
+use eframe::egui::accesskit::Role;
+use egui_kittest::{Harness, kittest::NodeT, kittest::Queryable};
+use std::time::Instant;
+
+type Rig = Harness<'static, Option<App>>;
+
+fn rig(tab: Tab, size: [f32; 2]) -> Rig {
+    let draw = move |ui: &mut Ui, app: &mut Option<App>| {
+        let app = app.get_or_insert_with(|| {
+            let icon = egui::IconData { rgba: vec![0; 4], width: 1, height: 1 };
+            let mut app = App::new(ui.ctx(), Start { demo: true, ..Start::default() }, &icon);
+            app.go(ui.ctx(), tab);
+            app
+        });
+        app.frame(ui);
+    };
+    let setup = |ctx: &egui::Context| look::set_up(ctx, look::Density::Normal);
+    let mut rig = Harness::builder().with_size(size).with_context_setup(setup).build_ui_state(draw, None);
+    settle(&mut rig);
+    rig
+}
+
+/// Until every thread has answered and the picture stands still.
+fn settle(rig: &mut Rig) {
+    let since = Instant::now();
+    // a new dialog takes a picture to find its size, so once is not enough
+    let mut still = 0;
+    while still < 3 {
+        rig.run_steps(2);
+        let app = app(rig);
+        let loading = app.programs.loading()
+            || app.background.loading()
+            || app.speed.loading()
+            || app.history.loading()
+            || app.options.loading();
+        let working =
+            loading || app.clean.searching() || app.job.is_some() || app.asking.is_some() || app.leftovers.is_some();
+        still = if working || rig.ctx.has_requested_repaint() { 0 } else { still + 1 };
+        assert!(since.elapsed() < Duration::from_secs(20), "the window never comes to rest");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn app(rig: &mut Rig) -> &mut App {
+    rig.state_mut().as_mut().expect("drawn once")
+}
+
+fn press(rig: &mut Rig, key: Key) {
+    rig.key_press(key);
+    settle(rig);
+}
+
+fn click(rig: &mut Rig, role: Role, name: &str) {
+    rig.get_by_role_and_label(role, name).click();
+    settle(rig);
+}
+
+const ALL: [Tab; 6] = [Tab::Clean, Tab::Programs, Tab::Background, Tab::Speed, Tab::History, Tab::Settings];
+
+/// Whoever cannot see the window hears a name for everything that can be operated.
+#[test]
+fn everything_that_can_be_operated_has_a_name() {
+    for tab in ALL {
+        let rig = rig(tab, [1060.0, 700.0]);
+        let mut seen = 0;
+        for node in rig.root().children_recursive() {
+            let node = node.accesskit_node();
+            let operated = [Role::Button, Role::CheckBox, Role::RadioButton, Role::Row, Role::Switch, Role::Tab];
+            if operated.contains(&node.role()) || matches!(node.role(), Role::TextInput | Role::Link) {
+                let name = node.label().unwrap_or_default();
+                // the signs of the font are no words
+                let words = name.chars().any(|c| c.is_alphanumeric());
+                assert!(words && !name.chars().any(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)), "{tab:?}: {name:?}");
+                seen += 1;
+            }
+        }
+        assert!(seen > 8, "{tab:?}: {seen}");
+    }
+}
+
+/// Also in the smallest window, where German words are the longest.
+#[test]
+fn nothing_sticks_out_of_the_smallest_window() {
+    for tab in ALL {
+        let rig = rig(tab, [760.0, 520.0]);
+        for shape in &rig.output().shapes {
+            if let egui::Shape::Text(text) = &shape.shape {
+                let (rect, clip) = (text.visual_bounding_rect(), shape.clip_rect);
+                if rect.is_positive() && rect.intersects(clip) {
+                    let what = text.galley.text();
+                    assert!(rect.left() >= -0.5 && rect.right() <= 760.5, "{tab:?}: {what:?} {rect:?}");
+                    assert!(rect.right() <= clip.right() + 1.0, "{tab:?}: {what:?} is cut off, {rect:?} {clip:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_list_can_be_operated_with_the_keyboard() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    let first = app(&mut rig).clean.current().unwrap().finding.id.clone();
+    rig.get_all_by_role(Role::Row).next().unwrap().focus();
+    settle(&mut rig);
+    press(&mut rig, Key::ArrowDown);
+    let line = app(&mut rig).clean.current().unwrap();
+    let (second, ticked) = (line.finding.id.clone(), line.ticked);
+    assert_ne!(first, second);
+    press(&mut rig, Key::Space);
+    assert_eq!(app(&mut rig).clean.current().unwrap().ticked, !ticked);
+    assert_eq!(app(&mut rig).set.ticks.get(&second), Some(&!ticked), "remembered for the next time");
+    press(&mut rig, Key::Space);
+    assert!(app(&mut rig).set.ticks.is_empty(), "back to ours, so nothing to remember");
+    press(&mut rig, Key::ArrowUp);
+    assert_eq!(app(&mut rig).clean.current().unwrap().finding.id, first);
+    // the last row is a folded group; Enter opens it, and the rows below can be reached
+    press(&mut rig, Key::End);
+    assert!(app(&mut rig).clean.current().is_none());
+    press(&mut rig, Key::Enter);
+    press(&mut rig, Key::ArrowDown);
+    assert_eq!(app(&mut rig).clean.current().unwrap().finding.risk, Risk::Touchy);
+}
+
+/// Space does the same as the box, and touchy things have no box.
+#[test]
+fn space_on_a_group_ticks_nothing_touchy() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    let touchy = |rig: &mut Rig| {
+        let lines = &app(rig).clean.lines;
+        assert!(lines.iter().any(|line| line.finding.risk == Risk::Touchy && !line.finding.fresh));
+        lines.iter().filter(|line| line.finding.risk == Risk::Touchy && line.ticked).count()
+    };
+    rig.get_all_by_role(Role::Row).next().unwrap().focus();
+    settle(&mut rig);
+    press(&mut rig, Key::End);
+    press(&mut rig, Key::Space);
+    assert_eq!(touchy(&mut rig), 0);
+    assert!(app(&mut rig).set.ticks.is_empty());
+    // one row up is "costs something", and there it works
+    press(&mut rig, Key::ArrowUp);
+    press(&mut rig, Key::Space);
+    assert!(app(&mut rig).clean.lines.iter().any(|line| line.finding.risk == Risk::Costs && line.ticked));
+    assert!(touchy(&mut rig) == 0 && !app(&mut rig).set.ticks.is_empty());
+}
+
+/// The box of a group never ticks traces by the way, nor rules nobody has reviewed, and touchy things have no such box.
+#[test]
+fn a_whole_group_is_ticked_without_traces_and_new_rules() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    click(&mut rig, Role::CheckBox, "Sicher: alles auswählen");
+    for line in &app(&mut rig).clean.lines {
+        let finding = &line.finding;
+        let expected = finding.risk == Risk::Safe && finding.area != cleaner_core::Area::Traces && !finding.fresh;
+        assert_eq!(line.ticked, expected, "{}", finding.id);
+    }
+    click(&mut rig, Role::CheckBox, "Sicher: alles auswählen");
+    assert!(app(&mut rig).clean.lines.iter().all(|line| !line.ticked));
+    assert!(rig.query_by_label("Heikel: alles auswählen").is_none());
+}
+
+#[test]
+fn safe_things_go_without_a_question_and_the_rest_says_why_it_stayed() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    let before = app(&mut rig).clean.lines.len();
+    let button = say::clean_up(app(&mut rig).clean.chosen.bytes);
+    click(&mut rig, Role::Button, &button);
+    let app = app(&mut rig);
+    assert!(app.dialog.is_none());
+    let open: Vec<_> = app.clean.lines.iter().filter(|line| line.open.is_some()).collect();
+    assert_eq!(open.len(), 3, "the sample leaves open what needs administrator rights");
+    assert_eq!(before - app.clean.lines.len(), 20);
+    rig.get_by_label("3 Funde blieben offen, die Gründe stehen in der Liste.");
+}
+
+#[test]
+fn touchy_things_ask_first_and_enter_does_not_say_yes() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    app(&mut rig).clean.pick_for_picture(true);
+    settle(&mut rig);
+    let button = say::clean_up(app(&mut rig).clean.chosen.bytes);
+    for key in [Key::Enter, Key::Escape] {
+        click(&mut rig, Role::Button, &button);
+        rig.get_by_label("Installationsdateien älter als ein Jahr");
+        rig.get_by_label_contains("Lässt sich nicht zurückholen. Die Liste ist leer");
+        press(&mut rig, key);
+        assert!(app(&mut rig).dialog.is_none() && app(&mut rig).clean.lines.len() > 50, "{key:?}");
+    }
+    click(&mut rig, Role::Button, &button);
+    click(&mut rig, Role::Button, "Aufräumen");
+    assert!(app(&mut rig).clean.lines.len() < 50);
+}
+
+/// One question for all switches that need administrator rights.
+#[test]
+fn switches_with_administrator_rights_are_collected() {
+    let mut rig = rig(Tab::Background, [1060.0, 700.0]);
+    click(&mut rig, Role::Switch, "Suchindex");
+    assert_eq!(app(&mut rig).background.waiting().len(), 1);
+    rig.get_by_label("1 Änderung wartet auf Adminrechte");
+    // the explanation is about the same entry
+    rig.get_by_role_and_label(Role::Button, "Doch nicht");
+    click(&mut rig, Role::Switch, "Suchindex");
+    assert!(app(&mut rig).background.waiting().is_empty());
+    // without them it happens at once
+    click(&mut rig, Role::Switch, "Teams");
+    assert!(app(&mut rig).background.waiting().is_empty() && app(&mut rig).dialog.is_none());
+    rig.get_by_label("Teams, Autostart, Läuft, startet nicht von selbst, Kann aus");
+}
+
+#[test]
+fn a_program_is_removed_after_a_question_and_its_leftovers_after_another() {
+    let mut rig = rig(Tab::Programs, [1060.0, 700.0]);
+    let row = rig.get_by_label_contains("Musikbox, ");
+    row.click();
+    settle(&mut rig);
+    click(&mut rig, Role::Button, "Entfernen …");
+    rig.get_by_label("Musikbox entfernen?");
+    press(&mut rig, Key::Enter);
+    rig.get_by_label("Reste von Musikbox");
+    assert!(rig.query_by_label_contains("Musikbox, Musikbox").is_none(), "gone from the list");
+    // nothing touchy is ticked, so there is nothing to say yes to
+    press(&mut rig, Key::Enter);
+    rig.get_by_label("Reste von Musikbox");
+    click(&mut rig, Role::CheckBox, "Musikbox");
+    click(&mut rig, Role::Button, "Reste entfernen");
+    rig.get_by_label("Reste entfernt");
+}
+
+#[test]
+fn hidden_suggestions_can_be_brought_back() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    let id = app(&mut rig).clean.current().unwrap().finding.id.clone();
+    let count = app(&mut rig).clean.lines.len();
+    click(&mut rig, Role::Button, "Nicht mehr vorschlagen");
+    assert_eq!(app(&mut rig).clean.lines.len(), count - 1);
+    assert!(app(&mut rig).set.wanted().ignored.contains(&id) && app(&mut rig).clean.current().is_some());
+    click(&mut rig, Role::Tab, "Einstellungen");
+    click(&mut rig, Role::Button, "Wieder vorschlagen: wetterstation (Rust)");
+    assert!(app(&mut rig).set.ignored.is_empty() && app(&mut rig).look.hidden.is_empty());
+}
+
+/// What was found before knows nothing of the new site and would delete its cookies.
+#[test]
+fn a_new_site_starts_the_search_again() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    app(&mut rig).clean.pick_for_picture(true);
+    let ctx = rig.ctx.clone();
+    app(&mut rig).act(&ctx, Act::Sites(Box::new(|settings| settings.keep_sites.push("example.com".into()))));
+    assert!(app(&mut rig).clean.lines.is_empty() && app(&mut rig).clean.searching());
+}
+
+#[test]
+fn settings_that_cannot_be_read_or_saved_are_explained() {
+    let kept = problem_text(&Problem::Damaged { kept: "settings.damaged.json".into() }, Path::new(""));
+    assert!(kept.starts_with("Die Einstellungen waren beschädigt") && kept.contains("settings.damaged.json"));
+    // a folder can be read as a file on no system
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(matches!(Settings::load(folder), Err(Problem::Unreadable(_))));
+    let full = std::io::Error::new(std::io::ErrorKind::StorageFull, "voll");
+    let text = save_text(&full, Path::new("settings.json"));
+    assert!(text.contains("settings.json") && text.ends_with("voll"), "{text}");
+}
+
+/// The old file may have switched off what loads from the internet, and nobody can know that any more.
+#[test]
+fn damaged_settings_load_nothing_and_cookies_wait_for_the_list_of_sites() {
+    let dir = tempfile::tempdir().unwrap();
+    let made = tempfile::Builder::new().prefix("settings").suffix(".json").tempfile_in(dir.path()).unwrap();
+    let (mut damaged, file) = made.keep().unwrap();
+    std::io::Write::write_all(&mut damaged, br#"{"update_rules":false,"off":true,"keep_sites":["example.com""#)
+        .unwrap();
+    drop(damaged);
+    let (set, look, problem) = opened(Settings::load(&file));
+    assert!(matches!(problem, Some(Problem::Damaged { .. })) && set.keep_sites_lost);
+    assert!(!set.update_rules && look.update.off);
+    assert_eq!(fetch::rules_if_due(&PROGRAM, set.update_rules), None);
+
+    let mut rig = rig(Tab::Clean, [760.0, 520.0]);
+    let ctx = rig.ctx.clone();
+    let app_now = app(&mut rig);
+    (app_now.set, app_now.look, app_now.new_file) = (set, look, true);
+    app_now.saver = Some(Saver::new(&ctx, file.clone()));
+    settle(&mut rig);
+    click(&mut rig, Role::Link, "Seiten eintragen");
+    // another change first: the new file does not start with the defaults
+    app(&mut rig).act(&ctx, Act::Set(Box::new(|settings| settings.log = false)));
+    app(&mut rig).saver = Some(Saver::new(&ctx, file.clone()));
+    let saved = Settings::load(&file).unwrap();
+    assert!(!saved.log && !saved.update_rules && saved.extra::<Look>().update.off && saved.keep_sites_lost);
+
+    click(&mut rig, Role::Button, "Es gibt keine solchen Seiten");
+    assert!(!app(&mut rig).set.wanted().keep.lost);
+    app(&mut rig).go(&ctx, Tab::Clean);
+    settle(&mut rig);
+    assert!(rig.query_by_role_and_label(Role::Link, "Seiten eintragen").is_none());
+    app(&mut rig).saver = None;
+    assert!(!Settings::load(&file).unwrap().keep_sites_lost);
+
+    // a file that is only locked is still there with all it says
+    let (set, look, problem) = opened(Settings::load(dir.path()));
+    assert!(matches!(problem, Some(Problem::Unreadable(_))));
+    assert!(set.keep_sites_lost && !set.update_rules && look.update.off);
+}
+
+/// Work that only ends when somebody calls it off.
+fn hang(rig: &mut Rig, doing: Doing, names: &[&str]) {
+    let stream = Stream::once(&rig.ctx, |progress| {
+        while !progress.cancelled() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Report::default()
+    });
+    let about = |id: &&str| ((*id).to_owned(), About { name: (*id).to_owned(), back: WayBack::None });
+    app(rig).job = Some(Job { stream, doing, about: names.iter().map(about).collect() });
+}
+
+/// Long enough for the line that says what goes on.
+fn wait_for_busy(rig: &mut Rig) {
+    rig.run_steps(2);
+    std::thread::sleep(SOON);
+    rig.run_steps(2);
+}
+
+#[test]
+fn whatever_goes_on_is_named_on_every_tab() {
+    let mut rig = rig(Tab::Programs, [760.0, 520.0]);
+    let program = cleaner_core::demo::programs().into_iter().find(|p| p.title == "Musikbox").unwrap();
+    hang(&mut rig, Doing::Remove(program), &["Musikbox"]);
+    rig.run_steps(2);
+    assert!(rig.query_by_label("Musikbox wird entfernt …").is_none(), "a line that flashes up only distracts");
+    wait_for_busy(&mut rig);
+    let ctx = rig.ctx.clone();
+    for tab in ALL {
+        app(&mut rig).go(&ctx, tab);
+        rig.run_steps(2);
+        rig.get_by_label("Musikbox wird entfernt …");
+        assert!(rig.query_by_role_and_label(Role::Button, "Abbrechen").is_none(), "half removed is worst");
+    }
+    let since = Instant::now().checked_sub(LONG + SOON).expect("this computer runs for longer");
+    app(&mut rig).busy.as_mut().unwrap().1 = since;
+    rig.run_steps(2);
+    rig.get_by_label("Es dauert noch.");
+
+    hang(&mut rig, Doing::Clean, &["own:temp"]);
+    app(&mut rig).go(&ctx, Tab::Speed);
+    wait_for_busy(&mut rig);
+    rig.get_by_label("Räumt auf …");
+    // there it stands at the top, with the same words when it takes long
+    app(&mut rig).go(&ctx, Tab::Clean);
+    rig.run_steps(2);
+    rig.get_by_label("Räumt auf …");
+    assert!(rig.query_by_label("Es dauert noch.").is_none());
+    for tab in [Tab::Clean, Tab::Speed] {
+        app(&mut rig).go(&ctx, tab);
+        app(&mut rig).busy.as_mut().unwrap().1 = since;
+        rig.run_steps(2);
+        rig.get_by_label("Es dauert noch.");
+        assert!(rig.query_all_by_role_and_label(Role::Button, "Abbrechen").count() == 1);
+    }
+    let hint = Text::same("Der Befehl dauert noch");
+    assert_eq!(still(Some(&hint), SOON), "Der Befehl dauert noch");
+    assert_eq!((still(None, SOON), still(Some(&hint), LONG + SOON)), (String::new(), "Es dauert noch.".into()));
+    app(&mut rig).closing = true;
+    wait_for_busy(&mut rig);
+    rig.get_by_label("Schließt, sobald der letzte Schritt fertig ist …");
+    app(&mut rig).closing = false;
+    rig.run_steps(1);
+    wait_for_busy(&mut rig);
+    click(&mut rig, Role::Button, "Abbrechen");
+    assert!(app(&mut rig).job.is_none() && rig.query_by_label("Räumt auf …").is_none());
+}
+
+/// A search that brings these findings and then goes on for ever, or crashes.
+fn search_for(rig: &mut Rig, findings: Vec<Finding>, crash: bool) {
+    let stream = Stream::start(&rig.ctx, move |progress, found| {
+        findings.into_iter().for_each(|finding| found(crate::world::Found { finding, running: None }));
+        assert!(!crash, "on purpose");
+        while !progress.cancelled() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    app(rig).clean.begin(stream, false);
+    // until the last finding is here
+    for _ in 0..100 {
+        rig.run_steps(1);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_search_that_did_not_get_to_its_end_never_says_everything_is_tidy() {
+    let mut rig = rig(Tab::Clean, [760.0, 520.0]);
+    let some: Vec<_> = cleaner_core::demo::findings().into_iter().take(3).collect();
+    for (findings, crash) in [(Vec::new(), false), (some.clone(), false), (Vec::new(), true), (some, true)] {
+        let empty = findings.is_empty();
+        search_for(&mut rig, findings, crash);
+        if !crash {
+            click(&mut rig, Role::Button, "Suche anhalten");
+        }
+        settle(&mut rig);
+        assert!(rig.query_by_label("Hier ist alles aufgeräumt").is_none());
+        if !empty {
+            rig.get_by_label("Bisher können 4,3 GB gefahrlos weg");
+            rig.get_by_label_contains("es kann noch mehr geben.");
+        }
+        click(&mut rig, Role::Link, "Weiter suchen");
+        assert!(app(&mut rig).clean.lines.len() > 50 && rig.query_by_label_contains("Bisher").is_none());
+    }
+    // only a whole search may say so
+    app(&mut rig).clean.lines.clear();
+    app(&mut rig).clean.touch();
+    settle(&mut rig);
+    rig.get_by_label("Hier ist alles aufgeräumt");
+}
+
+/// Whoever cleans before the search is over gets the rest found afterwards, and still sees what came of the cleaning.
+#[test]
+fn the_search_starts_again_after_a_cleaning_in_the_middle_of_it() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    let all = cleaner_core::demo::findings();
+    let few = all.into_iter().filter(|f| ["own:temp", "own:setup-logs"].contains(&&*f.id)).collect();
+    search_for(&mut rig, few, false);
+    let ctx = rig.ctx.clone();
+    app(&mut rig).act(&ctx, Act::Clean);
+    settle(&mut rig);
+    let clean = &app(&mut rig).clean;
+    assert!(clean.lines.len() > 50, "the sample data is found again");
+    let open: Vec<_> = clean.lines.iter().filter(|line| line.open.is_some()).map(|line| &*line.finding.id).collect();
+    assert_eq!(open, ["own:setup-logs"], "it still says why it stayed");
+    rig.get_by_label("3,2 GB sind frei geworden");
+}
+
+#[test]
+fn no_search_starts_while_something_is_being_changed() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    let ctx = rig.ctx.clone();
+    let wishes: [fn() -> Act; 3] =
+        [|| Act::Search, || Act::Suggest("own:temp".into()), || Act::Sites(Box::new(|set| set.keep_sites.clear()))];
+    for wish in wishes {
+        hang(&mut rig, Doing::Leftovers, &["x"]);
+        app(&mut rig).act(&ctx, wish());
+        assert!(!app(&mut rig).clean.searching(), "a folder cannot be measured and deleted at the same time");
+        app(&mut rig).act(&ctx, Act::CancelJob);
+        settle(&mut rig);
+        assert!(!app(&mut rig).search_later, "it was made up for");
+    }
+}
+
+#[test]
+fn what_lies_in_the_recycle_bin_is_not_called_free() {
+    let mut rig = rig(Tab::Clean, [760.0, 520.0]);
+    for line in &mut app(&mut rig).clean.lines {
+        line.ticked = ["own:temp", "winapp2:Kastanie Foto *#cache"].contains(&&*line.finding.id);
+    }
+    app(&mut rig).clean.touch();
+    settle(&mut rig);
+    click(&mut rig, Role::Button, "3,9 GB aufräumen");
+    rig.get_by_label("3,2 GB sind frei geworden");
+    rig.get_by_label("625,0 MB liegen noch im Papierkorb.");
+    rig.get_by_role_and_label(Role::Link, "Papierkorb öffnen");
+    let only_bin = Freed { free: 0, bin: 5 << 20 };
+    assert_eq!(only_bin.head().as_deref(), Some("5,0 MB im Papierkorb"));
+    assert_eq!(only_bin.bin_note().as_deref(), Some("Der Platz wird frei, sobald er leer ist."));
+    assert_eq!((Freed::default().head(), Freed { free: 5, bin: 0 }.bin_note()), (None, None));
+}
+
+/// A rule nobody has reviewed promises nothing, and what the button leaves out is said.
+#[test]
+fn the_large_number_only_counts_what_is_reviewed() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    let safe = |fresh: bool| {
+        let all = cleaner_core::demo::findings();
+        all.iter().filter(|f| f.risk == Risk::Safe && f.fresh == fresh).map(|f| f.bytes).sum::<u64>()
+    };
+    assert!(safe(true) > 0);
+    rig.get_by_label(&format!("{} können gefahrlos weg", say::bytes(safe(false))));
+    let chosen = app(&mut rig).clean.chosen.bytes;
+    rig.get_by_label(&format!("{} Sicheres ist nicht dabei", say::bytes(safe(false) - chosen)));
+}
+
+#[test]
+fn a_search_without_a_match_says_so() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    rig.get_by_role_and_label(Role::TextInput, "Suchen").focus();
+    rig.run_steps(1);
+    rig.get_by_role_and_label(Role::TextInput, "Suchen").type_text("xyzxyz");
+    settle(&mut rig);
+    rig.get_by_label("Nichts gefunden");
+    assert!(rig.query_by_label_contains("Eine Zeile anklicken").is_none());
+    click(&mut rig, Role::Link, "Alles zeigen");
+    assert!(rig.query_by_label("Nichts gefunden").is_none() && app(&mut rig).clean.current().is_some());
+}
+
+/// One entry of a finding can be hidden for good, the rest stays.
+#[test]
+fn a_single_part_can_be_left_out() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    let mut only = cleaner_core::demo::findings();
+    only.retain(|finding| finding.id == "orphan:links");
+    let part = only[0].parts[0].clone();
+    search_for(&mut rig, only, false);
+    app(&mut rig).clean.stop();
+    settle(&mut rig);
+    click(&mut rig, Role::Button, &format!("Nicht mehr vorschlagen: {}", part.name));
+    let line = &app(&mut rig).clean.lines[0];
+    assert_eq!((line.finding.parts.len(), line.finding.count), (2, 6));
+    assert!(app(&mut rig).set.wanted().ignored.contains(&part.id));
+    let hidden = app(&mut rig).look.hidden[&part.id].clone();
+    assert_eq!(hidden, format!("Verknüpfungen ins Leere: {}", part.name));
+}
+
+#[test]
+fn the_entries_of_a_run_can_be_read_with_the_keyboard() {
+    let mut rig = rig(Tab::History, [760.0, 520.0]);
+    let entries: Vec<_> = rig
+        .get_all_by_role(Role::Row)
+        .filter(|row| row.accesskit_node().label().is_some_and(|label| !label.contains("Heute, ")))
+        .map(|row| row.accesskit_node().label().unwrap())
+        .filter(|label| label.contains("Verknüpfungen ins Leere"))
+        .collect();
+    assert_eq!(entries.len(), 1, "what can come back stands first: {entries:?}");
+    assert!(entries[0].contains("lässt sich zurückholen"));
+    rig.get_by_label(&entries[0]).focus();
+    settle(&mut rig);
+    for _ in 0..3 {
+        press(&mut rig, Key::ArrowDown);
+    }
+    let fourth = rig.get_all_by_role(Role::Row).find(|row| row.accesskit_node().is_focused());
+    let label = fourth.expect("the keyboard is still in the list").accesskit_node().label().unwrap();
+    assert!(label.starts_with("npm, ") && label.contains("endgültig weg"), "{label}");
+}
+
+/// After an undoing that only worked for some, and with entries that have lost their name.
+#[test]
+fn every_entry_says_what_became_of_it_and_never_an_id() {
+    let mut rig = rig(Tab::History, [1060.0, 700.0]);
+    let mut run = cleaner_core::demo::runs().remove(0);
+    let sample = run.entries.iter().find(|entry| entry.undoable > 0).unwrap().clone();
+    let entry = |finding: &str, title: &str, undoable| Entry {
+        finding: finding.into(),
+        title: Text::same(title),
+        path: String::new(),
+        bytes: 0,
+        count: 3,
+        undoable,
+        ..sample.clone()
+    };
+    run.entries = vec![
+        entry("orphan:a", "Ganz zurück", 0),
+        entry("orphan:b", "Noch alles", 3),
+        entry("orphan:c", "Nur zum Teil", 2),
+        Entry { backup: None, ..entry("orphan:d", "War schon so", 0) },
+        entry("orphan:links", "", 0),
+        entry("orphan:nobody-knows", "", 0),
+    ];
+    run.undoable = 5;
+    let ctx = rig.ctx.clone();
+    app(&mut rig).history.begin(Stream::once(&ctx, move |_| vec![run]));
+    settle(&mut rig);
+    for says in [
+        "Ganz zurück, 3 Einträge, zurückgeholt, ",
+        "Noch alles, 3 Einträge, lässt sich zurückholen, ",
+        "Nur zum Teil, 3 Einträge, 2 von 3 zurückholbar, ",
+        "War schon so, 3 Einträge, , ",
+        "Verknüpfungen ins Leere, 3 Einträge, zurückgeholt, ",
+        "Eine Änderung, 3 Einträge, zurückgeholt, ",
+    ] {
+        rig.get_by_role_and_label(Role::Row, says);
+    }
+    assert!(rig.query_by_label_contains("orphan:").is_none());
+
+    // the same for what is hidden: the finding may still be in the list
+    let ids = ["orphan:links", "own:nobody-knows"];
+    app(&mut rig).set.ignored.extend(ids.map(String::from));
+    app(&mut rig).go(&ctx, Tab::Settings);
+    settle(&mut rig);
+    rig.get_by_label("Wieder vorschlagen: Verknüpfungen ins Leere");
+    rig.get_by_label("Wieder vorschlagen: Ein Vorschlag ohne Namen");
+    assert!(ids.iter().all(|id| rig.query_by_label_contains(id).is_none()));
+}
+
+#[test]
+fn undoing_names_what_comes_back_and_never_an_id() {
+    let mut rig = rig(Tab::History, [1060.0, 700.0]);
+    click(&mut rig, Role::Button, "7 Änderungen zurückholen");
+    rig.get_by_label("7 Änderungen zurückgeholt");
+    rig.get_by_label_contains("Gelöschte Dateien aus diesem Lauf kommen damit nicht zurück.");
+    press(&mut rig, Key::Enter);
+
+    let ctx = rig.ctx.clone();
+    let run = cleaner_core::demo::runs().remove(0);
+    let app = app(&mut rig);
+    app.act(&ctx, Act::Undo(run.run));
+    let job = app.job.take().unwrap();
+    let why = || Text::same("Zugriff verweigert");
+    let open = ["orphan:links", "orphan:unknown", &*run.run.to_string()].map(|id| Open { id: id.into(), why: why() });
+    let done = vec![Done { id: "orphan:links".into(), bytes: 0, count: 1 }];
+    app.finished(&ctx, job, Some(Report { run: run.run, done, open: open.into() }));
+    settle(&mut rig);
+    for name in ["Verknüpfungen ins Leere", "Eine Änderung", "Heute, 10:00"] {
+        assert!(rig.query_all_by_label(name).next().is_some(), "{name}");
+    }
+    assert!(rig.query_by_label_contains("orphan:").is_none());
+}
+
+/// With administrator rights there is a shield, and the history of both goes in one step that does not hold up the
+/// window.
+#[test]
+fn runs_with_administrator_rights_are_undone_and_cleared_with_them() {
+    let mut rig = rig(Tab::History, [1060.0, 700.0]);
+    let mut runs = cleaner_core::demo::runs();
+    runs[0].admin = true;
+    let ctx = rig.ctx.clone();
+    app(&mut rig).history.begin(Stream::once(&ctx, move |_| runs));
+    settle(&mut rig);
+    assert!(app(&mut rig).history.has_admin());
+    app(&mut rig).act(&ctx, Act::AskClear);
+    settle(&mut rig);
+    assert!(matches!(app(&mut rig).dialog, Some(Dialog::Clear { admin: true })));
+    app(&mut rig).dialog = None;
+    // what stays is named
+    let about = |name: &str| About { name: name.into(), back: WayBack::None };
+    let about = HashMap::from([(work::ADMIN_RUNS.to_owned(), about("Läufe mit Adminrechten"))]);
+    let stream = Stream::once(&ctx, |_| Report::default());
+    let open = vec![Open { id: work::ADMIN_RUNS.into(), why: Text::same("Keine Adminrechte bekommen") }];
+    let job = Job { stream, doing: Doing::Clear, about };
+    app(&mut rig).finished(&ctx, job, Some(Report { open, ..Report::default() }));
+    settle(&mut rig);
+    rig.get_by_label("Der Verlauf ist nicht ganz leer");
+    rig.get_by_label("Läufe mit Adminrechten");
+}
+
+/// Everywhere the keyboard can be there is a frame that can be seen.
+#[test]
+fn a_tab_with_the_keyboard_has_a_frame() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    let frames = |rig: &Rig| {
+        let accent = pal_of_test(rig);
+        let framed = |shape: &egui::Shape| matches!(shape, egui::Shape::Rect(r) if r.stroke.width >= 1.5 && r.stroke.color == accent);
+        rig.output().shapes.iter().filter(|shape| framed(&shape.shape)).count()
+    };
+    let before = frames(&rig);
+    rig.get_by_role_and_label(Role::Tab, "Tempo").focus();
+    settle(&mut rig);
+    assert_eq!(frames(&rig), before + 1);
+}
+
+fn pal_of_test(rig: &Rig) -> egui::Color32 {
+    look::pal_of(rig.ctx.theme()).accent
+}
+
+/// In the smallest window an explanation is longer than its place. It is a stop for the Tab key then.
+#[test]
+fn a_long_explanation_can_be_read_with_the_keyboard() {
+    let mut rig = rig(Tab::Background, [760.0, 520.0]);
+    let place = |rig: &Rig| rig.get_by_label("Woher").rect().top();
+    let before = place(&rig);
+    rig.get_by_role_and_label(Role::Group, "Erklärung").focus();
+    settle(&mut rig);
+    press(&mut rig, Key::ArrowDown);
+    assert!(place(&rig) < before, "{before}");
+    press(&mut rig, Key::ArrowUp);
+    assert_eq!(place(&rig), before);
+}
+
+/// 5,000 findings, all of them unfolded: a picture, and one after something has changed. The goal is 4 ms with
+/// optimisations; tests run without them and on busy computers, so the limit is wider there.
+#[test]
+fn five_thousand_findings_are_drawn_in_time() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    let samples = cleaner_core::demo::findings();
+    let clean = &mut app(&mut rig).clean;
+    clean.lines = (0..5000)
+        .map(|n| {
+            let mut finding = samples[n % samples.len()].clone();
+            finding.id = format!("{}:{n}", finding.id);
+            finding.bytes += n as u64;
+            clean::Line { ticked: finding.ticked, finding, running: None, open: None }
+        })
+        .collect();
+    clean.unfold();
+    rig.run_steps(3);
+    let mut times: Vec<[f64; 2]> = (0..41)
+        .map(|_| {
+            let mut time = || {
+                let since = Instant::now();
+                rig.run_steps(1);
+                since.elapsed().as_secs_f64() * 1000.0
+            };
+            let still = time();
+            app(&mut rig).clean.touch();
+            let since = Instant::now();
+            rig.run_steps(1);
+            [still, since.elapsed().as_secs_f64() * 1000.0]
+        })
+        .collect();
+    let mut median = |which: usize| {
+        times.sort_by(|a, b| a[which].total_cmp(&b[which]));
+        times[times.len() / 2][which]
+    };
+    let (still, changed) = (median(0), median(1));
+    println!("5,000 findings: {still:.2} ms a picture, {changed:.2} ms after a change");
+    let limit = if cfg!(debug_assertions) { 40.0 } else { 4.0 };
+    assert!(still < limit && changed < limit, "{still:.2} ms, {changed:.2} ms");
+}
+
+/// Until this is so, with everything real behind the window.
+fn until(rig: &mut Rig, what: &str, done: impl Fn(&App) -> bool) {
+    let since = Instant::now();
+    while !done(app(rig)) {
+        assert!(since.elapsed() < Duration::from_mins(5), "waited too long for: {what}");
+        std::thread::sleep(Duration::from_millis(5));
+        rig.run_steps(1);
+    }
+    rig.run_steps(3);
+}
+
+/// From the click to the file that is gone, to the entry that comes back and to the empty history, with nothing of the
+/// sample data. Only on the throwaway machines of GitHub.
+#[test]
+fn system_the_window_searches_cleans_undoes_and_forgets() {
+    use std::io::Write;
+    if std::env::var_os("CLEANER_SYSTEM_TESTS").is_none() {
+        return;
+    }
+    // the file belongs to the first, the entry in the registry to the second
+    const OURS: &[&str] =
+        if cfg!(windows) { &["own:directx-shader-cache", "orphan:app-paths:all"] } else { &["own:linux-thumbnails"] };
+    let folder = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let place = if cfg!(windows) {
+        folder("LOCALAPPDATA").unwrap().join("D3DSCache")
+    } else {
+        let cache = folder("XDG_CACHE_HOME").or_else(|| Some(folder("HOME")?.join(".cache")));
+        cache.unwrap().join("thumbnails")
+    };
+    std::fs::create_dir_all(&place).unwrap();
+    let name = tempfile::Builder::new().prefix("Cleaner Test").suffix(".dmp").tempfile_in(&place);
+    let (mut file, path) = name.unwrap().keep().unwrap();
+    file.write_all(&[7; 5 << 20]).unwrap();
+    drop(file);
+    if cfg!(windows) {
+        let key = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\cleaner-test.exe";
+        let add = ["add", key, "/ve", "/d", r"C:\CleanerTestGone\app.exe", "/f"];
+        let limits = run::Limits { timeout: Duration::from_secs(20), max_output: 1000 };
+        let reg = Path::new(r"C:\Windows\System32\reg.exe");
+        assert!(run::run(reg, &add, limits, &false.into()).unwrap().success());
+    }
+    // nothing from the internet in between
+    Settings::change(&Settings::file().unwrap(), |settings| {
+        settings.update_rules = false;
+        settings
+            .set_extra(&Look { update: update::Settings { off: true, ..Default::default() }, ..Default::default() });
+    })
+    .unwrap();
+
+    let draw = |ui: &mut Ui, app: &mut Option<App>| {
+        let icon = egui::IconData { rgba: vec![0; 4], width: 1, height: 1 };
+        app.get_or_insert_with(|| App::new(ui.ctx(), Start::default(), &icon)).frame(ui);
+    };
+    let setup = |ctx: &egui::Context| look::set_up(ctx, look::Density::Normal);
+    let mut rig: Rig =
+        Harness::builder().with_size([1060.0, 700.0]).with_context_setup(setup).build_ui_state(draw, None);
+    let planted = |app: &App| {
+        let ids = app.clean.lines.iter().map(|line| line.finding.id.clone());
+        let mut ids: Vec<_> = ids.filter(|id| OURS.contains(&&**id)).collect();
+        ids.sort_by_key(|id| OURS.iter().position(|ours| ours == id));
+        ids
+    };
+    until(&mut rig, "the search", |app| !app.clean.searching());
+    let ours = planted(app(&mut rig));
+    assert_eq!(ours, OURS);
+    for line in &mut app(&mut rig).clean.lines {
+        line.ticked = ours.contains(&line.finding.id);
+    }
+    app(&mut rig).clean.touch();
+    rig.run_steps(3);
+
+    let button = say::clean_up(app(&mut rig).clean.chosen.bytes);
+    rig.get_by_role_and_label(Role::Button, &button).click();
+    rig.run_steps(3);
+    if cfg!(windows) {
+        // an entry without its program is touchy, so there is a question
+        rig.get_by_role_and_label(Role::Button, "Aufräumen").click();
+        rig.run_steps(3);
+    }
+    until(&mut rig, "the cleaning", |app| app.job.is_none());
+    let stayed: Vec<_> = app(&mut rig).clean.lines.iter().filter_map(|line| line.open.clone()).collect();
+    assert!(!path.exists() && planted(app(&mut rig)).is_empty(), "{stayed:?}");
+    rig.get_by_label_contains("sind frei geworden");
+
+    let ctx = rig.ctx.clone();
+    app(&mut rig).go(&ctx, Tab::History);
+    until(&mut rig, "the history", |app| !app.history.loading());
+    if cfg!(windows) {
+        rig.get_by_role_and_label(Role::Button, "1 Änderung zurückholen").click();
+        rig.run_steps(3);
+        until(&mut rig, "undoing and the search after it", |app| app.job.is_none() && !app.clean.searching());
+        rig.get_by_label("1 Änderung zurückgeholt");
+        assert_eq!(planted(app(&mut rig)), OURS[1..], "it is there again, and the file is not");
+        app(&mut rig).dialog = None;
+        rig.run_steps(3);
+    }
+    until(&mut rig, "the history", |app| !app.history.loading());
+    rig.get_by_role_and_label(Role::Button, "Verlauf leeren …").click();
+    rig.run_steps(3);
+    rig.get_by_role_and_label(Role::Button, "Leeren").click();
+    rig.run_steps(3);
+    until(&mut rig, "the empty history", |app| app.job.is_none() && !app.history.loading());
+    // Other tests may have left runs of the administrators. Without their rights those stay, and the window says so.
+    let left = crate::world::journal(true).unwrap().runs();
+    assert!(left.iter().all(|run| run.admin && !cleaner_core::context::is_elevated()));
+    rig.get_by_label(if left.is_empty() { "Noch nichts aufgeräumt" } else { "Der Verlauf ist nicht ganz leer" });
+}
