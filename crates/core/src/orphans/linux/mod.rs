@@ -30,8 +30,10 @@ struct Hit {
     labels: Vec<String>,
     /// `None`: only shown.
     change: Option<Change>,
-    /// Outside of the profile. Needs administrator rights, and a package may own it.
-    file: Option<String>,
+    /// Outside of the profile, so it needs administrator rights.
+    admin: bool,
+    /// When a package owns one of these, the entry stays: its own file and those it only makes sense with.
+    files: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,7 +155,7 @@ impl Kind {
         hits.sort_by(|a, b| a.labels.cmp(&b.labels));
         let (id, title, what, after) = self.texts();
         // cron is only shown, so it needs no rights and there is only one finding.
-        let admin = hits.first()?.file.is_some() && self != Self::Cron;
+        let admin = hits.first()?.admin && self != Self::Cron;
         let (id, title) = if admin {
             let title = t(&format!("{} (alle Benutzer)", title.de), &format!("{} (all users)", title.en));
             (format!("{id}:all"), title)
@@ -203,26 +205,30 @@ fn search(host: &Host, found: &Found) {
             .map(|search| {
                 scope.spawn(move || {
                     // cron is one finding for both, so it has to wait.
-                    let later = |hit: &Hit| hit.file.is_some() || hit.kind == Kind::Cron;
-                    let (computer, user) = search(host).into_iter().partition(later);
-                    report(user, found);
-                    computer
+                    let later = |hit: &Hit| !hit.files.is_empty() || hit.kind == Kind::Cron;
+                    let (asked, sure) = search(host).into_iter().partition(later);
+                    report(sure, found);
+                    asked
                 })
             })
             .collect();
         // One that crashes keeps what it has reported, the others go on.
         let mut hits: Vec<Hit> = searches.into_iter().flat_map(|s| s.join().unwrap_or_default()).collect();
-        let files: Vec<&str> = hits.iter().filter_map(|hit| hit.file.as_deref()).collect();
+        let files: Vec<&str> = hits.iter().flat_map(|hit| &hit.files).map(String::as_str).collect();
         let owned = packages::owned(host, &files);
-        hits.retain(|hit| hit.file.as_ref().is_none_or(|file| !owned.contains(file)));
+        hits.retain(|hit| !hit.files.iter().any(|file| owned.contains(file)));
         report(hits, found);
     });
 }
 
 fn report(mut hits: Vec<Hit>, found: &Found) {
     for kind in KINDS {
-        let (these, rest) = hits.into_iter().partition(|hit| hit.kind == kind);
-        hits = rest;
-        kind.finding(these).into_iter().for_each(found);
+        for admin in [false, true] {
+            // cron is one finding for both.
+            let is_this = |hit: &Hit| hit.kind == kind && (hit.admin == admin || kind == Kind::Cron);
+            let (these, rest) = hits.into_iter().partition(is_this);
+            hits = rest;
+            kind.finding(these).into_iter().for_each(found);
+        }
     }
 }

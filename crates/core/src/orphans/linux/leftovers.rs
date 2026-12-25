@@ -169,7 +169,8 @@ pub(super) fn cron(host: &Host) -> Vec<Hit> {
                     kind: Kind::Cron,
                     labels: vec![format!("{place}: {}", program.join(" "))],
                     change: None,
-                    file: file.map(str::to_owned),
+                    admin: false,
+                    files: file.map(str::to_owned).into_iter().collect(),
                 });
             }
         }
@@ -193,7 +194,7 @@ pub(super) fn cron(host: &Host) -> Vec<Hit> {
             let path = format!("{folder}/{}", link.name);
             if host.look(&path) == Presence::Missing {
                 let label = format!("{path} -> {}", host.link(&path).unwrap_or_default());
-                hits.push(Hit { kind: Kind::Cron, labels: vec![label], change: None, file: Some(path) });
+                hits.push(Hit { kind: Kind::Cron, labels: vec![label], change: None, admin: false, files: vec![path] });
             }
         }
     }

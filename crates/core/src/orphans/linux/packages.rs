@@ -23,19 +23,31 @@ pub(super) fn call(program: &str, args: &[&str]) -> Option<String> {
 
 struct Manager {
     program: &'static str,
+    /// Its answer is a path on every line. Everything else in it is a message.
+    only_paths: bool,
     args: fn(&[String]) -> Vec<String>,
 }
 
 const MANAGERS: &[Manager] = &[
-    Manager { program: "/usr/bin/dpkg-query", args: |files| with(&["-S", "--"], files.iter().map(|f| literal(f))) },
-    // All files of the owners: the sentence about a file without one is on the same output and translated.
+    Manager {
+        program: "/usr/bin/dpkg-query",
+        only_paths: false,
+        args: |files| with(&["-S", "--"], files.iter().map(|f| literal(f))),
+    },
+    // All files of the owners. That a file has none is a translated sentence on the same output.
     Manager {
         program: "/usr/bin/rpm",
+        only_paths: true,
         args: |files| with(&["-qf", "--qf", "[%{FILENAMES}\\n]", "--"], files.iter().cloned()),
     },
-    Manager { program: "/usr/bin/pacman", args: |files| with(&["-Qo", "--"], files.iter().cloned()) },
+    Manager {
+        program: "/usr/bin/pacman",
+        only_paths: false,
+        args: |files| with(&["-Qo", "--"], files.iter().cloned()),
+    },
     Manager {
         program: "/usr/bin/xbps-query",
+        only_paths: false,
         args: |files| {
             let any: Vec<_> = files.iter().map(|file| regex(file)).collect();
             with(&["--regex", "-o"], std::iter::once(format!("^({})$", any.join("|"))))
@@ -80,7 +92,11 @@ pub(super) fn owned(host: &Host, files: &[&str]) -> HashSet<String> {
         // damaged, and its "belongs to nobody" is worth nothing.
         let args = (manager.args)(&[asked.as_slice(), &[manager.program.to_owned()]].concat());
         let args: Vec<_> = args.iter().map(String::as_str).collect();
-        match (host.call)(manager.program, &args) {
+        let answer = (host.call)(manager.program, &args).map(|answer| match manager.only_paths {
+            true => answer.lines().filter(|line| args.contains(line)).collect::<Vec<_>>().join("\n"),
+            false => answer,
+        });
+        match answer {
             Some(answer) if answer.contains(manager.program) => answers.push(answer),
             Some(_) => {}
             None => return all(),

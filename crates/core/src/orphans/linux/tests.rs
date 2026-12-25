@@ -281,9 +281,23 @@ fn what_belongs_to_a_package_stays_and_is_asked_once() {
     let found = linux.find();
     let ids: Vec<_> = found.iter().map(|finding| (finding.id.as_str(), finding.count)).collect();
     assert_eq!(ids, [("orphan:starters:all", 1), ("orphan:units:all", 1)]);
-    let calls = linux.calls.lock().unwrap();
+    let calls = std::mem::take(&mut *linux.calls.lock().unwrap());
     assert_eq!(calls.len(), 1, "one call for everything");
     assert!(calls[0].1.contains(&"/lib/systemd/system/mine.service".to_owned()));
+
+    // What starts a unit of a package stays with it, wherever it lies.
+    linux.file("/etc/systemd/system/theirs.timer", "[Timer]\nOnCalendar=daily\n");
+    linux.file("/usr/lib/systemd/user/theirs.service", &service("/opt/gone/app"));
+    linux.answers[0].1 += "pkg: /usr/lib/systemd/user/theirs.service\n";
+    if linux.link("/etc/systemd/system/a.target.wants/theirs.service", "/usr/lib/systemd/system/theirs.service") {
+        linux.link(
+            "/home/me/.config/systemd/user/a.target.wants/theirs.service",
+            "/usr/lib/systemd/user/theirs.service",
+        );
+    }
+    let found = linux.find();
+    let ids: Vec<_> = found.iter().map(|finding| (finding.id.as_str(), finding.count)).collect();
+    assert_eq!(ids, [("orphan:starters:all", 1), ("orphan:units:all", 1)]);
 }
 
 #[test]
@@ -298,7 +312,7 @@ fn without_a_clear_answer_from_the_package_manager_nothing_of_the_system_goes() 
     let mut linux = Linux::new();
     linux.file("/usr/share/applications/mine.desktop", &starter("/opt/gone/app", ""));
     linux.file("/usr/bin/rpm", "");
-    linux.answers.push(("/usr/bin/rpm", "file /usr/bin is not owned by any package\n".into()));
+    linux.answers.push(("/usr/bin/rpm", "file /usr/bin/rpm is not owned by any package\n".into()));
     assert_eq!(linux.find().len(), 1);
 }
 

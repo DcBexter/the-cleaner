@@ -19,7 +19,8 @@ pub(super) fn commands(host: &Host) -> Vec<Hit> {
                 kind: Kind::Commands,
                 labels: vec![label],
                 change: Some(host.away(&path, computer)),
-                file: computer.then_some(path),
+                admin: computer,
+                files: computer.then_some(path).into_iter().collect(),
             });
         }
     }
@@ -60,7 +61,13 @@ fn in_file(host: &Host, home: &str, path: &str, shell: Shell) -> Option<Hit> {
         }
     }
     let change = Change::WriteText { path: host.at(path), before: Some(text), after };
-    (!labels.is_empty()).then_some(Hit { kind: Kind::Path, labels, change: Some(change), file: None })
+    (!labels.is_empty()).then_some(Hit {
+        kind: Kind::Path,
+        labels,
+        change: Some(change),
+        admin: false,
+        files: Vec::new(),
+    })
 }
 
 /// Every line, and whether it stands alone: not in a block, not in a text that goes over several lines, not the rest

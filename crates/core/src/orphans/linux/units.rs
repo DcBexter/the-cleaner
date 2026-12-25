@@ -78,9 +78,11 @@ fn search(host: &Host, folders: &[Folder], home: Option<&str>) -> Vec<Hit> {
     }
     // How often there is a unit of this name. Links to nowhere do not count.
     let mut names: HashMap<String, usize> = HashMap::new();
+    let mut seen = HashSet::new();
     let mut changed = HashSet::new();
     let (mut files, mut links, mut wants) = (Vec::new(), Vec::new(), Vec::new());
-    for folder in folders {
+    // XDG_DATA_DIRS may name one of them again.
+    for folder in folders.iter().filter(|folder| seen.insert(&folder.path)) {
         for entry in host.list(&folder.path) {
             let path = format!("{}/{}", folder.path, entry.name);
             if entry.is_dir {
@@ -113,31 +115,40 @@ fn search(host: &Host, folders: &[Folder], home: Option<&str>) -> Vec<Hit> {
     // another program. Both are more than we can judge.
     files.retain(|file| names[&file.name] == 1 && !changed.contains(&file.name));
     let mut hits = Vec::new();
-    let mut gone: HashSet<&str> = HashSet::new();
-    let hit = |kind, file: &File, target: &str| Hit {
+    // Units without a program, with the files a package may own. When it does, the unit stays, and with it everything
+    // that starts it.
+    let mut gone: HashMap<&str, Vec<String>> = HashMap::new();
+    let own = |file: &File| (file.of == Of::Computer).then(|| file.path.clone());
+    let hit = |kind, file: &File, target: &str, files: Vec<String>| Hit {
         kind,
         labels: vec![format!("{} -> {target}", file.name)],
         change: Some(host.away(&file.path, file.of == Of::Computer)),
-        file: (file.of == Of::Computer).then(|| file.path.clone()),
+        admin: file.of == Of::Computer,
+        files,
     };
     for file in files.iter().filter(|file| file.name.ends_with(".service")) {
         if let Some(program) = host.read(&file.path).and_then(|text| program_gone(host, &text, home)) {
-            gone.insert(&file.name);
-            hits.push(hit(Kind::Units, file, &program));
+            let files = Vec::from_iter(own(file));
+            gone.insert(&file.name, files.clone());
+            hits.push(hit(Kind::Units, file, &program, files));
         }
     }
-    let is_here = |gone: &HashSet<&str>, unit: &str| names.contains_key(unit) && !gone.contains(unit);
-    let is_known = |gone: &HashSet<&str>, unit: &str| {
-        is_here(gone, unit) || template(unit).is_some_and(|unit| is_here(gone, &unit))
-    };
+    /// The files of a unit that is gone, also for `app@one.service` when only `app@.service` has a file.
+    fn of_gone<'a>(gone: &'a HashMap<&str, Vec<String>>, unit: &str) -> Option<&'a Vec<String>> {
+        gone.get(unit).or_else(|| gone.get(template(unit)?.as_str()))
+    }
+    let is_there =
+        |unit: &str| names.contains_key(unit) || template(unit).is_some_and(|unit| names.contains_key(&unit));
     // Timers and sockets that start one of these, or a service that is gone already
     let mut starters = Vec::new();
     for file in &files {
         if let Some(service) = host.read(&file.path).and_then(|text| starts(&file.name, &text))
-            && !is_known(&gone, &service)
+            && (of_gone(&gone, &service).is_some() || !is_there(&service))
         {
-            starters.push(file.name.as_str());
-            hits.push(hit(Kind::Units, file, &service));
+            let files: Vec<_> =
+                own(file).into_iter().chain(of_gone(&gone, &service).cloned().unwrap_or_default()).collect();
+            starters.push((file.name.as_str(), files.clone()));
+            hits.push(hit(Kind::Units, file, &service, files));
         }
     }
     gone.extend(starters);
@@ -146,17 +157,16 @@ fn search(host: &Host, folders: &[Folder], home: Option<&str>) -> Vec<Hit> {
         // An alias: systemd takes the name at its end and looks for that unit in all folders.
         let Some(target) = host.link(&link.path) else { continue };
         if !names.contains_key(&link.name) && target.rsplit('/').next().is_some_and(|unit| !names.contains_key(unit)) {
-            hits.push(hit(Kind::UnitLinks, &link, &target));
+            hits.push(hit(Kind::UnitLinks, &link, &target, Vec::from_iter(own(&link))));
         }
     }
     for link in &wants {
-        let service = template(&link.name).filter(|unit| gone.contains(unit.as_str())).unwrap_or(link.name.clone());
-        if gone.contains(service.as_str()) {
+        let target = host.link(&link.path).unwrap_or_default();
+        if let Some(files) = of_gone(&gone, &link.name) {
             // Goes with its unit, so nothing is left behind.
-            hits.push(hit(Kind::Units, link, &service));
-        } else if is_file(&link.name) && !is_known(&gone, &link.name) && host.look(&link.path) == Presence::Missing {
-            let target = host.link(&link.path).unwrap_or_default();
-            hits.push(hit(Kind::UnitLinks, link, &target));
+            hits.push(hit(Kind::Units, link, &target, own(link).into_iter().chain(files.iter().cloned()).collect()));
+        } else if is_file(&link.name) && !is_there(&link.name) && host.look(&link.path) == Presence::Missing {
+            hits.push(hit(Kind::UnitLinks, link, &target, Vec::from_iter(own(link))));
         }
     }
     hits

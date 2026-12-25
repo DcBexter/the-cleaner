@@ -36,7 +36,13 @@ fn gone_in(host: &Host, kind: Kind, folder: &str, computer: bool) -> Vec<Hit> {
             _ => return None,
         };
         let change = Some(host.away(&path, computer));
-        Some(Hit { kind, labels: vec![label], change, file: computer.then_some(path) })
+        Some(Hit {
+            kind,
+            labels: vec![label],
+            change,
+            admin: computer,
+            files: computer.then_some(path).into_iter().collect(),
+        })
     });
     gone.collect()
 }
@@ -123,7 +129,13 @@ pub(super) fn defaults(host: &Host) -> Vec<Hit> {
         let (after, gone) = without_gone(&text, &known);
         let change = Change::WriteText { path: host.at(&path), before: Some(text), after };
         let labels = gone.into_iter().collect::<Vec<_>>();
-        (!labels.is_empty()).then_some(Hit { kind: Kind::Defaults, labels, change: Some(change), file: None })
+        (!labels.is_empty()).then_some(Hit {
+            kind: Kind::Defaults,
+            labels,
+            change: Some(change),
+            admin: false,
+            files: Vec::new(),
+        })
     };
     lists.into_iter().filter_map(hit).collect()
 }
