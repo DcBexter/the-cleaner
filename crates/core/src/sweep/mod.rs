@@ -8,6 +8,7 @@ mod changes;
 mod command;
 pub(crate) mod files;
 pub(crate) mod registry;
+#[allow(dead_code, unused_imports, reason = "the whole file of kern-aenderungen, which uses the rest")]
 pub(crate) mod rights;
 mod rows;
 mod services;

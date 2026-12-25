@@ -89,8 +89,8 @@ struct View<'a> {
     admin: bool,
 }
 
-fn german(cx: &Context) -> bool {
-    !cx.var("LANG").is_some_and(|lang| lang.starts_with("en"))
+fn german() -> bool {
+    !std::env::var("LANG").is_ok_and(|lang| lang.starts_with("en"))
 }
 
 fn human(bytes: u64) -> String {
@@ -160,7 +160,7 @@ fn print_report(report: &Report, json: bool, german: bool) -> Result<(), String>
 
 fn run(args: Args) -> Result<(), String> {
     let cx = Context::new();
-    let german = german(&cx);
+    let german = german();
     // Kaputte oder fehlende Einstellungen halten nichts auf, es gelten die Vorgaben.
     let settings = Settings::file().and_then(|file| Settings::load(&file).ok()).unwrap_or_default();
     match args.command {

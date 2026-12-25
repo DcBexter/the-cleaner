@@ -71,15 +71,17 @@ impl Claims {
     }
 }
 
-/// Searches for everything that is wanted. Returns when all sources are done or cancelled. A source that crashes keeps
+/// Searches for everything that is wanted. Returns when all sources are done; when cancelled they stop measuring and
+/// have nothing more to report. A source that crashes keeps
 /// what it has reported, and the others go on.
 pub fn scan(cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(Finding) + Sync)) {
+    cx.watch(progress);
     let claims = Mutex::new(Claims::default());
     let emit = |finding: Finding| {
         if !wanted.has(finding.area) || progress.cancelled() {
             return;
         }
-        let Some(finding) = finding.without(&wanted.ignored) else { return };
+        let Some(finding) = finding.without(cx, &wanted.ignored) else { return };
         let fresh = claims.lock().unwrap_or_else(|e| e.into_inner()).take(&finding);
         if fresh {
             found(finding);

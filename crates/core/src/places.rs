@@ -80,6 +80,13 @@ const SECRETS: &[&str] = if cfg!(windows) {
 const LOGINS: &[&str] =
     &[".aws", ".azure", ".docker", ".kube", ".config/gcloud", ".config/gh", "AppData/Roaming/gcloud"];
 
+/// These folders where they really are when `homes` were moved away from the profile, as companies do with `Roaming`: the
+/// usual place of a home below the profile, and where it is now.
+fn moved_along(names: &[&str], homes: &[(&str, PathBuf)]) -> Vec<PathBuf> {
+    let below = |name: &&str, usual: &str, now: &Path| Some(now.join(name.strip_prefix(usual)?.strip_prefix('/')?));
+    homes.iter().flat_map(|(usual, now)| names.iter().filter_map(move |name| below(name, usual, now))).collect()
+}
+
 /// Keys of the computer below %ProgramData%
 #[cfg(windows)]
 const SECRETS_OF_ALL: &[&str] = &["Microsoft/Crypto", "Microsoft/Vault", "ssh"];
@@ -92,6 +99,12 @@ const SECRET_FILES: &[&str] = &[
     "logins*.json",
     "signons*",
     "login data*",
+    // The same in Maxthon and in the browser of Yandex, there also the cards
+    "mx login data*",
+    "ya passman data*",
+    "ya credit cards*",
+    // The vault of Windows
+    "*.vcrd",
     "local state",
     "*.kdbx",
     "*.kdb",
@@ -450,6 +463,11 @@ fn is_in(folder: &str, other: &str) -> bool {
     folder.strip_prefix(other).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
+/// The same for paths as they were named.
+pub(crate) fn is_below(folder: &Path, other: &Path) -> bool {
+    is_in(&norm(folder), &norm(other))
+}
+
 /// Are these the same place, however they are written? Case and the short names of Windows (`C:\Users\LONGNA~1`, often
 /// found in %TEMP%) do not matter. A link on the way does.
 pub(crate) fn same(named: &Path, real: &Path) -> bool {
@@ -520,7 +538,9 @@ use system::{ask, is_remote, long_name};
 
 #[cfg(windows)]
 mod system {
-    use super::{Asked, LIBRARIES, OPEN_WINDOWS, SECRETS_OF_ALL, TEMP_WINDOWS, USER, var};
+    use super::{
+        Asked, LIBRARIES, LOGINS, OPEN_WINDOWS, SECRETS, SECRETS_OF_ALL, TEMP_WINDOWS, USER, moved_along, var,
+    };
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::io::AsRawHandle;
     use std::path::{Component, Path, PathBuf, Prefix};
@@ -596,12 +616,23 @@ mod system {
         let mut exact = known(EXACT_IDS);
         exact.extend(vars(&["USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PUBLIC"]));
         exact.extend(home.iter().map(|home| home.join("AppData")));
+        let homes: Vec<(&str, PathBuf)> = [
+            ("AppData/Roaming", known_folder(&FOLDERID_RoamingAppData)),
+            ("AppData/Roaming", var("APPDATA")),
+            ("AppData/Local", known_folder(&FOLDERID_LocalAppData)),
+            ("AppData/Local", var("LOCALAPPDATA")),
+        ]
+        .into_iter()
+        .filter_map(|(usual, now)| Some((usual, now?)))
+        .collect();
+        exact.extend(moved_along(LOGINS, &homes));
         let mut libraries = known(LIBRARY_IDS);
         libraries.extend(vars(&["OneDrive", "OneDriveConsumer", "OneDriveCommercial"]));
         libraries.extend(home.iter().flat_map(|home| LIBRARIES.iter().map(|name| home.join(name))));
         let mut programs = known(PROGRAM_IDS);
         programs.extend(vars(&["PROGRAMFILES", "PROGRAMFILES(X86)"]));
         let mut system = vars(&["WINDIR", "SystemRoot"]);
+        system.extend(moved_along(SECRETS, &homes));
         system.extend(data.iter().flat_map(|data| SECRETS_OF_ALL.iter().map(|name| data.join(name))));
         let mut temp = vars(&["TEMP", "TMP"]);
         temp.extend(local.map(|local| local.join("Temp")));
@@ -696,7 +727,9 @@ mod system {
 
 #[cfg(unix)]
 mod system {
-    use super::{Asked, LIBRARIES, OPEN_LINUX, USER, mount_points, settled, user_libraries, var};
+    use super::{
+        Asked, LIBRARIES, LOGINS, OPEN_LINUX, SECRETS, USER, mount_points, moved_along, settled, user_libraries, var,
+    };
     use std::ffi::{CStr, OsStr};
     use std::io::ErrorKind;
     use std::os::unix::ffi::OsStrExt;
@@ -749,6 +782,11 @@ mod system {
         ]));
         let xdg = ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"];
         exact.extend(xdg.iter().filter_map(|name| var(name)));
+        let homes: Vec<(&str, PathBuf)> = [(".config", "XDG_CONFIG_HOME"), (".local/share", "XDG_DATA_HOME")]
+            .into_iter()
+            .filter_map(|(usual, name)| Some((usual, var(name)?)))
+            .collect();
+        exact.extend(moved_along(LOGINS, &homes));
         let system = [
             "/usr",
             "/usr/local",
@@ -771,7 +809,7 @@ mod system {
             exact,
             libraries,
             programs: vec!["/opt".into()],
-            system: system.map(PathBuf::from).into(),
+            system: system.into_iter().map(PathBuf::from).chain(moved_along(SECRETS, &homes)).collect(),
             open: OPEN_LINUX.iter().map(PathBuf::from).collect(),
             windir: None,
             mounts: mount_points(&std::fs::read("/proc/self/mountinfo").unwrap_or_default()),
@@ -958,6 +996,28 @@ mod tests {
     }
 
     #[test]
+    fn keys_stay_when_their_home_was_moved_away_from_the_profile() {
+        let (usual, secret, login) = if cfg!(windows) {
+            ("AppData/Roaming", "Microsoft/Protect", "gcloud")
+        } else {
+            (".local/share", "keyrings", "")
+        };
+        let homes = [(usual, other("srv/me"))];
+        let places = Places::of(Asked {
+            home: Some(other("users/me")),
+            system: moved_along(SECRETS, &homes),
+            exact: moved_along(LOGINS, &homes),
+            ..Asked::default()
+        });
+        let all = |folder: &str| places.guard(FileSet::all(other("srv/me").join(folder), Way::Bin)).is_some();
+        assert!(!all(secret) && !all(&format!("{secret}/x")) && !all(login) && !all(""));
+        assert!(all("else") && (login.is_empty() || all("gcloud/logs")));
+        // And where they are on this computer
+        let home = var(if cfg!(windows) { "APPDATA" } else { "HOME" }).unwrap();
+        assert!(protected(&home.join(if cfg!(windows) { "Microsoft/Protect/x" } else { ".local/share/keyrings/x" })));
+    }
+
+    #[test]
     fn a_protected_folder_needs_a_real_pattern() {
         let places = now();
         assert!(places.guard(FileSet::all(home(), Way::Bin)).is_none());
@@ -1074,6 +1134,17 @@ mod tests {
         }
     }
 
+    /// The job for root sets `XDG_CONFIG_HOME` to a wrong place.
+    #[test]
+    fn system_with_administrator_rights_the_environment_does_not_count() {
+        if !context::is_elevated() {
+            return;
+        }
+        let home = var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).expect("the system knows it");
+        assert!(protected(&home) && protected(&home.join(if cfg!(windows) { "AppData" } else { ".config" })));
+        assert!(var("PATH").is_none() && var("XDG_CONFIG_HOME").is_none());
+    }
+
     #[test]
     fn passwords_and_keys_by_their_names() {
         for name in ["key4.db", "logins.json", "logins-backup.json", "Login Data", "Login Data For Account-journal"] {
@@ -1082,10 +1153,39 @@ mod tests {
         for name in ["Meine.KDBX", "ID_RSA", "Local State", "signons.sqlite", "wallet.dat", "server.pfx"] {
             assert!(is_secret(name), "{name}");
         }
+        for name in ["Ya Passman Data", "Ya Passman Data-journal", "Ya Credit Cards", "Mx Login Data", "1F.vcrd"] {
+            assert!(is_secret(name), "{name}");
+        }
         for name in ["", "id_rsa.pub", "xkey4.db", "login.json", "kdbx", "data_1", "login data".get(..9).unwrap(), "ä"]
         {
             assert!(!is_secret(name), "{name}");
         }
+    }
+
+    #[test]
+    fn no_entry_of_winapp2_gets_at_passwords() {
+        let list = include_str!("../../../rules/winapp2/winapp2.ini");
+        let (mut entry, mut seen) = ("", 0);
+        for line in list.lines() {
+            if let Some(name) = line.strip_prefix('[') {
+                entry = name.trim_end_matches(']');
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=').filter(|(key, _)| key.starts_with("FileKey")) else {
+                continue;
+            };
+            let patterns = value.split('|').nth(1).unwrap_or("*");
+            for pattern in patterns.split(';') {
+                // By the name of the entry. Yandex has them among other things.
+                let of_yandex = pattern.contains("Passman Data") || pattern.contains("Credit Cards");
+                if entry.contains("Passwords") || entry.contains("Credentials") || of_yandex {
+                    // What a pattern finds begins or ends like the pattern itself.
+                    assert!(is_secret(pattern), "[{entry}] {key}: {pattern}");
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 70, "only {seen} patterns");
     }
 
     #[test]

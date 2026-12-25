@@ -114,7 +114,7 @@ fn build(cx: &Context, rule: &Rule) -> Option<Finding> {
         })
         .collect();
     let title = Text::same(&rule.title);
-    let mut finding = Finding::of_files(&format!("own:{}", rule.id), area, risk, title, what, after, sets)?;
+    let mut finding = Finding::of_files(cx, &format!("own:{}", rule.id), area, risk, title, what, after, sets)?;
     finding.busy = rule.busy.clone();
     finding.admin |= rule.admin;
     finding.source = Some(rule.source.clone()).filter(|source| !source.is_empty());

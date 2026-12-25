@@ -1,11 +1,13 @@
 //! What is asked once per run: environment variables, folder listings, running programs. Every question goes to the
 //! system at most once, so thousands of rules that look at the same folders run through in milliseconds.
 
+use crate::progress::Progress;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// One entry of a folder listing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +26,7 @@ pub struct Context {
     // read twice, even when two sources ask at the same time.
     listings: Mutex<HashMap<PathBuf, Cell>>,
     running: OnceLock<HashSet<String>>,
+    stop: Mutex<Arc<AtomicBool>>,
 }
 
 impl Context {
@@ -46,11 +49,24 @@ impl Context {
             vars: Mutex::new(vars.collect()),
             listings: Mutex::default(),
             running: OnceLock::from(running.iter().map(|name| plain_name(name)).collect::<HashSet<_>>()),
+            stop: Mutex::default(),
         }
     }
 
-    /// An environment variable, from memory the second time. An empty one counts as missing. With administrator rights
-    /// only the folders the system knows, see `places::var`.
+    /// `scan` says here who may cancel this run.
+    pub(crate) fn watch(&self, progress: &Progress) {
+        *self.stop.lock().unwrap_or_else(PoisonError::into_inner) = progress.shared_flag();
+    }
+
+    /// Set as soon as the user cancels the search. For everything that takes long, such as `files::measure`: nobody
+    /// waits for the answer any more.
+    pub(crate) fn stop(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The folder an environment variable names, from memory the second time. An empty one counts as missing. Only for
+    /// folders: with administrator rights the system names those it knows, and any other variable is missing, `LANG`
+    /// too. See `places::var`.
     pub fn var(&self, name: &str) -> Option<String> {
         let mut vars = self.vars.lock().unwrap_or_else(|e| e.into_inner());
         vars.entry(name.to_owned())
@@ -226,6 +242,14 @@ mod tests {
             .collect();
         times.sort();
         eprintln!("running_now: best {:?}, middle {:?}, worst {:?}", times[0], times[10], times[20]);
+    }
+
+    /// Some tests only say something with administrator rights. Without them they would pass and prove nothing.
+    #[test]
+    fn system_the_job_has_the_rights_it_promises() {
+        if std::env::var("CLEANER_ADMIN_TESTS").is_ok_and(|on| on == "1") {
+            assert!(is_elevated());
+        }
     }
 
     #[test]

@@ -1,11 +1,11 @@
 //! Shared between the interface and the work: cancel from one side, how far it is from the other.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Default)]
 pub struct Progress {
-    stop: AtomicBool,
+    stop: Arc<AtomicBool>,
     bytes: AtomicU64,
     files: AtomicU64,
     /// The part of `bytes` and `files` that belongs to the current finding and is not final yet
@@ -31,6 +31,11 @@ impl Progress {
     /// The same flag for calls that want an `&AtomicBool`, such as `run::run`.
     pub fn flag(&self) -> &AtomicBool {
         &self.stop
+    }
+
+    /// The same flag to keep, see `Context::watch`.
+    pub(crate) fn shared_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stop)
     }
 
     /// `sweep` begins with the finding of this ID.
