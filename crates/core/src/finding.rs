@@ -159,7 +159,8 @@ pub enum Start {
 /// state is no longer the one from the search (`before`), nothing happens and the finding stays open.
 ///
 /// Keys are written with a short hive: `HKCU\Software\…`, `HKLM\…`. What may be changed at all is a fixed list in `sweep`,
-/// not a matter of the caller: ask `sweep::possible` before you offer something.
+/// not a matter of the caller: ask `sweep::possible` before you offer something, among the traces
+/// `sweep::possible_trace`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
     /// Moves a file, or a link itself. Never replaces a file that is already there, and stays on the same drive.
@@ -181,7 +182,8 @@ pub enum Change {
     Task { path: String, on: bool },
     /// Removes a scheduled task whose program is gone, with the same two checks.
     TaskGone { path: String },
-    /// Switches a systemd unit on or off, of the user or of the system.
+    /// Switches a systemd unit on or off, of the user or of the system. One of the user that is on for everybody gets a
+    /// mask of his own, so afterwards systemd calls it `masked`. Such a one goes on again the same way.
     Unit { name: String, user: bool, on: bool },
     /// One of the others, but only when everything is still as the search saw it, and `missing` is still missing. Made
     /// by `sweep::if_still`. For everything that depends on what was found: a program may be installed again between

@@ -68,6 +68,20 @@ pub fn possible(change: &Change) -> Result<(), Text> {
     look(change).map(|_| ())
 }
 
+/// The same for a change among the traces ([`crate::finding::Area::Traces`]). Those are not saved, so a key may be as
+/// large as it likes, and nothing below it is read.
+pub fn possible_trace(change: &Change) -> Result<(), Text> {
+    match change {
+        Change::RegKey { key } if goes_unread(change) => registry::is_reachable(key).map(|_| ()),
+        _ => possible(change),
+    }
+}
+
+/// A key on the list that needs no look into it. Those of classes do.
+fn goes_unread(change: &Change) -> bool {
+    matches!(change, Change::RegKey { key } if !registry::is_class(key)) && registry::allowed(change).is_ok()
+}
+
 /// The change under the condition that everything is still as it is now, and that `missing` is still missing. An error
 /// when it is not allowed anyway.
 #[allow(dead_code, reason = "the areas orphans and background make their changes with it")]
@@ -195,11 +209,7 @@ pub(super) fn apply_all(list: &[Change], keeper: &mut dyn Keeper) -> Outcome {
 /// it at that moment, programs write to such keys all the time.
 fn forget(change: &Change) -> Result<(), Text> {
     match change {
-        // The keys of classes have to be looked at first.
-        Change::RegKey { key } if !registry::is_class(key) => {
-            registry::allowed(change)?;
-            registry::delete_all(key)
-        }
+        Change::RegKey { key } if goes_unread(change) => registry::delete_all(key),
         _ => match look(change)? {
             Some(before) => make(change.plain(), &before),
             None => Ok(()),
@@ -918,6 +928,44 @@ mod tests {
         registry::set_rules(&key, &format!("D:P(A;OICI;KA;;;{me})"));
     }
 
+    /// The service manager makes the key of a service itself, with the usual rights. A password in it must not be open
+    /// to everybody afterwards.
+    #[cfg(windows)]
+    #[test]
+    fn a_key_that_windows_makes_again_gets_its_own_rights_too() {
+        let branch = Branch::new("made");
+        let [key, _sub] = ["service", r"service\Security"].map(|name| branch.key(name));
+        let me = rights::account();
+        // Afterwards nobody may add anything, not even us.
+        registry::set_rules(&key, &format!("D:P(A;OICI;KA;;;SY)(A;;KRSDWDWO;;;{me})"));
+        let before = registry::tree(&key).unwrap().unwrap();
+        assert!(before.len() == 2);
+        registry::set_rules(&key, &format!("D:P(A;OICI;KA;;;{me})"));
+        registry::delete_all(&key).unwrap();
+        let again = branch.key("service");
+        assert_ne!(registry::tree(&again).unwrap().unwrap()[0].rights, before[0].rights);
+        registry::restore_into(&before).unwrap();
+        assert_eq!(registry::tree(&key).unwrap().unwrap(), before);
+        registry::set_rules(&key, &format!("D:P(A;OICI;KA;;;{me})"));
+    }
+
+    /// Windows lets only administrators make somebody else the owner. Without those rights a key of the user becomes his,
+    /// and the list of who may do what comes back all the same.
+    #[cfg(windows)]
+    #[test]
+    fn without_rights_for_the_owner_the_rest_comes_back() {
+        let branch = Branch::new("owner");
+        let [ours, theirs] = ["ours", "theirs"].map(|name| format!(r"{}\{name}", branch.0));
+        let rules = format!("D:P(A;OICI;KA;;;SY)(A;OICI;KA;;;{})", rights::account());
+        branch.key("ours");
+        registry::set_rules(&ours, &rules);
+        let of_system = registry::rights_from(&format!("O:SYG:SY{rules}"));
+        registry::restore(&[SavedKey { key: theirs.clone(), values: vec![], rights: Some(of_system.clone()) }])
+            .unwrap();
+        let rights = |key: &str| registry::tree(key).unwrap().unwrap().remove(0).rights.unwrap();
+        assert!(rights(&theirs) == if context::is_elevated() { of_system } else { rights(&ours) });
+    }
+
     /// Winapp2 names a key and then the ones below it, in either order.
     #[cfg(windows)]
     #[test]
@@ -961,6 +1009,25 @@ mod tests {
         assert_eq!(registry::value(&key, "File").unwrap(), Some(new));
         let (outcome, saved) = apply(&[if_still(change, None).unwrap()]);
         assert!(outcome.count == 1 && back(&saved));
+    }
+
+    /// Such as the views of folders: thousands of them, in a key that would be too large to save.
+    #[cfg(windows)]
+    #[test]
+    fn traces_are_offered_however_many_there_are() {
+        let branch = Branch::new("many");
+        let key = branch.key("Bags");
+        let values = (0..5_001).map(|n| (n.to_string(), RegData { kind: 4, data: vec![0; 4] })).collect();
+        registry::restore(&[SavedKey { key: key.clone(), values, rights: None }]).unwrap();
+        let change = Change::RegKey { key: key.clone() };
+        assert!(possible(&change).is_err_and(|why| why.en.contains("too large")));
+        assert_eq!(possible_trace(&change), Ok(()));
+        let outcome = apply_all(&[change], &mut Memory { nothing: true, ..Memory::default() });
+        assert!(outcome.open.is_none() && gone(&key));
+        // What is refused later is not offered here either.
+        for key in [r"HKLM\SOFTWARE\Microsoft\Tracing", r"HKLM\SOFTWARE\Classes\CLSID"] {
+            assert!(possible_trace(&Change::RegKey { key: key.into() }).is_err(), "{key}");
+        }
     }
 
     /// Windows and programs write to such keys all the time.
