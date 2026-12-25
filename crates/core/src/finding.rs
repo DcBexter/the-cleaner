@@ -102,6 +102,9 @@ pub struct Built {
     pub count: u64,
     /// Where in it the tool itself puts Git repositories. One in any other place belongs to somebody.
     pub repos: &'static [String],
+    /// Of a worktree: everything in it was just found in the repository or in the main copy as well, so files with keys
+    /// go too. Only what is not newer than `newest` goes.
+    pub proven: bool,
 }
 
 impl FileSet {
@@ -205,9 +208,11 @@ impl FileSet {
         (self.only.is_empty() || self.only.iter().any(|pattern| wildcard(pattern, name)))
             && !self.keep.iter().any(|pattern| wildcard(pattern, name))
             && self.rested(touched, now)
-            && !places::is_secret(name)
-            // Together with its database it may go, alone it takes the last changes with it.
-            && (self.only.is_empty() || !is_database_log(name))
+            && match &self.built {
+                Some(built) if built.proven => touched <= built.newest,
+                // Together with its database it may go, alone it takes the last changes with it.
+                _ => !places::is_secret(name) && (self.only.is_empty() || !is_database_log(name)),
+            }
     }
 
     /// Was it left alone for long enough?
@@ -466,6 +471,24 @@ pub(crate) enum Bookmarks {
     Firefox(PathBuf),
 }
 
+/// A worktree of Git, or what is left of one. `sweep` lets `dev::worktrees` look at it once more, with the same questions
+/// as the search, and gets the files to delete from there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Worktree {
+    /// Its folder below `.git/worktrees`
+    pub entry: PathBuf,
+    /// The working copy
+    pub folder: PathBuf,
+    /// The working copy is gone, only the entry is left.
+    pub gone: bool,
+    /// Files that lie only there. The user was told their names.
+    pub own: Vec<String>,
+    /// All of them go into the recycle bin. It takes no links, and nothing out of build folders goes there.
+    pub all_in_bin: bool,
+    /// The last change of a file in it, in Unix seconds
+    pub newest: i64,
+}
+
 /// What `sweep` carries out. Nobody outside of this crate can build one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Plan {
@@ -481,6 +504,9 @@ pub(crate) enum Plan {
     Rows(Vec<Rows>),
     /// Each one whole or not at all. One that is not possible does not hold up the others.
     Changes(Vec<Change>),
+    /// Each one whole or not at all. Not among the files: its build folders are findings of their own, and nobody shall
+    /// lose the one for the other.
+    Worktrees(Vec<Worktree>),
     /// An app from the Store, by the full name of its package. It goes for this user only, together with its data.
     #[cfg(windows)]
     App(String),
@@ -690,6 +716,9 @@ impl Finding {
             _ if self.area == Area::Traces => WayBack::None,
             Plan::Changes(_) => WayBack::History,
             Plan::Files(sets) if sets.iter().all(|set| set.way == Way::Bin) => WayBack::Bin,
+            // What Git has comes back with one command, and the text names it. Is only a part of the rest in the bin, the
+            // text says so, and nobody shall count on it here.
+            Plan::Worktrees(list) if list.iter().any(|one| one.all_in_bin) => WayBack::Bin,
             Plan::Chosen(_, Way::Bin) => WayBack::Bin,
             _ => WayBack::None,
         }
@@ -724,6 +753,9 @@ pub struct Report {
 pub struct Done {
     pub id: String,
     pub bytes: u64,
+    /// So many of the bytes are in the recycle bin now, and still take up room.
+    #[serde(default)]
+    pub in_bin: u64,
     pub count: u64,
 }
 

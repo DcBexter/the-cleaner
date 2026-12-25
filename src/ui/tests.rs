@@ -308,7 +308,7 @@ fn safe_things_go_without_a_question_and_the_rest_says_why_it_stayed() {
     assert!(app.dialog.is_none());
     let open: Vec<_> = app.clean.lines.iter().filter(|line| line.open.is_some()).collect();
     assert_eq!(open.len(), 3, "the sample leaves open what needs administrator rights");
-    assert_eq!(before - app.clean.lines.len(), 19);
+    assert_eq!(before - app.clean.lines.len(), 20);
     rig.get_by_label("3 Funde blieben offen, die Gründe stehen in der Liste.");
 }
 
@@ -661,7 +661,7 @@ fn hang(rig: &mut Rig, doing: Doing, names: &[&str]) {
         }
         Report::default()
     });
-    let about = |id: &&str| ((*id).to_owned(), About { name: (*id).to_owned(), back: WayBack::None });
+    let about = |id: &&str| ((*id).to_owned(), About { name: (*id).to_owned() });
     app(rig).job = Some(Job { stream, doing, about: names.iter().map(about).collect() });
 }
 
@@ -955,6 +955,25 @@ fn every_entry_says_what_became_of_it_and_never_an_id() {
     assert!(ids.iter().all(|id| rig.query_by_label_contains(id).is_none()));
 }
 
+/// Such as a worktree: a small file of the user is in the recycle bin, the large build folders are not.
+#[test]
+fn what_is_only_partly_in_the_recycle_bin_is_counted_apart() {
+    let mut rig = rig(Tab::History, [1060.0, 700.0]);
+    let mut run = cleaner_core::demo::runs().remove(0);
+    let mut entry = run.entries.remove(0);
+    (entry.title, entry.path, entry.open) = (Text::same("Worktree"), String::new(), None);
+    (entry.back, entry.backup, entry.undoable) = (WayBack::Bin, None, 0);
+    (entry.bytes, entry.in_bin, entry.count) = (9 << 20, 1 << 20, 3);
+    (run.entries, run.undoable, run.undone) = (vec![entry], 0, false);
+    let ctx = rig.ctx.clone();
+    app(&mut rig).history.begin(Stream::once(&ctx, move |_| vec![run]));
+    settle(&mut rig);
+    rig.get_by_label("In 90 Tagen 8,0 MB frei geworden");
+    rig.get_by_label("1,0 MB in den Papierkorb");
+    rig.get_by_label("Teils im Papierkorb");
+    rig.get_by_role_and_label(Role::Row, "Worktree, 9,0 MB, teils im Papierkorb, ");
+}
+
 #[test]
 fn undoing_names_what_comes_back_and_never_an_id() {
     let mut rig = rig(Tab::History, [1060.0, 700.0]);
@@ -970,7 +989,7 @@ fn undoing_names_what_comes_back_and_never_an_id() {
     let job = app.job.take().unwrap();
     let why = || Text::same("Zugriff verweigert");
     let open = ["orphan:links", "orphan:unknown", &*run.run.to_string()].map(|id| Open { id: id.into(), why: why() });
-    let done = vec![Done { id: "orphan:links".into(), bytes: 0, count: 1 }];
+    let done = vec![Done { id: "orphan:links".into(), bytes: 0, in_bin: 0, count: 1 }];
     app.finished(&ctx, job, Some(Report { run: run.run, done, open: open.into() }));
     settle(&mut rig);
     for name in ["Verknüpfungen ins Leere", "Eine Änderung", "Heute, 10:00"] {
@@ -995,7 +1014,7 @@ fn runs_with_administrator_rights_are_undone_and_cleared_with_them() {
     assert!(matches!(app(&mut rig).dialog, Some(Dialog::Clear { admin: true })));
     app(&mut rig).dialog = None;
     // what stays is named
-    let about = |name: &str| About { name: name.into(), back: WayBack::None };
+    let about = |name: &str| About { name: name.into() };
     let about = HashMap::from([(work::ADMIN_RUNS.to_owned(), about("Läufe mit Adminrechten"))]);
     let stream = Stream::once(&ctx, |_| Report::default());
     let open = vec![Open { id: work::ADMIN_RUNS.into(), why: Text::same("Keine Adminrechte bekommen") }];

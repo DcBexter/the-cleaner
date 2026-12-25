@@ -66,6 +66,23 @@ fn sentences(kind: &str, name: &Text) -> (Text, Text) {
             t("Ergebnisse vom Bauen, seit Wochen unberührt", "Build results, untouched for weeks"),
             t("Der nächste Bau dauert einmal länger.", "The next build takes longer once."),
         ),
+        "worktree" => (
+            t(
+                "Eine weitere Arbeitskopie. Alles davon ist schon im Hauptzweig. Seit 23 Tagen wurde nicht daran gearbeitet.",
+                "Another working copy. All of it is in the main branch already. Nobody has worked on it for 23 days.",
+            ),
+            t("Der Branch bleibt mit allen Commits.", "The branch stays with all its commits."),
+        ),
+        "entry" => (
+            t(
+                "Einträge von Git für Arbeitskopien, deren Ordner es nicht mehr gibt.",
+                "Entries of Git for working copies whose folders are gone.",
+            ),
+            t(
+                "Die Branches bleiben und lassen sich wieder überall auschecken.",
+                "The branches stay, and can be checked out anywhere again.",
+            ),
+        ),
         "old" => (
             t("Alte Fassung, die kein Projekt mehr festlegt", "Old version that no project asks for any more"),
             t("Sie lässt sich jederzeit neu laden.", "It can be downloaded again at any time."),
@@ -201,6 +218,7 @@ pub fn findings() -> Vec<Finding> {
             ("project:rust:wetterstation", "wetterstation (Rust)", "wetterstation (Rust)", "build", 6_800_000, 12_650, "Projekte/wetterstation/target", "tick"),
             ("project:node:vereinsseite", "vereinsseite (Node)", "vereinsseite (Node)", "build", 1_460_000, 38_122, "Projekte/vereinsseite/node_modules", "tick"),
             ("project:rust:schachuhr", "schachuhr (Rust)", "schachuhr (Rust)", "build", 3_900_000, 8_004, "Projekte/schachuhr/target", ""),
+            ("worktree:schachuhr#gone", "schachuhr, 4 Worktrees: nur noch die Einträge", "schachuhr, 4 worktrees: only the entries are left", "entry", 0, 4, "Projekte/schachuhr/.git/worktrees", "tick"),
         ]),
         build(Developer, Costs, &[
             ("own:gradle-cache", "Gradle", "Gradle", "packages", 5_200_000, 27_604, ".gradle/caches", "busy=java"),
@@ -208,6 +226,7 @@ pub fn findings() -> Vec<Finding> {
             ("version:rust:1.88", "Rust 1.88", "Rust 1.88", "old", 1_350_000, 9_310, ".rustup/toolchains/1.88", ""),
             ("version:node:20", "Node.js 20", "Node.js 20", "old", 182_000, 4_902, ".nvm/versions/node/v20", ""),
             ("version:python:3.11", "Python 3.11", "Python 3.11", "old", 240_000, 7_015, ".pyenv/versions/3.11", ""),
+            ("worktree:wetterstation-fix-7", "wetterstation, Worktree fix-7", "wetterstation, Worktree fix-7", "worktree", 214_000, 1_322, "Projekte/wetterstation-fix-7", ""),
             ("image:docker", "Docker: Festplatte verkleinern", "Docker: shrink the disk", "image", 24_000_000, 1, "AppData/Local/Docker/wsl", ""),
             ("image:ubuntu", "Ubuntu in WSL: Festplatte verkleinern", "Ubuntu in WSL: shrink the disk", "image", 11_000_000, 1, "AppData/Local/wsl/ubuntu", ""),
         ]),
@@ -517,6 +536,7 @@ pub fn runs() -> Vec<Run> {
                 title: finding.title.clone(),
                 path: finding.parts.first().map(|part| part.name.clone()).unwrap_or_default(),
                 bytes: if open.is_some() { 0 } else { finding.bytes },
+                in_bin: if open.is_some() { 0 } else { in_bin(finding) },
                 count: if open.is_some() { 0 } else { finding.count },
                 open,
                 back: finding.way_back(),
@@ -529,6 +549,10 @@ pub fn runs() -> Vec<Run> {
         Run { run, time, bytes, count, entries, undoable, undone, admin: false }
     };
     rows.iter().map(run).collect()
+}
+
+fn in_bin(finding: &Finding) -> u64 {
+    if finding.way_back() == WayBack::Bin { finding.bytes } else { 0 }
 }
 
 /// The folder of a sample finding and what goes from it. The plans of the samples are empty, so its parts tell.
@@ -725,7 +749,8 @@ pub fn sweep(findings: &[Finding], progress: &Progress) -> Report {
         } else {
             progress.start(&finding.id);
             progress.advance(finding.bytes, finding.count);
-            report.done.push(Done { id: finding.id.clone(), bytes: finding.bytes, count: finding.count });
+            let Finding { id, bytes, count, .. } = finding;
+            report.done.push(Done { id: id.clone(), bytes: *bytes, in_bin: in_bin(finding), count: *count });
         }
     }
     report

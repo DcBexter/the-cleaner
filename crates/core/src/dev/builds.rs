@@ -74,6 +74,41 @@ impl Seen {
     }
 }
 
+/// One look into a build folder while somebody walks through it: a source for its finding, a worktree for all of them.
+pub(super) struct Watch<'a> {
+    seen: Seen,
+    own: Option<Own<'a>>,
+    pub part: &'a Part,
+}
+
+impl<'a> Watch<'a> {
+    pub fn new(cx: &'a Context, project: &'a Project, part: &'a Part) -> Self {
+        Self { seen: Seen::default(), own: Own::new(cx, project, part), part }
+    }
+
+    pub fn note(&self, entry: &Entry) {
+        self.seen.note(entry, &self.part.folder, Some(self.part.rule), &self.part.rule.repos);
+        if let Some(own) = &self.own {
+            own.note(entry);
+        }
+    }
+
+    /// Does something in it belong to somebody, so that it has to stay?
+    pub fn must_stay(&self) -> bool {
+        self.seen.repository.load(Relaxed) || self.seen.state.load(Relaxed)
+    }
+
+    fn newest(&self) -> i64 {
+        self.seen.newest.load(Relaxed)
+    }
+
+    /// Files the build does not seem to have made, and whether there are more.
+    pub fn strange(self) -> (Vec<String>, bool) {
+        let (names, more) = self.own.map(Own::found).unwrap_or_default();
+        (self.seen.database.into_inner().into_iter().chain(names).collect(), more)
+    }
+}
+
 /// The part of `path` below the build folder, with `/`. The walk writes the real folder, which may start in another way
 /// than the one that was found, but both are equally deep.
 fn inside(folder: &Path, path: &Path) -> String {
@@ -113,25 +148,18 @@ struct Measured<'a> {
 
 /// `None` when it is empty, or when something in it must stay.
 fn measure<'a>(cx: &Context, project: &'a Project, part: &'a Part, now: i64) -> Option<Measured<'a>> {
-    let seen = Seen::default();
     let rule = part.rule;
-    let own = Own::new(cx, project, part);
-    let look = |entry: &Entry| {
-        seen.note(entry, &part.folder, Some(rule), &rule.repos);
-        if let Some(own) = &own {
-            own.note(entry);
-        }
-    };
+    let watch = Watch::new(cx, project, part);
+    let look = |entry: &Entry| watch.note(entry);
     let (mut set, bytes, count) = sweep::files::measure_watched(part.set(), now, &cx.stop(), &look)?;
-    if count == 0 || seen.repository.load(Relaxed) || seen.state.load(Relaxed) {
+    if count == 0 || watch.must_stay() {
         return None;
     }
-    let newest = seen.newest.load(Relaxed);
-    set.built = Some(Built { newest, count, repos: &rule.repos });
+    let newest = watch.newest();
+    set.built = Some(Built { newest, count, repos: &rule.repos, proven: false });
     let (mut risk, mut notes) = (rule.risk(), Vec::new());
     let place = part.folder.display();
-    let (names, more) = own.map(Own::found).unwrap_or_default();
-    let names: Vec<String> = seen.database.into_inner().into_iter().chain(names).collect();
+    let (names, more) = watch.strange();
     if !names.is_empty() {
         risk = Risk::Touchy;
         let (de, en) = (names.join("“, „"), names.join("”, “"));
@@ -141,8 +169,19 @@ fn measure<'a>(cx: &Context, project: &'a Project, part: &'a Part, now: i64) -> 
             &format!("In {place} lies “{en}”{and}. The build does not seem to have made it, it is gone afterwards."),
         ));
     }
-    if part.maybe_program {
+    let more = self::notes(part);
+    if !more.is_empty() {
         risk = Risk::Touchy;
+        notes.extend(more);
+    }
+    Some(Measured { part, set, risk, bytes, count, newest, notes })
+}
+
+/// Why this build folder is touchy, whatever files are in it.
+pub(super) fn notes(part: &Part) -> Vec<Text> {
+    let place = part.folder.display();
+    let mut notes = Vec::new();
+    if part.maybe_program {
         notes.push(t(
             &format!(
                 "Bei {place} deutet nichts auf eigene Entwicklung hin (kein Git, kein Editor). Gehört der Ordner \
@@ -156,9 +195,8 @@ fn measure<'a>(cx: &Context, project: &'a Project, part: &'a Part, now: i64) -> 
     }
     // `terraform workspace select` is only written down here.
     let workspace = read(&part.folder.join("environment")).unwrap_or_default();
-    if rule.title == "Terraform" && !["", "default"].contains(&workspace.trim()) {
+    if part.rule.title == "Terraform" && !["", "default"].contains(&workspace.trim()) {
         let workspace = workspace.trim();
-        risk = Risk::Touchy;
         notes.push(t(
             &format!(
                 "In {place} ist der Workspace „{workspace}“ gewählt. Danach gilt „default“, \
@@ -170,7 +208,16 @@ fn measure<'a>(cx: &Context, project: &'a Project, part: &'a Part, now: i64) -> 
             ),
         ));
     }
-    Some(Measured { part, set, risk, bytes, count, newest, notes })
+    notes
+}
+
+/// Something starts by itself from here, or whenever somebody types its name.
+pub(super) fn leads_to(place: &Path) -> Text {
+    let place = place.display();
+    t(
+        &format!("Der Suchpfad, ein Dienst, eine Aufgabe oder eine Verknüpfung führt nach {place}."),
+        &format!("The search path, a service, a task or a shortcut leads to {place}."),
+    )
 }
 
 /// One finding for each risk: what comes back by itself must not wait for a decision about the rest.
@@ -206,11 +253,7 @@ pub(super) fn findings(cx: &Context, project: &Project, used: &Used, now: i64) -
         let mut what = vec![what(risk, &mine), root_of(project), since(days)];
         let led: Vec<_> = mine.iter().filter(|part| used.leads_to(&key(&part.part.folder))).collect();
         if let Some(part) = led.first() {
-            let place = part.part.folder.display();
-            what.push(t(
-                &format!("Der Suchpfad, ein Dienst, eine Aufgabe oder eine Verknüpfung führt nach {place}."),
-                &format!("The search path, a service, a task or a shortcut leads to {place}."),
-            ));
+            what.push(leads_to(&part.part.folder));
         }
         let unsure = mine.iter().any(|part| !part.part.untracked);
         if unsure {

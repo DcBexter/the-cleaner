@@ -93,6 +93,7 @@ fn settings(file: &Path, history: &Journal) -> Result<Settings, Text> {
             title: t("Geplanter Lauf", "Scheduled run"),
             path: String::new(),
             bytes: 0,
+            in_bin: 0,
             count: 0,
             open: Some(why.clone()),
             back: WayBack::None,

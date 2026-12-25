@@ -56,6 +56,11 @@ impl Used {
         Self { running: programs(), named, started: plain(&commands.join("\n")) }
     }
 
+    /// Only what runs, for a last look right before deleting.
+    pub fn running() -> Self {
+        Self { running: programs(), ..Self::default() }
+    }
+
     /// Runs a program from this folder, or on Linux in it?
     pub fn runs_in(&self, folder: &str) -> bool {
         self.running.iter().any(|path| is_in(path, folder))

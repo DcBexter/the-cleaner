@@ -39,6 +39,9 @@ pub struct Entry {
     /// The first folder, key or service. Empty for traces: of those only the number is kept.
     pub path: String,
     pub bytes: u64,
+    /// See [`Done::in_bin`]
+    #[serde(default)]
+    pub in_bin: u64,
     #[serde(default)]
     pub count: u64,
     /// Why something stayed, `None` when everything worked
@@ -328,6 +331,7 @@ impl Journal {
                                 title,
                                 path,
                                 bytes: 0,
+                                in_bin: 0,
                                 count,
                                 open: None,
                                 back: WayBack::History,
@@ -415,7 +419,7 @@ impl Journal {
             }
             if count > 0 {
                 let changes: Vec<Backup> = stuck.into_iter().map(|(backup, _)| backup).collect();
-                report.done.push(Done { id: finding.clone(), bytes: 0, count });
+                report.done.push(Done { id: finding.clone(), bytes: 0, in_bin: 0, count });
                 // If this fails, a second try finds everything as before already.
                 let _ = self.save(run, n, changes.len(), || Saving { finding, title, account, changes });
             }
@@ -641,6 +645,7 @@ mod tests {
             title: Text::same("x"),
             path: "p".into(),
             bytes: 3,
+            in_bin: 0,
             count: 2,
             open: None,
             back: WayBack::None,

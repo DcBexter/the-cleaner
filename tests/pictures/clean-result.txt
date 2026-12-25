@@ -1,7 +1,7 @@
 ┌[1 Aufräumen] 2 Speicherplatz  3 Programme  4 Hintergrund  5 Tempo  6 Verlauf ┐
 │ Ergebnis                                                                     │
 │                                                                              │
-│ Erledigt: 19 Funde, 24,7 GB                                                  │
+│ Erledigt: 20 Funde, 24,7 GB                                                  │
 │ Einiges liegt im Papierkorb. Der Platz wird frei, sobald er geleert ist.     │
 │ Änderungen lassen sich im Verlauf zurückholen.                               │
 │                                                                              │

@@ -602,7 +602,7 @@ impl App {
         let name = |id: &str| job.about.get(id).map_or_else(say::a_change, |about| about.name.clone());
         let why: Vec<(String, String)> =
             report.open.iter().map(|open| (name(&open.id), get(&open.why).to_owned())).collect();
-        let freed = Freed::of(&report, &job.about);
+        let freed = Freed::of(report.done.iter().map(|done| (done.bytes, done.in_bin)));
         if self.history.asked() || self.tab == Tab::History {
             self.history.begin(work::runs(ctx, world));
         }
@@ -759,7 +759,7 @@ impl App {
             Act::CheckSpeed => self.speed.begin(work::speed(ctx, world)),
             Act::Undo(id) => {
                 if let Some(run) = self.history.run_of(id).filter(|_| self.job.is_none()) {
-                    let about = |name: String| About { name, back: WayBack::History };
+                    let about = |name: String| About { name };
                     let named = |entry: &Entry| (entry.finding.clone(), about(history::name(entry, &self.clean)));
                     let mut names: HashMap<_, _> = run.entries.iter().map(named).collect();
                     // so the core calls the run as a whole
@@ -776,8 +776,7 @@ impl App {
                         (work::OWN_RUNS, t("Verlauf dieses Kontos", "History of this account")),
                         (work::ADMIN_RUNS, t("Läufe mit Adminrechten", "Runs with administrator rights")),
                     ];
-                    let about =
-                        about.map(|(id, name)| (id.to_owned(), About { name: name.to_owned(), back: WayBack::None }));
+                    let about = about.map(|(id, name)| (id.to_owned(), About { name: name.to_owned() }));
                     let stream = work::clear(ctx, admin);
                     self.job = Some(Job { stream, doing: Doing::Clear, about: about.into() });
                 }
@@ -806,7 +805,7 @@ impl App {
         if self.job.is_some() || findings.is_empty() {
             return;
         }
-        let about = |finding: &Finding| About { name: get(&finding.title).to_owned(), back: finding.way_back() };
+        let about = |finding: &Finding| About { name: get(&finding.title).to_owned() };
         let about = findings.iter().map(|finding| (finding.id.clone(), about(finding))).collect();
         if matches!(doing, Doing::Clean) && self.clean.searching() {
             self.clean.stop();
