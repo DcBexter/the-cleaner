@@ -16,19 +16,21 @@ use std::io::{self, BufReader, Read, Write};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::thread;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_CANCELLED, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE,
-    HLOCAL, LUID, LocalFree, WAIT_OBJECT_0,
+    HLOCAL, LocalFree, WAIT_OBJECT_0,
 };
-use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+use windows::Win32::Security::Authorization::{
+    ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
+};
 use windows::Win32::Security::{
-    AdjustTokenPrivileges, GetTokenInformation, ImpersonateLoggedOnUser, ImpersonateSelf, LUID_AND_ATTRIBUTES,
-    LookupPrivilegeValueW, PSECURITY_DESCRIPTOR, SE_DEBUG_NAME, SE_PRIVILEGE_ENABLED, SECURITY_ATTRIBUTES,
-    SecurityImpersonation, TOKEN_ACCESS_MASK, TOKEN_ADJUST_PRIVILEGES, TOKEN_DUPLICATE, TOKEN_ELEVATION,
-    TOKEN_IMPERSONATE, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenElevation,
+    DACL_SECURITY_INFORMATION, GetTokenInformation, ImpersonateLoggedOnUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+    SetKernelObjectSecurity, TOKEN_ACCESS_MASK, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_IMPERSONATE, TOKEN_QUERY,
+    TOKEN_READ_CONTROL, TOKEN_WRITE_DAC, TokenElevation,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING,
@@ -42,9 +44,9 @@ use windows::Win32::System::Pipes::{
 };
 use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, GetCurrentThread, GetProcessId, INFINITE, OpenProcess, OpenProcessToken,
-    OpenThreadToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    QueryFullProcessImageNameW, WaitForMultipleObjects, WaitForSingleObject,
+    CreateEventW, GetCurrentProcess, GetProcessId, INFINITE, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForMultipleObjects,
+    WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesCommon,
@@ -128,33 +130,8 @@ fn is_our_helper(pipe: &Pipe, helper: &OwnedHandle, program: &Path) -> bool {
 /// The helper: finds the pipe that was named, and refuses to talk to any other program than ours.
 pub(super) fn accept(args: &[String]) -> Result<(Link, User), Text> {
     let (pipe, process) = connect(args)?;
-    let user = as_administrator(|| token_of(HANDLE(process.as_raw_handle()))).map_err(super::failed)?;
+    let user = token_of(HANDLE(process.as_raw_handle())).map_err(super::failed)?;
     Ok((link(Arc::new(pipe)), user))
-}
-
-/// Runs `f` with the right to open processes of other accounts. When an administrator types in his password for a user
-/// who has no such rights himself, the caller belongs to somebody else. On a thread of its own, so nothing we start gets
-/// this right too. Without administrator rights only our own processes open, as always.
-fn as_administrator<T: Send>(f: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
-    let ask = || -> windows::core::Result<()> {
-        let (mut token, mut id) = (HANDLE::default(), LUID::default());
-        // SAFETY: the thread is ours, the name is a constant, and all others are valid memory for the results. The token
-        // was just given to us and is closed once.
-        unsafe {
-            ImpersonateSelf(SecurityImpersonation)?;
-            OpenThreadToken(GetCurrentThread(), TOKEN_ADJUST_PRIVILEGES, true, &mut token)?;
-            let token = OwnedHandle::from_raw_handle(token.0);
-            LookupPrivilegeValueW(PCWSTR::null(), SE_DEBUG_NAME, &mut id)?;
-            let one = LUID_AND_ATTRIBUTES { Luid: id, Attributes: SE_PRIVILEGE_ENABLED };
-            let wanted = TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [one] };
-            AdjustTokenPrivileges(HANDLE(token.as_raw_handle()), false, Some(&wanted), 0, None, None)
-        }
-    };
-    let work = || {
-        let _ = ask();
-        f()
-    };
-    thread::scope(|scope| scope.spawn(work).join()).unwrap_or_else(|_| Err(io::ErrorKind::Other.into()))
 }
 
 /// `process` must be open.
@@ -223,7 +200,7 @@ fn connect(args: &[String]) -> Result<(Pipe, OwnedHandle), Text> {
     if server != caller {
         return Err(strange());
     }
-    let process = as_administrator(|| open(server)).map_err(|_| strange())?;
+    let process = open(server).map_err(|_| strange())?;
     let program = path_of(HANDLE(process.as_raw_handle())).map_err(|_| strange())?;
     let own = own_path().map_err(|_| strange())?;
     if !is_ours(&program, &own) {
@@ -402,22 +379,69 @@ fn path_of(process: HANDLE) -> io::Result<PathBuf> {
     Ok(OsString::from_wide(&buf[..len as usize]).into())
 }
 
-/// One pipe for one connection. Only this user and administrators may open it, and nobody from another computer. The
-/// helper may belong to another account, when an administrator typed in his password.
-fn create(name: &str) -> io::Result<Pipe> {
-    let rules = HSTRING::from(format!("D:P(A;;GA;;;{})(A;;GA;;;BA)", rights::account()));
+/// The access rules in this text, as Windows wants them
+fn descriptor(rules: &str) -> io::Result<Local> {
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: `rules` ends with zero, `descriptor` is valid memory for the result.
+    // SAFETY: the text ends with zero and lives through the call, `descriptor` is valid memory for the result.
     unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            PCWSTR(rules.as_ptr()),
+            &HSTRING::from(rules),
             SDDL_REVISION_1,
             &mut descriptor,
             None,
         )
     }
     .map_err(io_error)?;
-    let _free = Local(descriptor.0);
+    Ok(Local(descriptor.0))
+}
+
+/// When an administrator types in his password for somebody without these rights, the helper belongs to another account,
+/// and Windows shows it neither the process of this side nor its token. So this side allows it.
+fn let_administrators_see() -> io::Result<()> {
+    // SAFETY: the pseudo handle of this process is always valid.
+    let process = unsafe { GetCurrentProcess() };
+    let mut token = HANDLE::default();
+    // SAFETY: as above, `token` is valid memory for the result.
+    unsafe { OpenProcessToken(process, TOKEN_READ_CONTROL | TOKEN_WRITE_DAC, &mut token) }.map_err(io_error)?;
+    // SAFETY: the token was just given to us, and nobody else closes it.
+    let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
+    allow_administrators(process, (PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE).0)?;
+    allow_administrators(HANDLE(token.as_raw_handle()), TOKEN.0)
+}
+
+/// Adds these rights for administrators to an object of ours. `object` must be open.
+fn allow_administrators(object: HANDLE, rights: u32) -> io::Result<()> {
+    let mut old = PSECURITY_DESCRIPTOR::default();
+    let what = DACL_SECURITY_INFORMATION;
+    // SAFETY: the caller holds the object, `old` is valid memory for the result.
+    unsafe { GetSecurityInfo(object, SE_KERNEL_OBJECT, what, None, None, None, None, Some(&mut old)) }
+        .ok()
+        .map_err(io_error)?;
+    let old = Local(old.0);
+    let mut text = PWSTR::null();
+    // SAFETY: `old` still lives, `text` is valid memory for the result.
+    unsafe {
+        let old = PSECURITY_DESCRIPTOR(old.0);
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(old, SDDL_REVISION_1, what, &mut text, None)
+    }
+    .map_err(io_error)?;
+    let _free = Local(text.0.cast());
+    // SAFETY: Windows returned a text that ends with zero.
+    let rules = unsafe { text.to_string() }.map_err(io::Error::other)?;
+    let new = descriptor(&format!("{rules}(A;;{rights:#x};;;BA)"))?;
+    // SAFETY: the caller holds the object, and `new` lives through the call.
+    unsafe { SetKernelObjectSecurity(object, what, PSECURITY_DESCRIPTOR(new.0)) }.map_err(io_error)
+}
+
+/// One pipe for one connection. Only this user and administrators may open it, and nobody from another computer. The
+/// helper may belong to another account, when an administrator typed in his password.
+fn create(name: &str) -> io::Result<Pipe> {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        // Without it only the usual case works: the helper belongs to the same account.
+        let _ = let_administrators_see();
+    });
+    let descriptor = descriptor(&format!("D:P(A;;GA;;;{})(A;;GA;;;BA)", rights::account()))?;
     let attributes = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: descriptor.0,
@@ -564,7 +588,7 @@ pub(super) mod tests {
         let set: Vec<String> = vars.iter().flat_map(|(k, v)| ["set".into(), format!("{k}={v}&&")]).collect();
         let mut args = vec!["/D", "/C"];
         args.extend(set.iter().map(String::as_str));
-        args.extend([own.to_str().unwrap(), "--exact", test, "--nocapture"]);
+        args.extend([own.to_str().unwrap(), "--exact", test, "--show-output"]);
         let limits = Limits { timeout: Duration::from_secs(60), max_output: 64 * 1024 };
         let cmd = std::env::var("COMSPEC").unwrap();
         let out = run(Path::new(&cmd), &args, limits, &AtomicBool::new(false)).unwrap();
@@ -782,6 +806,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_stranger_at_the_pipe_is_thrown_out() {
+        let_administrators_see().unwrap();
         let name = format!("{PIPE}{:032x}", crate::journal::new_run());
         let pipe = create(&name).unwrap();
         assert!(create(&name).is_err(), "the name belongs to the first");
