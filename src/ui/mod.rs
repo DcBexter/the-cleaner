@@ -17,9 +17,11 @@ mod work;
 use crate::{PROGRAM, fetch};
 use cleaner_core::background::Item;
 use cleaner_core::finding::{Finding, Report, WayBack};
+use cleaner_core::journal::Entry;
 use cleaner_core::programs::Program;
 use cleaner_core::run::{self, Shown};
 use cleaner_core::settings::{Problem, Settings};
+use cleaner_core::text::Text;
 use dialogs::{Ask, Dialog, Note};
 use eframe::egui::{self, Frame, Key, Margin, Modifiers, Panel, Ui};
 use rust_bausteine::look::{self, icon, pal, step};
@@ -149,8 +151,24 @@ struct Env<'a> {
     demo: bool,
     /// Something is being changed right now, so nothing else can start.
     working: bool,
-    /// Bytes freed, findings finished and how many there are, while cleaning
-    cleaning: Option<(u64, u64, u64)>,
+    cleaning: Option<Cleaning>,
+}
+
+/// How far the cleaning is.
+struct Cleaning {
+    /// Bytes
+    freed: u64,
+    finished: u64,
+    /// So many findings there are
+    of: u64,
+    /// Why it takes long, see [`still`]
+    still: String,
+}
+
+/// What to say when something takes long. Empty most of the time.
+fn still(hint: Option<&Text>, since: Duration) -> String {
+    if since > LONG { t("Es dauert noch.", "It is still going on.") } else { hint.map(get).unwrap_or_default() }
+        .to_owned()
 }
 
 /// What only the window keeps in the settings.
@@ -469,7 +487,7 @@ impl App {
         // What nobody says a word about was already as wanted, so it counts as done.
         let open = |id: &String| report.open.iter().any(|open| open.id == *id);
         let gone: Vec<String> = job.about.keys().filter(|id| !open(id)).cloned().collect();
-        let name = |id: &str| job.about.get(id).map_or(t("Eine Änderung", "A change"), |about| &about.name).to_owned();
+        let name = |id: &str| job.about.get(id).map_or_else(say::a_change, |about| about.name.clone());
         let why: Vec<(String, String)> =
             report.open.iter().map(|open| (name(&open.id), get(&open.why).to_owned())).collect();
         let freed = Freed::of(&report, &job.about);
@@ -602,12 +620,11 @@ impl App {
             Act::CheckSpeed => self.speed.begin(work::speed(ctx, demo)),
             Act::Undo(id) => {
                 if let Some(run) = self.history.run_of(id).filter(|_| self.job.is_none()) {
-                    let about = |name: &str| About { name: name.to_owned(), back: WayBack::History };
-                    let entries = run.entries.iter().filter(|entry| !get(&entry.title).is_empty());
-                    let mut names: HashMap<_, _> =
-                        entries.map(|entry| (entry.finding.clone(), about(get(&entry.title)))).collect();
+                    let about = |name: String| About { name, back: WayBack::History };
+                    let named = |entry: &Entry| (entry.finding.clone(), about(history::name(entry, &self.clean)));
+                    let mut names: HashMap<_, _> = run.entries.iter().map(named).collect();
                     // so the core calls the run as a whole
-                    names.insert(id.to_string(), about(&self.clock.moment(run.time)));
+                    names.insert(id.to_string(), about(self.clock.moment(run.time)));
                     let rest = run.entries.iter().any(|entry| entry.back != WayBack::History && entry.count > 0);
                     let stream = work::undo(ctx, demo, id, run.admin);
                     self.job = Some(Job { stream, doing: Doing::Undo { rest }, about: names });
@@ -725,13 +742,8 @@ impl App {
                 self.new_rules = None;
             }
         }
-        let cleaning = self.job.as_ref().filter(|job| matches!(job.doing, Doing::Clean)).map(|job| {
-            let (freed, finished) = job.stream.progress.done();
-            (freed, finished, job.about.len() as u64)
-        });
-        if let Some(act) = self.busy_line(ui, cleaning) {
-            acts.push(act);
-        }
+        acts.extend(self.busy_line(ui));
+        let cleaning = self.cleaning();
         let working = self.job.is_some() || self.asking.is_some() || self.leftovers.is_some();
         let env = Env { clock: &self.clock, demo: self.start.demo, working, cleaning };
         match self.tab {
@@ -739,8 +751,8 @@ impl App {
             Tab::Programs => self.programs.show(ui, &env, &mut acts),
             Tab::Background => self.background.show(ui, &env, &mut acts),
             Tab::Speed => self.speed.show(ui, &env, &mut acts),
-            Tab::History => self.history.show(ui, &env, &mut acts),
-            Tab::Settings => self.options.show(ui, &env, &self.set, &mut self.look, &mut acts),
+            Tab::History => self.history.show(ui, &env, &self.clean, &mut acts),
+            Tab::Settings => self.options.show(ui, &env, &self.set, &mut self.look, &self.clean, &mut acts),
         }
         if let Some(dialog) = &mut self.dialog {
             let (close, act) = dialog.show(&ctx, self.options.rules.as_ref());
@@ -776,11 +788,9 @@ impl App {
     }
 
     /// What is going on right now, whatever tab is in front. It keeps other buttons grey, so it has to be said.
-    fn busy(&self, cleaning: Option<(u64, u64, u64)>) -> Option<Busy> {
+    fn busy(&self) -> Option<Busy> {
         let told = |de: &'static str, en: &'static str, name: &str| t(de, en).replace("{}", name);
-        let hint = self.job.as_ref().and_then(|job| job.stream.progress.hint());
-        let hint = hint.as_ref().map(get).unwrap_or_default();
-        let of = |text: String, cancel| Some(Busy { text, more: hint.to_owned(), cancel });
+        let of = |text: String, cancel| Some(Busy { text, more: String::new(), cancel });
         if let Some((program, _)) = &self.asking {
             let text = told(
                 "{}: Es wird nachgesehen, wie es sich entfernen lässt …",
@@ -804,8 +814,8 @@ impl App {
         }
         match &job.doing {
             Doing::Clean => {
-                let (size, finished, of) = cleaning.unwrap_or_default();
-                let more = format!("{} · {finished} {} {of} {hint}", say::bytes(size), t("von", "of"));
+                let (freed, finished) = job.stream.progress.done();
+                let more = format!("{} · {finished} {} {}", say::bytes(freed), t("von", "of"), job.about.len());
                 Some(Busy { text: t("Räumt auf …", "Cleaning up …").to_owned(), more, cancel: true })
             }
             Doing::Fix(_) => {
@@ -821,8 +831,20 @@ impl App {
         }
     }
 
-    fn busy_line(&mut self, ui: &mut Ui, cleaning: Option<(u64, u64, u64)>) -> Option<Act> {
-        let Some(busy) = self.busy(cleaning) else {
+    /// The same for the tab that shows it large. After [`App::busy_line`], which knows since when.
+    fn cleaning(&self) -> Option<Cleaning> {
+        let job = self.job.as_ref().filter(|job| matches!(job.doing, Doing::Clean))?;
+        let (freed, finished) = job.stream.progress.done();
+        Some(Cleaning { freed, finished, of: job.about.len() as u64, still: self.still() })
+    }
+
+    fn still(&self) -> String {
+        let since = self.busy.as_ref().map_or(Duration::ZERO, |(_, since)| since.elapsed());
+        still(self.job.as_ref().and_then(|job| job.stream.progress.hint()).as_ref(), since)
+    }
+
+    fn busy_line(&mut self, ui: &mut Ui) -> Option<Act> {
+        let Some(busy) = self.busy() else {
             self.busy = None;
             return None;
         };
@@ -831,18 +853,20 @@ impl App {
         }
         let since = self.busy.as_ref().map_or(Duration::ZERO, |(_, since)| since.elapsed());
         // the view itself shows how far the cleaning is
-        if since < SOON || (cleaning.is_some() && self.tab == Tab::Clean && busy.cancel) {
+        let cleaning = self.job.as_ref().is_some_and(|job| matches!(job.doing, Doing::Clean));
+        if since < SOON || (cleaning && self.tab == Tab::Clean && busy.cancel) {
             return None;
         }
-        let mut act = None;
+        let (mut act, still) = (None, self.still());
         strip(ui, "busy", |ui| {
             ui.horizontal(|ui| {
                 parts::busy_sign(ui);
                 let r = ui.label(&busy.text);
                 r.ctx.accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
-                let more = if since > LONG { t("Es dauert noch.", "It is still going on.") } else { &busy.more };
-                if !more.is_empty() {
-                    ui.label(parts::weak(ui, more));
+                for more in [&busy.more, &still] {
+                    if !more.is_empty() {
+                        ui.label(parts::weak(ui, more));
+                    }
                 }
                 if busy.cancel && look::button(ui, t("Abbrechen", "Cancel")).clicked() {
                     act = Some(Act::CancelJob);

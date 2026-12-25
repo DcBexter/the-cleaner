@@ -2,7 +2,7 @@
 //! interfaces. Nothing here comes from a real computer, and nothing here ever deletes: the plans are empty.
 
 use crate::background::{Advice, Item, Kind};
-use crate::finding::{Area, Done, Finding, Open, Part, Plan, Report, Risk};
+use crate::finding::{Area, Done, Finding, Open, Part, Plan, Report, Risk, WayBack};
 use crate::journal::{Entry, Run};
 use crate::programs::{self, Program};
 use crate::progress::Progress;
@@ -501,6 +501,7 @@ pub fn runs() -> Vec<Run> {
         let entry = |id: &&str| {
             let finding = all.iter().find(|f| f.id == **id)?;
             let open = finding.admin.then(|| t("Braucht Adminrechte", "Needs administrator rights"));
+            let changed = finding.way_back() == WayBack::History && open.is_none();
             Some(Entry {
                 time,
                 run,
@@ -511,6 +512,8 @@ pub fn runs() -> Vec<Run> {
                 count: if open.is_some() { 0 } else { finding.count },
                 open,
                 back: finding.way_back(),
+                backup: changed.then_some(1),
+                undoable: if changed { undoable } else { 0 },
             })
         };
         let entries: Vec<Entry> = ids.iter().filter_map(entry).collect();

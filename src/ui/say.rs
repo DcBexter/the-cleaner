@@ -79,6 +79,11 @@ pub fn clean_up(size: u64) -> String {
     }
 }
 
+/// For something whose name nobody knows any more. An ID says nothing to anybody.
+pub fn a_change() -> String {
+    t("Eine Änderung", "A change").to_owned()
+}
+
 /// How large a finding is. Entries in a database or the registry have no size worth naming, so they are counted.
 pub fn amount(size: u64, count: u64) -> String {
     if size == 0 && count > 0 { many(count, t("Eintrag", "entry"), t("Einträge", "entries")) } else { bytes(size) }

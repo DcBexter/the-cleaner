@@ -3,7 +3,7 @@
 use super::parts::{self, ROW};
 use super::say::{amount, bytes, clean_up, get, many, number, t};
 use super::work::{Found, Freed, Stream};
-use super::{Act, Env};
+use super::{Act, Cleaning, Env};
 use cleaner_core::finding::{Area, Finding, Report, Risk, WayBack};
 use cleaner_core::settings::Settings;
 use cleaner_core::text::Text;
@@ -88,7 +88,7 @@ struct Sum {
     count: u64,
     bytes: u64,
     ticked: u64,
-    /// So many can be ticked all at once.
+    /// So many can be ticked all at once, see [`View::tickable`].
     tickable: u64,
 }
 
@@ -292,10 +292,23 @@ impl View {
             && (query.is_empty() || get(&line.finding.title).to_lowercase().contains(query))
     }
 
-    /// May the box of a whole group tick this one? Never traces among other things: they do not come back. Nor rules
-    /// nobody has looked at yet.
-    fn tickable(&self, line: &Line) -> bool {
-        !line.finding.fresh && (line.finding.area != Area::Traces || self.filter == Some(Area::Traces))
+    /// May the whole group tick this one, by its box or with Space? Nothing touchy is ever ticked by the dozen, and
+    /// never traces among other things: they do not come back. Nor rules nobody has looked at yet.
+    fn tickable(&self, group: Group, line: &Line) -> bool {
+        matches!(group, Group::Safe | Group::Costs)
+            && !line.finding.fresh
+            && (line.finding.area != Area::Traces || self.filter == Some(Area::Traces))
+    }
+
+    /// What a finding or one part of it is called, as long as it is in the list.
+    pub fn name_of(&self, id: &str) -> Option<String> {
+        self.lines.iter().find_map(|line| {
+            let name = get(&line.finding.title);
+            if line.finding.id == id {
+                return Some(name.to_owned());
+            }
+            line.finding.parts.iter().find(|part| part.id == id).map(|part| format!("{name}: {}", part.name))
+        })
     }
 
     /// Rows and sums, made again after a change.
@@ -324,7 +337,7 @@ impl View {
             let sum = groups.entry(group).or_default();
             sum.count += 1;
             sum.bytes += finding.bytes;
-            if self.tickable(line) {
+            if self.tickable(group, line) {
                 sum.tickable += 1;
                 sum.ticked += u64::from(line.ticked);
             }
@@ -408,17 +421,21 @@ impl View {
                 let right = egui::Layout::top_down(egui::Align::Max);
                 ui.allocate_ui_with_layout(vec2(280.0, 78.0), right, |ui| self.button(ui, env, safe, acts));
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    if let Some((freed, finished, of)) = env.cleaning {
+                    if let Some(Cleaning { freed, finished, of, still }) = &env.cleaning {
                         ui.label(parts::title(t("Räumt auf …", "Cleaning up …"), 26.0));
                         let text = format!(
                             "{} {} · {} {} {}",
-                            bytes(freed),
+                            bytes(*freed),
                             t("sind schon erledigt", "are done already"),
-                            number(finished),
+                            number(*finished),
                             t("von", "of"),
-                            number(of)
+                            number(*of)
                         );
                         ui.label(parts::weak(ui, text));
+                        if !still.is_empty() {
+                            let r = ui.label(still);
+                            r.ctx.accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
+                        }
                     } else if let Some(outcome) = &self.outcome {
                         outcome.show(ui, acts);
                         if !self.lines.is_empty() {
@@ -607,7 +624,8 @@ impl View {
             Some(Row::Head(group)) if self.groups.get(&group).is_some_and(|sum| sum.tickable > 0) => {
                 let on = self.groups.get(&group).is_none_or(|sum| sum.ticked < sum.tickable);
                 let query = self.query.trim().to_lowercase();
-                let of_group = |line: &Line| Group::of(line) == group && self.fits(line, &query) && self.tickable(line);
+                let of_group =
+                    |line: &Line| Group::of(line) == group && self.fits(line, &query) && self.tickable(group, line);
                 let all: Vec<usize> = (0..self.lines.len()).filter(|&at| of_group(&self.lines[at])).collect();
                 self.set_ticks(&all, on, acts);
             }
@@ -671,8 +689,7 @@ impl View {
         let line = rect.bottom() - 0.5;
         ui.painter().hline(rect.x_range(), line, egui::Stroke::new(1.0, p.line));
         let mut did = HeadDid::Nothing;
-        // nothing touchy is ever ticked by the dozen
-        if matches!(group, Group::Safe | Group::Costs) && sum.tickable > 0 {
+        if sum.tickable > 0 {
             let all = match sum.ticked {
                 0 => Some(false),
                 n if n == sum.tickable => Some(true),

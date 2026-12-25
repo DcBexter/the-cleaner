@@ -105,13 +105,23 @@ impl View {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, env: &Env, set: &Settings, look: &mut Look, acts: &mut Vec<Act>) {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        env: &Env,
+        set: &Settings,
+        look: &mut Look,
+        found: &super::clean::View,
+        acts: &mut Vec<Act>,
+    ) {
         super::page(ui, "settings", |ui| {
             ui.label(parts::title(t("Einstellungen", "Settings"), 22.0));
             section(ui, t("Regeln", "Rules"), |ui| self.rules(ui, env, set, acts));
             section(ui, t("Cookies, die bleiben", "Cookies that stay"), |ui| self.sites(ui, set, acts));
             section(ui, t("Von selbst aufräumen", "Clean by itself"), |ui| self.schedule(ui, env));
-            section(ui, t("Ausgeblendete Vorschläge", "Hidden suggestions"), |ui| hidden(ui, set, look, acts));
+            section(ui, t("Ausgeblendete Vorschläge", "Hidden suggestions"), |ui| {
+                hidden(ui, set, look, found, acts);
+            });
             section(ui, t("Protokoll", "Log"), |ui| {
                 let mut log = set.log;
                 let text =
@@ -274,7 +284,7 @@ fn section(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
     });
 }
 
-fn hidden(ui: &mut Ui, set: &Settings, look: &Look, acts: &mut Vec<Act>) {
+fn hidden(ui: &mut Ui, set: &Settings, look: &Look, found: &super::clean::View, acts: &mut Vec<Act>) {
     if set.ignored.is_empty() {
         let text = t(
             "Keine. Beim Aufräumen blendet „Nicht mehr vorschlagen“ eine Zeile dauerhaft aus.",
@@ -285,7 +295,8 @@ fn hidden(ui: &mut Ui, set: &Settings, look: &Look, acts: &mut Vec<Act>) {
     }
     for id in &set.ignored {
         ui.horizontal(|ui| {
-            let name = look.hidden.get(id).unwrap_or(id);
+            let nameless = || t("Ein Vorschlag ohne Namen", "A suggestion without a name").to_owned();
+            let name = look.hidden.get(id).cloned().or_else(|| found.name_of(id)).unwrap_or_else(nameless);
             let says = format!("{} {name}", t("Wieder vorschlagen:", "Suggest again:"));
             if look::icon_button(ui, icon::EYE, &says).clicked() {
                 acts.push(Act::Suggest(id.clone()));

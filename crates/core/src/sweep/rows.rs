@@ -21,7 +21,7 @@ pub(super) fn clean(rows: &Rows) -> Outcome {
         ));
     }
     match apply(rows, db) {
-        Ok(count) => Outcome { bytes: 0, count, open: None },
+        Ok(count) => Outcome { count, ..Outcome::default() },
         Err(e) => Outcome::stuck(t(
             &format!("Die Datenbank ließ sich nicht ändern: {e}"),
             &format!("The database could not be changed: {e}"),

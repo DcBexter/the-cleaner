@@ -127,6 +127,28 @@ fn the_list_can_be_operated_with_the_keyboard() {
     assert_eq!(app(&mut rig).clean.current().unwrap().finding.risk, Risk::Touchy);
 }
 
+/// Space does the same as the box, and touchy things have no box.
+#[test]
+fn space_on_a_group_ticks_nothing_touchy() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    let touchy = |rig: &mut Rig| {
+        let lines = &app(rig).clean.lines;
+        assert!(lines.iter().any(|line| line.finding.risk == Risk::Touchy && !line.finding.fresh));
+        lines.iter().filter(|line| line.finding.risk == Risk::Touchy && line.ticked).count()
+    };
+    rig.get_all_by_role(Role::Row).next().unwrap().focus();
+    settle(&mut rig);
+    press(&mut rig, Key::End);
+    press(&mut rig, Key::Space);
+    assert_eq!(touchy(&mut rig), 0);
+    assert!(app(&mut rig).set.ticks.is_empty());
+    // one row up is "costs something", and there it works
+    press(&mut rig, Key::ArrowUp);
+    press(&mut rig, Key::Space);
+    assert!(app(&mut rig).clean.lines.iter().any(|line| line.finding.risk == Risk::Costs && line.ticked));
+    assert!(touchy(&mut rig) == 0 && !app(&mut rig).set.ticks.is_empty());
+}
+
 /// The box of a group never ticks traces by the way, nor rules nobody has reviewed, and touchy things have no such box.
 #[test]
 fn a_whole_group_is_ticked_without_traces_and_new_rules() {
@@ -288,6 +310,21 @@ fn whatever_goes_on_is_named_on_every_tab() {
     app(&mut rig).go(&ctx, Tab::Speed);
     wait_for_busy(&mut rig);
     rig.get_by_label("Räumt auf …");
+    // there it stands at the top, with the same words when it takes long
+    app(&mut rig).go(&ctx, Tab::Clean);
+    rig.run_steps(2);
+    rig.get_by_label("Räumt auf …");
+    assert!(rig.query_by_label("Es dauert noch.").is_none());
+    for tab in [Tab::Clean, Tab::Speed] {
+        app(&mut rig).go(&ctx, tab);
+        app(&mut rig).busy.as_mut().unwrap().1 = since;
+        rig.run_steps(2);
+        rig.get_by_label("Es dauert noch.");
+        assert!(rig.query_all_by_role_and_label(Role::Button, "Abbrechen").count() == 1);
+    }
+    let hint = Text::same("Der Befehl dauert noch");
+    assert_eq!(still(Some(&hint), SOON), "Der Befehl dauert noch");
+    assert_eq!((still(None, SOON), still(Some(&hint), LONG + SOON)), (String::new(), "Es dauert noch.".into()));
     app(&mut rig).closing = true;
     wait_for_busy(&mut rig);
     rig.get_by_label("Schließt, sobald der letzte Schritt fertig ist …");
@@ -456,6 +493,55 @@ fn the_entries_of_a_run_can_be_read_with_the_keyboard() {
     let fourth = rig.get_all_by_role(Role::Row).find(|row| row.accesskit_node().is_focused());
     let label = fourth.expect("the keyboard is still in the list").accesskit_node().label().unwrap();
     assert!(label.starts_with("npm, ") && label.contains("endgültig weg"), "{label}");
+}
+
+/// After an undoing that only worked for some, and with entries that have lost their name.
+#[test]
+fn every_entry_says_what_became_of_it_and_never_an_id() {
+    let mut rig = rig(Tab::History, [1060.0, 700.0]);
+    let mut run = cleaner_core::demo::runs().remove(0);
+    let sample = run.entries.iter().find(|entry| entry.undoable > 0).unwrap().clone();
+    let entry = |finding: &str, title: &str, undoable| Entry {
+        finding: finding.into(),
+        title: Text::same(title),
+        path: String::new(),
+        bytes: 0,
+        count: 3,
+        undoable,
+        ..sample.clone()
+    };
+    run.entries = vec![
+        entry("orphan:a", "Ganz zurück", 0),
+        entry("orphan:b", "Noch alles", 3),
+        entry("orphan:c", "Nur zum Teil", 2),
+        Entry { backup: None, ..entry("orphan:d", "War schon so", 0) },
+        entry("orphan:links", "", 0),
+        entry("orphan:nobody-knows", "", 0),
+    ];
+    run.undoable = 5;
+    let ctx = rig.ctx.clone();
+    app(&mut rig).history.begin(Stream::once(&ctx, move |_| vec![run]));
+    settle(&mut rig);
+    for says in [
+        "Ganz zurück, 3 Einträge, zurückgeholt, ",
+        "Noch alles, 3 Einträge, lässt sich zurückholen, ",
+        "Nur zum Teil, 3 Einträge, 2 von 3 zurückholbar, ",
+        "War schon so, 3 Einträge, , ",
+        "Verknüpfungen ins Leere, 3 Einträge, zurückgeholt, ",
+        "Eine Änderung, 3 Einträge, zurückgeholt, ",
+    ] {
+        rig.get_by_role_and_label(Role::Row, says);
+    }
+    assert!(rig.query_by_label_contains("orphan:").is_none());
+
+    // the same for what is hidden: the finding may still be in the list
+    let ids = ["orphan:links", "own:nobody-knows"];
+    app(&mut rig).set.ignored.extend(ids.map(String::from));
+    app(&mut rig).go(&ctx, Tab::Settings);
+    settle(&mut rig);
+    rig.get_by_label("Wieder vorschlagen: Verknüpfungen ins Leere");
+    rig.get_by_label("Wieder vorschlagen: Ein Vorschlag ohne Namen");
+    assert!(ids.iter().all(|id| rig.query_by_label_contains(id).is_none()));
 }
 
 #[test]
