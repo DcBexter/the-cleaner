@@ -354,7 +354,7 @@ mod tests {
         let cx = Context::fake(&[("APPDATA", &short)], &[]);
         assert_eq!(folders(&cx, "%AppData%\\App\\Cache"), [written_out(dir.path()).join("App").join("Cache")]);
         assert_eq!(all_below(&cx, Path::new(&short), "App"), [written_out(dir.path()).join("App")]);
-        assert!(!written_out(Path::new(&short)).to_string_lossy().contains('~'), "{short}");
+        assert!(!written_out(Path::new(&short)).to_string_lossy().contains('~'));
     }
 
     #[test]

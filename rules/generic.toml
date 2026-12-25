@@ -139,6 +139,7 @@ what = ["Zwischenspeicher im Ordner LocalCache der Store-App {app}", "Cache in t
 after = ["Die App baut ihn neu auf. Manche Apps speichern dort auch eigene Daten.", "The app rebuilds it. Some apps also keep their own data there."]
 windows = ["%LOCALAPPDATA%/Packages/*/LocalCache"]
 folders = ["Cache"]
+bin = true
 source = "https://learn.microsoft.com/en-us/windows/apps/design/app-settings/store-and-retrieve-app-data"
 
 # --- Squirrel leftovers: old app-x.y.z folders (the newest one always stays) ---
