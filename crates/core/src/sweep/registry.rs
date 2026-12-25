@@ -1,150 +1,161 @@
-//! Registry-Werte und -Schlüssel sichern, löschen und zurückholen. Nur `sweep` und `journal` rufen das auf. Erlaubt ist
-//! nur, was die Suche meldet (`allowed`). Alles andere bleibt, auch wenn ein Fund es verlangt.
+//! Saves, changes and restores registry values and keys. Only what is on the fixed list (`allowed`) is ever touched,
+//! whatever a finding asks for.
+// Area kern-aenderungen: whole trees with the limits of `Change::RegKey`, and the full list for the orphans. A key with
+// subkeys is refused until then.
 
-use crate::finding::Change;
+use crate::finding::{Change, RegData};
+use crate::text::{Text, t};
+use serde::{Deserialize, Serialize};
 
-#[cfg(not(windows))]
-const NO_REGISTRY: &str = "Registry gibt es nur unter Windows";
+/// A key as it was, with its values (name, type and data). Restoring writes exactly that again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SavedKey {
+    pub key: String,
+    pub values: Vec<(String, RegData)>,
+}
 
-/// Die Stellen, die wir anfassen dürfen: Autostart (Run), Startpfade (App Paths) und Dienste ohne Unterschlüssel.
+/// Where values may be deleted: autostart.
 const RUN_KEYS: &[&str] = &[
     "\\software\\microsoft\\windows\\currentversion\\run",
     "\\software\\wow6432node\\microsoft\\windows\\currentversion\\run",
 ];
+/// Where values may be written: on and off for autostart, as the task manager does it.
+const APPROVED: &str = "\\software\\microsoft\\windows\\currentversion\\explorer\\startupapproved\\";
+/// The variables of the user, for PATH.
+const USER_ENVIRONMENT: &str = "hkcu\\environment";
 const APP_PATHS: &str = "\\currentversion\\app paths\\";
-const SERVICES: &str = "hklm\\system\\currentcontrolset\\services\\";
 
-/// Prüft, ob `sweep` diese Registry-Änderung ausführen darf. Die Liste ist klein und fest: Was hier fehlt, bleibt stehen.
-pub(crate) fn allowed(change: &Change) -> Result<(), String> {
-    let ok = match change {
+/// May `sweep` make this change? The list is small and fixed: what is missing here stays as it is. Services are never
+/// changed here, that is what `Change::Service` is for.
+pub(crate) fn allowed(change: &Change) -> Result<(), Text> {
+    let one_level = |rest: &str| !rest.is_empty() && !rest.contains('\\');
+    let (key, ok) = match change {
+        Change::RegSet { key, name, .. } => {
+            let lower = key.to_ascii_lowercase();
+            let approved = is_hive(&lower) && lower[4..].strip_prefix(APPROVED).is_some_and(one_level);
+            (key, !name.is_empty() && (approved || lower == USER_ENVIRONMENT))
+        }
         Change::RegValue { key, name } => {
-            let key = key.to_ascii_lowercase();
-            !name.is_empty() && is_hive(&key) && RUN_KEYS.iter().any(|run| key.ends_with(run))
+            let lower = key.to_ascii_lowercase();
+            (key, !name.is_empty() && is_hive(&lower) && RUN_KEYS.contains(&&lower[4..]))
         }
         Change::RegKey { key } => {
-            let key = key.to_ascii_lowercase();
-            let one_level = |rest: &str| !rest.is_empty() && !rest.contains('\\');
-            let service = key.strip_prefix(SERVICES).is_some_and(one_level);
-            let app_path = is_hive(&key) && key.split_once(APP_PATHS).is_some_and(|(_, rest)| one_level(rest));
-            service || app_path
+            let lower = key.to_ascii_lowercase();
+            (key, is_hive(&lower) && lower.split_once(APP_PATHS).is_some_and(|(_, rest)| one_level(rest)))
         }
-        _ => false,
+        _ => return Err(t("Keine Änderung der Registry", "Not a registry change")),
     };
-    if ok { Ok(()) } else { Err(format!("{} wird nicht angefasst", key_of(change))) }
+    if ok { Ok(()) } else { Err(t(&format!("{key} wird nicht angefasst"), &format!("{key} is never touched"))) }
 }
 
 fn is_hive(lower: &str) -> bool {
     lower.starts_with("hklm\\") || lower.starts_with("hkcu\\")
 }
 
-fn key_of(change: &Change) -> &str {
-    match change {
-        Change::RegValue { key, .. } | Change::RegKey { key } => key,
-        _ => "",
-    }
-}
-
 #[cfg(windows)]
-pub(crate) use win::{delete_key, delete_value, restore, snapshot};
+pub(crate) use win::{delete_key, delete_value, restore, set_value, tree, value};
 
 #[cfg(not(windows))]
-pub(crate) fn snapshot(_key: &str, _value: Option<&str>) -> Result<Vec<crate::journal::SavedValue>, String> {
-    Err(NO_REGISTRY.to_owned())
-}
+pub(crate) use none::{delete_key, delete_value, restore, set_value, tree, value};
 
 #[cfg(not(windows))]
-pub(crate) fn delete_value(_key: &str, _name: &str) -> Result<(), String> {
-    Err(NO_REGISTRY.to_owned())
-}
+mod none {
+    use super::*;
 
-#[cfg(not(windows))]
-pub(crate) fn delete_key(_key: &str) -> Result<(), String> {
-    Err(NO_REGISTRY.to_owned())
-}
+    fn no_registry() -> Text {
+        t("Registry gibt es nur unter Windows", "Only Windows has a registry")
+    }
 
-#[cfg(not(windows))]
-pub(crate) fn restore(_key: &str, _values: &[crate::journal::SavedValue]) -> Result<(), String> {
-    Err(NO_REGISTRY.to_owned())
+    pub(crate) fn value(_key: &str, _name: &str) -> Result<Option<RegData>, Text> {
+        Err(no_registry())
+    }
+
+    pub(crate) fn tree(_key: &str) -> Result<Vec<SavedKey>, Text> {
+        Err(no_registry())
+    }
+
+    pub(crate) fn set_value(_key: &str, _name: &str, _data: &RegData) -> Result<(), Text> {
+        Err(no_registry())
+    }
+
+    pub(crate) fn delete_value(_key: &str, _name: &str) -> Result<(), Text> {
+        Err(no_registry())
+    }
+
+    pub(crate) fn delete_key(_key: &str) -> Result<(), Text> {
+        Err(no_registry())
+    }
+
+    pub(crate) fn restore(_keys: &[SavedKey]) -> Result<(), Text> {
+        Err(no_registry())
+    }
 }
 
 #[cfg(windows)]
 mod win {
-    use crate::journal::SavedValue;
-    use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+    use super::{RegData, SavedKey};
+    use crate::text::{Text, t};
+    use windows::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, WIN32_ERROR,
+    };
     use windows::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_VALUE_TYPE,
-        RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW,
-        RegQueryValueExW, RegSetValueExW,
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS,
+        REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW,
+        RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     };
     use windows::core::{PCWSTR, PWSTR};
 
-    /// Ein offener Schlüssel, wird beim Verlassen des Gültigkeitsbereichs geschlossen.
+    /// An open key, closed when it goes out of scope.
     struct Hkey(HKEY);
 
     impl Drop for Hkey {
         fn drop(&mut self) {
-            // SAFETY: der Griff kommt aus RegOpenKeyExW oder RegCreateKeyExW und wird nur hier einmal geschlossen.
+            // SAFETY: the handle comes from RegOpenKeyExW or RegCreateKeyExW and is closed only here.
             let _ = unsafe { RegCloseKey(self.0) };
         }
     }
 
-    /// Zerlegt `HKLM\Pfad` in die Wurzel und den Pfad darunter. Andere Wurzeln gibt es nicht.
-    fn split(key: &str) -> Result<(HKEY, &str), String> {
-        let (hive, path) = key.split_once('\\').ok_or_else(|| format!("{key}: kein Schlüssel"))?;
-        let root = match hive.to_ascii_uppercase().as_str() {
-            "HKLM" => HKEY_LOCAL_MACHINE,
-            "HKCU" => HKEY_CURRENT_USER,
-            _ => return Err(format!("{key}: unbekannte Wurzel")),
-        };
-        Ok((root, path))
+    fn done(rc: WIN32_ERROR, what: &str) -> Result<(), Text> {
+        if rc == ERROR_SUCCESS {
+            return Ok(());
+        }
+        Err(t(&format!("{what}: Windows meldet Fehler {}", rc.0), &format!("{what}: Windows reports error {}", rc.0)))
     }
 
-    fn open(key: &str, access: windows::Win32::System::Registry::REG_SAM_FLAGS) -> Result<Hkey, String> {
+    /// Splits `HKLM\\path` into the root and the path below it. There are no other roots.
+    fn split(key: &str) -> Result<(HKEY, &str), Text> {
+        match key.split_once('\\') {
+            Some((hive, path)) if hive.eq_ignore_ascii_case("HKLM") => Ok((HKEY_LOCAL_MACHINE, path)),
+            Some((hive, path)) if hive.eq_ignore_ascii_case("HKCU") => Ok((HKEY_CURRENT_USER, path)),
+            _ => Err(t(&format!("{key}: unbekannte Wurzel"), &format!("{key}: unknown root"))),
+        }
+    }
+
+    fn open(key: &str, access: REG_SAM_FLAGS) -> Result<Hkey, Text> {
         let (root, path) = split(key)?;
         let wide = wide(path);
         let mut out = HKEY::default();
-        // SAFETY: wide ist nullterminiert und lebt während des Aufrufs. out ist gültiger Speicher für das Ergebnis.
-        let rc = unsafe { RegOpenKeyExW(root, PCWSTR(wide.as_ptr()), None, access, &mut out) };
-        if rc == ERROR_SUCCESS { Ok(Hkey(out)) } else { Err(format!("{key} nicht offen ({})", rc.0)) }
+        // SAFETY: `wide` ends with zero and lives during the call, `out` is valid memory for the result.
+        done(unsafe { RegOpenKeyExW(root, PCWSTR(wide.as_ptr()), None, access, &mut out) }, key)?;
+        Ok(Hkey(out))
     }
 
-    /// Der Wert oder alle Werte, wie sie jetzt sind. Ein Schlüssel mit Unterschlüsseln wird nicht angefasst.
-    pub(crate) fn snapshot(key: &str, value: Option<&str>) -> Result<Vec<SavedValue>, String> {
+    /// The value as it is now, `None` when there is no such value.
+    pub(crate) fn value(key: &str, name: &str) -> Result<Option<RegData>, Text> {
         let hkey = open(key, KEY_READ)?;
-        match value {
-            Some(name) => Ok(vec![read_value(&hkey, name)?]),
-            None => {
-                if has_subkeys(&hkey) {
-                    return Err(format!("{key} hat Unterschlüssel, nichts angefasst"));
-                }
-                read_all(&hkey)
-            }
-        }
-    }
-
-    fn has_subkeys(hkey: &Hkey) -> bool {
-        let mut buf = [0u16; 256];
-        let mut len = buf.len() as u32;
-        // SAFETY: buf hat die Länge, die len nennt. Die optionalen Zeiger bleiben leer.
-        let rc = unsafe { RegEnumKeyExW(hkey.0, 0, Some(PWSTR(buf.as_mut_ptr())), &mut len, None, None, None, None) };
-        // Nur „keiner mehr“ heißt leer. Jeder andere Fehler behandeln wir wie Unterschlüssel, also nichts löschen.
-        rc != ERROR_NO_MORE_ITEMS
-    }
-
-    fn read_value(hkey: &Hkey, name: &str) -> Result<SavedValue, String> {
         let wide_name = wide(name);
         let mut kind = REG_VALUE_TYPE(0);
         let mut len = 0u32;
-        // SAFETY: ohne Datenpuffer fragt Windows nur Typ und Länge ab.
+        // SAFETY: without a buffer Windows only tells type and length.
         let rc = unsafe {
             RegQueryValueExW(hkey.0, PCWSTR(wide_name.as_ptr()), None, Some(&mut kind), None, Some(&mut len))
         };
-        if rc != ERROR_SUCCESS {
-            return Err(format!("Wert {name} nicht lesbar ({})", rc.0));
+        if rc == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
         }
+        done(rc, name)?;
         let mut data = vec![0u8; len as usize];
-        let mut got = len;
-        // SAFETY: data hat genau die Länge, die Windows eben genannt hat.
+        // SAFETY: `data` has exactly the length Windows just told. If it has grown since, the call fails.
         let rc = unsafe {
             RegQueryValueExW(
                 hkey.0,
@@ -152,26 +163,42 @@ mod win {
                 None,
                 Some(&mut kind),
                 Some(data.as_mut_ptr()),
-                Some(&mut got),
+                Some(&mut len),
             )
         };
-        if rc != ERROR_SUCCESS {
-            return Err(format!("Wert {name} nicht lesbar ({})", rc.0));
-        }
-        data.truncate(got as usize);
-        Ok(SavedValue { name: name.to_owned(), kind: kind.0, data })
+        done(rc, name)?;
+        data.truncate(len as usize);
+        Ok(Some(RegData { kind: kind.0, data }))
     }
 
-    /// Alle Werte eines Schlüssels. Ein Wert, der nicht in den Puffer passt, bricht ab: Dann gäbe es keine Sicherung.
-    fn read_all(hkey: &Hkey) -> Result<Vec<SavedValue>, String> {
+    /// The key with its values, for `Before::Registry`. One with subkeys is refused.
+    pub(crate) fn tree(key: &str) -> Result<Vec<SavedKey>, Text> {
+        let hkey = open(key, KEY_READ)?;
+        if has_subkeys(&hkey) {
+            return Err(t(&format!("{key} hat Unterschlüssel"), &format!("{key} has subkeys")));
+        }
+        Ok(vec![SavedKey { key: key.to_owned(), values: values(&hkey, key)? }])
+    }
+
+    fn has_subkeys(hkey: &Hkey) -> bool {
+        let mut buf = [0u16; 256];
+        let mut len = buf.len() as u32;
+        // SAFETY: `buf` has the length in `len`. The optional pointers stay empty.
+        let rc = unsafe { RegEnumKeyExW(hkey.0, 0, Some(PWSTR(buf.as_mut_ptr())), &mut len, None, None, None, None) };
+        // Only "no more" means empty. Any other error counts as a subkey, so nothing is deleted.
+        rc != ERROR_NO_MORE_ITEMS
+    }
+
+    /// All values of a key. One that does not fit ends it all: there would be no backup of it.
+    fn values(hkey: &Hkey, key: &str) -> Result<Vec<(String, RegData)>, Text> {
         let mut out = Vec::new();
         let mut data = vec![0u8; 64 * 1024];
+        let mut name = vec![0u16; 16_384];
         for index in 0..u32::MAX {
-            let mut name = [0u16; 16_384];
             let mut name_len = name.len() as u32;
             let mut kind = 0u32;
             let mut data_len = data.len() as u32;
-            // SAFETY: alle Zeiger zeigen auf Speicher, dessen Länge im zugehörigen Zähler steht.
+            // SAFETY: every pointer has the length that stands in its counter.
             let rc = unsafe {
                 RegEnumValueW(
                     hkey.0,
@@ -185,77 +212,72 @@ mod win {
                 )
             };
             if rc == ERROR_NO_MORE_ITEMS {
-                return Ok(out);
+                break;
             }
             if rc == ERROR_MORE_DATA {
-                return Err("ein Wert ist zu groß zum Sichern".to_owned());
+                return Err(t("Ein Wert ist zu groß zum Sichern", "A value is too large to save"));
             }
-            if rc != ERROR_SUCCESS {
-                return Err(format!("Werte nicht lesbar ({})", rc.0));
-            }
-            out.push(SavedValue {
-                name: String::from_utf16_lossy(&name[..name_len as usize]),
-                kind,
-                data: data[..data_len as usize].to_vec(),
-            });
+            done(rc, key)?;
+            let name = String::from_utf16_lossy(&name[..name_len as usize]);
+            out.push((name, RegData { kind, data: data[..data_len as usize].to_vec() }));
         }
         Ok(out)
     }
 
-    pub(crate) fn delete_value(key: &str, name: &str) -> Result<(), String> {
+    pub(crate) fn set_value(key: &str, name: &str, data: &RegData) -> Result<(), Text> {
+        restore(&[SavedKey { key: key.to_owned(), values: vec![(name.to_owned(), data.clone())] }])
+    }
+
+    pub(crate) fn delete_value(key: &str, name: &str) -> Result<(), Text> {
         let hkey = open(key, KEY_SET_VALUE)?;
         let wide_name = wide(name);
-        // SAFETY: wide_name ist nullterminiert und lebt während des Aufrufs.
-        let rc = unsafe { RegDeleteValueW(hkey.0, PCWSTR(wide_name.as_ptr())) };
-        if rc == ERROR_SUCCESS { Ok(()) } else { Err(format!("Wert {name} nicht gelöscht ({})", rc.0)) }
+        // SAFETY: `wide_name` ends with zero and lives during the call.
+        done(unsafe { RegDeleteValueW(hkey.0, PCWSTR(wide_name.as_ptr())) }, name)
     }
 
-    /// Löscht den Schlüssel. Windows verweigert es ohne Unterschlüssel nicht, deshalb prüft `snapshot` vorher.
-    pub(crate) fn delete_key(key: &str) -> Result<(), String> {
+    /// Deletes a key without subkeys. Windows refuses one that has some.
+    pub(crate) fn delete_key(key: &str) -> Result<(), Text> {
         let (root, path) = split(key)?;
         let wide_path = wide(path);
-        // SAFETY: wide_path ist nullterminiert und lebt während des Aufrufs.
-        let rc = unsafe { RegDeleteKeyW(root, PCWSTR(wide_path.as_ptr())) };
-        if rc == ERROR_SUCCESS { Ok(()) } else { Err(format!("{key} nicht gelöscht ({})", rc.0)) }
+        // SAFETY: `wide_path` ends with zero and lives during the call.
+        done(unsafe { RegDeleteKeyW(root, PCWSTR(wide_path.as_ptr())) }, key)
     }
 
-    /// Legt den Schlüssel wieder an und schreibt die gesicherten Werte mit Typ und Daten zurück.
-    pub(crate) fn restore(key: &str, values: &[SavedValue]) -> Result<(), String> {
-        let (root, path) = split(key)?;
-        let wide_path = wide(path);
-        let mut out = HKEY::default();
-        // SAFETY: wide_path ist nullterminiert. out ist gültiger Speicher für den neuen Griff.
-        let rc = unsafe {
-            RegCreateKeyExW(
-                root,
-                PCWSTR(wide_path.as_ptr()),
-                None,
-                None,
-                REG_OPTION_NON_VOLATILE,
-                KEY_SET_VALUE,
-                None,
-                &mut out,
-                None,
-            )
-        };
-        if rc != ERROR_SUCCESS {
-            return Err(format!("{key} nicht angelegt ({})", rc.0));
-        }
-        let hkey = Hkey(out);
-        for value in values {
-            let wide_name = wide(&value.name);
-            // SAFETY: wide_name ist nullterminiert, data lebt während des Aufrufs.
+    /// Creates the keys if they are missing and writes the saved values with type and data.
+    pub(crate) fn restore(keys: &[SavedKey]) -> Result<(), Text> {
+        for saved in keys {
+            let (root, path) = split(&saved.key)?;
+            let wide_path = wide(path);
+            let mut out = HKEY::default();
+            // SAFETY: `wide_path` ends with zero, `out` is valid memory for the new handle.
             let rc = unsafe {
-                RegSetValueExW(
-                    hkey.0,
-                    PCWSTR(wide_name.as_ptr()),
+                RegCreateKeyExW(
+                    root,
+                    PCWSTR(wide_path.as_ptr()),
                     None,
-                    REG_VALUE_TYPE(value.kind),
-                    Some(value.data.as_slice()),
+                    None,
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_SET_VALUE,
+                    None,
+                    &mut out,
+                    None,
                 )
             };
-            if rc != ERROR_SUCCESS {
-                return Err(format!("Wert {} nicht zurückgeholt ({})", value.name, rc.0));
+            done(rc, &saved.key)?;
+            let hkey = Hkey(out);
+            for (name, value) in &saved.values {
+                let wide_name = wide(name);
+                // SAFETY: `wide_name` ends with zero, the data lives during the call.
+                let rc = unsafe {
+                    RegSetValueExW(
+                        hkey.0,
+                        PCWSTR(wide_name.as_ptr()),
+                        None,
+                        REG_VALUE_TYPE(value.kind),
+                        Some(value.data.as_slice()),
+                    )
+                };
+                done(rc, name)?;
             }
         }
         Ok(())
@@ -270,34 +292,69 @@ mod win {
 mod tests {
     use super::*;
 
-    fn run_value(key: &str) -> Change {
+    fn value_in(key: &str) -> Change {
         Change::RegValue { key: key.to_owned(), name: "App".to_owned() }
     }
 
+    fn set_in(key: &str) -> Change {
+        let after = RegData { kind: 3, data: vec![3] };
+        Change::RegSet { key: key.to_owned(), name: "App".to_owned(), before: None, after }
+    }
+
     #[test]
-    fn only_autostart_app_paths_and_services_are_allowed() {
-        let run = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-        assert!(allowed(&run_value(run)).is_ok());
-        assert!(allowed(&run_value(r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")).is_ok());
+    fn only_the_listed_places_are_allowed() {
+        assert!(allowed(&value_in(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run")).is_ok());
+        assert!(allowed(&value_in(r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")).is_ok());
         let app_path = r"HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\tool.exe";
         assert!(allowed(&Change::RegKey { key: app_path.to_owned() }).is_ok());
-        let service = r"HKLM\SYSTEM\CurrentControlSet\Services\Old";
-        assert!(allowed(&Change::RegKey { key: service.to_owned() }).is_ok());
+        let approved = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+        assert!(allowed(&set_in(approved)).is_ok());
+        assert!(allowed(&set_in(r"HKCU\Environment")).is_ok());
     }
 
     #[test]
     fn everything_else_is_refused() {
-        let test_branch = r"HKCU\Software\The Cleaner Test\x";
-        assert!(allowed(&run_value(test_branch)).is_err());
-        assert!(allowed(&run_value(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Sub")).is_err());
-        let empty_name = Change::RegValue {
-            key: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".to_owned(),
-            name: String::new(),
-        };
-        assert!(allowed(&empty_name).is_err(), "der Standardwert ist nie ein Fund");
-        let deeper = r"HKLM\SYSTEM\CurrentControlSet\Services\Old\Parameters";
-        assert!(allowed(&Change::RegKey { key: deeper.to_owned() }).is_err(), "Unterschlüssel nie");
-        let windows = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer";
-        assert!(allowed(&Change::RegKey { key: windows.to_owned() }).is_err());
+        for key in [
+            r"HKCU\Software\The Cleaner Test\x",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Sub",
+            r"HKCU\Software\Other\Software\Microsoft\Windows\CurrentVersion\Run",
+            "HKCU",
+            "ä",
+        ] {
+            assert!(allowed(&value_in(key)).is_err() && allowed(&set_in(key)).is_err(), "{key}");
+        }
+        let run = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        assert!(allowed(&Change::RegValue { key: run.to_owned(), name: String::new() }).is_err(), "the default value");
+        for key in [
+            r"HKLM\SYSTEM\CurrentControlSet\Services\Old",
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer",
+            r"HKLM\SOFTWARE",
+        ] {
+            assert!(allowed(&Change::RegKey { key: key.to_owned() }).is_err(), "{key}");
+        }
+    }
+
+    /// Works in a branch of its own that carries a run number, so nothing real is touched.
+    #[cfg(windows)]
+    #[test]
+    fn values_and_keys_come_back_with_type_and_bytes() {
+        let branch = format!(r"HKCU\Software\The Cleaner Test\{}", crate::journal::new_run());
+        // A valid text (UTF-16 with a zero at the end), as Windows stores it
+        let data = RegData { kind: 1, data: vec![b'x', 0, 0, 0] };
+        set_value(&branch, "App", &data).unwrap();
+        assert_eq!(value(&branch, "App").unwrap(), Some(data.clone()));
+        assert_eq!(value(&branch, "Other").unwrap(), None);
+
+        let saved = tree(&branch).unwrap();
+        delete_key(&branch).unwrap();
+        assert!(tree(&branch).is_err(), "gone");
+        restore(&saved).unwrap();
+        assert_eq!(tree(&branch).unwrap(), saved);
+
+        delete_value(&branch, "App").unwrap();
+        assert_eq!(value(&branch, "App").unwrap(), None);
+        delete_key(&branch).unwrap();
+        // Leaves nothing behind. Fails while another test run still has a branch here, and that is fine.
+        let _ = delete_key(r"HKCU\Software\The Cleaner Test");
     }
 }

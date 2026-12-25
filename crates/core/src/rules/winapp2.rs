@@ -2,10 +2,11 @@
 //! Reihenfolge wie bei Trim: zuerst erkennen, was zum Rechner passt, nur dafür einstufen und messen.
 //! Alles übrige (Einträge ohne Treffer) wird nicht einmal angefasst.
 
-use super::paths::{self, exists, expand, glob, measure};
-use super::{pair, par_map};
-use crate::context::Context;
-use crate::finding::{Area, FileSet, Finding, Part, Plan, Risk, Way};
+use super::paths::{exists, expand, glob};
+use super::{area, pair, par_map, risk};
+use crate::context::{self, Context};
+use crate::finding::{Area, FileSet, Finding, Risk, Way};
+use crate::places;
 use crate::text::{Text, t};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -16,6 +17,9 @@ use std::sync::OnceLock;
 const INI: &str = include_str!("../../../../rules/winapp2/winapp2.ini");
 const CLASSES: &str = include_str!("../../../../rules/winapp2/classes.toml");
 const OVERRIDES: &str = include_str!("../../../../rules/winapp2/overrides.toml");
+
+/// Aus Temp-Ordnern nimmt winapp2 nur, was so viele Tage alt ist.
+const TEMP_DAYS: u32 = 7;
 
 /// Ein Abschnitt der Liste. Nur die Teile, die wir brauchen, plus die Zeilen für den Fingerabdruck.
 pub struct Entry {
@@ -222,6 +226,13 @@ pub fn file_parts(value: &str) -> Vec<(&str, &str)> {
     patterns.into_iter().map(|pattern| (path, pattern)).collect()
 }
 
+/// Die Tiefe eines `FileKey`-Werts: auch Unterordner (RECURSE), auch der Ordner selbst (REMOVESELF, schließt RECURSE ein).
+fn depth(value: &str) -> (bool, bool) {
+    let flag = value.split('|').nth(2).unwrap_or("").trim();
+    let whole = flag.eq_ignore_ascii_case("REMOVESELF");
+    (whole || flag.eq_ignore_ascii_case("RECURSE"), whole)
+}
+
 /// Die Teile eines `RegKey`-Werts: Schlüssel und jeder Wertname einzeln. Ohne Namen gilt "".
 #[cfg(test)]
 fn reg_parts(value: &str) -> Vec<(&str, &str)> {
@@ -259,28 +270,12 @@ fn classify<'a>(classes: &'a [Class], text: &str) -> Option<&'a Class> {
     classes.iter().find(|c| c.matches.iter().any(|g| glob(g, text)) && !c.not.iter().any(|g| glob(g, text)))
 }
 
-fn area(text: &str) -> Option<Area> {
-    Some(match text {
-        "programs" => Area::Programs,
-        "system" => Area::System,
-        "developer" => Area::Developer,
-        "traces" => Area::Traces,
-        _ => return None,
-    })
-}
-
-fn risk(text: &str) -> Option<Risk> {
-    Some(match text {
-        "safe" => Risk::Safe,
-        "costs" => Risk::Costs,
-        "touchy" => Risk::Touchy,
-        _ => return None,
-    })
-}
-
 /// Die Liste, die gerade gilt: eine neuere heruntergeladene, sonst die eingebaute.
+/// Mit Adminrechten immer die eingebaute: In die Ablage kann jedes Programm des Benutzers schreiben.
 pub fn with_active<R>(cx: &Context, use_list: impl FnOnce(&List) -> R) -> R {
-    if let Some(text) = super::store::installed_text(cx) {
+    if !context::is_elevated()
+        && let Some(text) = super::store::installed_text(cx)
+    {
         let list = parse_list(&text);
         if list.version > built_in().version {
             return use_list(&list);
@@ -346,41 +341,38 @@ fn plan(cx: &Context, rules: &Rules, entry: &Entry) -> Vec<Finding> {
 
     // Alle Klassen des Eintrags, auch der Teile, die es hier nicht gibt. So bleibt die Kennung immer dieselbe.
     let mut all_classes = BTreeSet::new();
-    let mut groups: BTreeMap<usize, Group> = BTreeMap::new();
+    let mut groups: BTreeMap<usize, Vec<FileSet>> = BTreeMap::new();
     for key in entry.keys.iter().filter(|k| k.file) {
+        let (deep, whole) = depth(&key.value);
         for (path, pattern) in file_parts(&key.value) {
             let text = format!("{path}|{pattern}").to_lowercase().replace('\\', "/");
             let nr = classify(&rules.classes, &text).map_or(0, |c| c.nr);
             all_classes.insert(nr);
             for target in expand(cx, path) {
-                let set = if target.is_dir() {
-                    paths::set(target, (pattern != "*").then(|| pattern.to_owned()), None, Way::Bin)
+                let mut set = if target.is_dir() {
+                    let everything = pattern == "*" || pattern == "*.*";
+                    FileSet {
+                        only: if everything { Vec::new() } else { vec![pattern.to_owned()] },
+                        deep,
+                        whole,
+                        ..FileSet::all(target, Way::Bin)
+                    }
                 } else if target.is_file() {
                     let Some(name) = target.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
                     if !glob(&pattern.to_lowercase(), &name.to_lowercase()) {
                         continue;
                     }
                     let Some(folder) = target.parent().map(Path::to_path_buf) else { continue };
-                    paths::set(folder, Some(name), None, Way::Bin)
+                    FileSet::file(folder, &name, Way::Bin)
                 } else {
                     continue;
                 };
-                let Some(set) = paths::guarded(set) else { continue };
-                if excluded.iter().any(|e| overlaps(&set.folder, e)) {
-                    continue;
+                if places::temp_root(&set.folder) {
+                    set.older_than_days = Some(TEMP_DAYS);
                 }
-                let (bytes, count) = measure(cx, &set);
-                if bytes == 0 && count == 0 {
-                    continue;
+                if !excluded.iter().any(|e| overlaps(&set.folder, e)) {
+                    add(groups.entry(nr).or_default(), set);
                 }
-                let group = groups.entry(nr).or_default();
-                group.bytes += bytes;
-                group.count += count;
-                group.parts.push(Part {
-                    name: set.folder.join(set.pattern.as_deref().unwrap_or("")).display().to_string(),
-                    bytes,
-                });
-                group.sets.push(set);
             }
         }
     }
@@ -389,15 +381,13 @@ fn plan(cx: &Context, rules: &Rules, entry: &Entry) -> Vec<Finding> {
     let multi = all_classes.len() > 1;
     groups
         .into_iter()
-        .map(|(nr, group)| {
+        .filter_map(|(nr, mut sets)| {
             let class = nr.checked_sub(1).and_then(|i| rules.classes.get(i));
             let permanent = reviewed && class.is_some_and(|c| c.permanent);
             let way = if permanent { Way::ForGood } else { Way::Bin };
-            let mut sets = group.sets;
             for set in &mut sets {
                 set.way = way;
             }
-            let admin = sets.iter().any(|set| paths::needs_admin(&set.folder));
             let fill =
                 |text: &Text| Text { de: text.de.replace("{app}", &title), en: text.en.replace("{app}", &title) };
             let (what, after) = match over {
@@ -413,20 +403,24 @@ fn plan(cx: &Context, rules: &Rules, entry: &Entry) -> Vec<Finding> {
             let risk = over.and_then(|o| o.risk).or(class.map(|c| c.risk)).unwrap_or(Risk::Touchy);
             let area = class.map_or(Area::Programs, |c| c.area);
             let id = if multi { format!("winapp2:{}#{nr}", entry.name) } else { format!("winapp2:{}", entry.name) };
-            let mut finding = Finding::new(&id, area, risk, &title, what, after, Plan::Files(sets)).measured(
-                group.bytes,
-                group.count,
-                group.parts,
-            );
-            finding.admin = admin;
-            if !reviewed {
-                // Unbekannt oder geändert: nie vorausgewählt, mit Hinweis "neu".
-                finding.ticked = false;
-                finding.title.push_str(" (neu)");
-            }
-            finding
+            let mut finding = Finding::of_files(&id, area, risk, Text::same(&title), what, after, sets)?;
+            finding.source = Some(format!("Winapp2: {}", entry.name));
+            Some(if reviewed { finding } else { finding.unreviewed() })
         })
         .collect()
+}
+
+/// Mehrere Muster für denselben Ordner werden ein Satz: ein Durchgang, und keine Datei zählt doppelt.
+fn add(sets: &mut Vec<FileSet>, set: FileSet) {
+    let twin = sets.iter_mut().find(|old| {
+        (&old.folder, old.deep, old.whole, old.older_than_days)
+            == (&set.folder, set.deep, set.whole, set.older_than_days)
+    });
+    match twin {
+        Some(old) if old.only.is_empty() || set.only.is_empty() => old.only.clear(),
+        Some(old) => old.only.extend(set.only),
+        None => sets.push(set),
+    }
 }
 
 fn unclassified_what() -> Text {
@@ -435,15 +429,6 @@ fn unclassified_what() -> Text {
 
 fn unclassified_after() -> Text {
     t("Unklar, was danach fehlt. Nicht angehakt.", "Unclear what will be missing afterwards. Not ticked.")
-}
-
-/// Die Teile, die zu einer Klasse gehören, bevor sie zu einem Fund werden.
-#[derive(Default)]
-struct Group {
-    sets: Vec<FileSet>,
-    parts: Vec<Part>,
-    bytes: u64,
-    count: u64,
 }
 
 /// Der Fund aller passenden Einträge. Jeder Fund geht sofort an `found`, sobald er fertig ist.
@@ -574,6 +559,10 @@ mod tests {
         assert_eq!(file_parts("%AppData%\\x|*.log|RECURSE"), vec![("%AppData%\\x", "*.log")]);
         assert_eq!(file_parts("%AppData%\\x"), vec![("%AppData%\\x", "*")]);
         assert_eq!(file_parts("p|a;b"), vec![("p", "a"), ("p", "b")]);
+        assert_eq!(
+            [depth("p|a"), depth("p|a|RECURSE"), depth("p|a|REMOVESELF")],
+            [(false, false), (true, false), (true, true)]
+        );
     }
 
     #[test]

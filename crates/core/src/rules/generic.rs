@@ -1,10 +1,11 @@
 //! Generische Regeln aus `rules/generic.toml`: Zwischenspeicher am Aufbau erkannt statt am Programmnamen.
 //! Ein Ordner gilt nur, wenn sein Nachweis (`proof`) daneben liegt. So fängt es auch Programme ohne eigene Regel.
 
-use super::paths::{self, expand, measure};
-use super::{pair, par_map};
+use super::paths::expand;
+use super::{area, pair, par_map, risk};
 use crate::context::Context;
-use crate::finding::{Area, Finding, Part, Plan, Risk, Way};
+use crate::finding::{FileSet, Finding, Way};
+use crate::text::Text;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -60,7 +61,7 @@ pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
         if rule.keep_newest {
             drop_newest_per_parent(&mut candidates);
         }
-        par_map(&candidates, |folder| build(cx, rule, folder).map(found));
+        par_map(&candidates, |folder| build(rule, folder).map(found));
     }
 }
 
@@ -119,7 +120,7 @@ fn excluded(rule: &Rule, folder: &Path) -> bool {
     })
 }
 
-fn build(cx: &Context, rule: &Rule, folder: &Path) -> Option<Finding> {
+fn build(rule: &Rule, folder: &Path) -> Option<Finding> {
     if excluded(rule, folder) || !rule.proof.iter().all(|p| is_present(&folder.join(p))) {
         return None;
     }
@@ -132,69 +133,16 @@ fn build(cx: &Context, rule: &Rule, folder: &Path) -> Option<Finding> {
     let (what, after) = (fill(&rule.what)?, fill(&rule.after)?);
     let title = rule.title.replace("{app}", &app);
 
-    let mut sets = Vec::new();
-    if rule.folders.is_empty() {
-        if rule.only.is_empty() {
-            sets.push(paths::set(folder.to_path_buf(), None, None, Way::ForGood));
-        } else {
-            sets.extend(
-                rule.only.iter().map(|p| paths::set(folder.to_path_buf(), Some(p.clone()), None, Way::ForGood)),
-            );
-        }
+    let whole_folder = |folder| FileSet::all(folder, Way::ForGood);
+    let sets = if !rule.folders.is_empty() {
+        rule.folders.iter().map(|sub| folder.join(sub)).filter(|sub| is_present(sub)).map(whole_folder).collect()
+    } else if rule.only.is_empty() {
+        vec![whole_folder(folder.to_path_buf())]
     } else {
-        for sub_path in &rule.folders {
-            // "Service Worker/CacheStorage": im Ordner "Service Worker" den Eintrag "CacheStorage" wegnehmen
-            let (parent, name) = match sub_path.rsplit_once('/') {
-                Some((parent, name)) => (folder.join(parent), name),
-                None => (folder.to_path_buf(), sub_path.as_str()),
-            };
-            if is_present(&parent.join(name)) {
-                sets.push(paths::set(parent, Some(name.to_owned()), None, Way::ForGood));
-            }
-        }
-    }
-
-    let (mut bytes, mut count) = (0u64, 0u64);
-    let mut parts = Vec::new();
-    let mut kept = Vec::new();
-    for set in sets.into_iter().filter_map(paths::guarded) {
-        let (set_bytes, set_count) = measure(cx, &set);
-        if set_bytes == 0 && set_count == 0 {
-            continue;
-        }
-        bytes += set_bytes;
-        count += set_count;
-        parts.push(Part { name: set.folder.display().to_string(), bytes: set_bytes });
-        kept.push(set);
-    }
-    if kept.is_empty() {
-        return None;
-    }
+        vec![FileSet { only: rule.only.clone(), deep: false, ..whole_folder(folder.to_path_buf()) }]
+    };
     let id = format!("generic:{}:{}", rule.id, app);
-    let admin = kept.iter().any(|set| paths::needs_admin(&set.folder));
-    let mut finding =
-        Finding::new(&id, area, risk, &title, what, after, Plan::Files(kept)).measured(bytes, count, parts);
-    finding.admin = admin;
-    Some(finding)
-}
-
-fn area(text: &str) -> Option<Area> {
-    Some(match text {
-        "programs" => Area::Programs,
-        "system" => Area::System,
-        "developer" => Area::Developer,
-        "traces" => Area::Traces,
-        _ => return None,
-    })
-}
-
-fn risk(text: &str) -> Option<Risk> {
-    Some(match text {
-        "safe" => Risk::Safe,
-        "costs" => Risk::Costs,
-        "touchy" => Risk::Touchy,
-        _ => return None,
-    })
+    Finding::of_files(&id, area, risk, Text::same(title), what, after, sets)
 }
 
 #[cfg(test)]

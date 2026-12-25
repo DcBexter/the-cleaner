@@ -1,13 +1,13 @@
-//! Wacht über den einen Weg: Löschen, Registry ändern und Programme starten geschieht nur in den erlaubten Dateien.
-//! Die Prüfung liest den Quelltext, sie startet nichts. Sie sucht Wortteile, damit Aliase und Importe nicht
-//! durchrutschen: `use std::process::Command as X` trifft `std::process`.
+//! Watches over the one way: deleting, changing the registry and starting programs happen only in the allowed files.
+//! It reads the source and starts nothing. It looks for parts of words, so aliases and imports do not slip through:
+//! `use std::process::Command as X` contains `process::Command`.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-/// Was nur in den erlaubten Dateien vorkommen darf. Jeder Eintrag steht für eine Möglichkeit, etwas zu ändern.
+/// What may only appear in the allowed files. Every entry is one way to change something.
 const FORBIDDEN: &[&str] = &[
-    // Dateien löschen, anlegen, überschreiben, verschieben, kopieren
+    // Delete, create, replace, move and copy files
     "remove_file",
     "remove_dir",
     "fs::write",
@@ -33,7 +33,11 @@ const FORBIDDEN: &[&str] = &[
     "RegSetValue",
     "RegCreateKey",
     "RegSetKeyValue",
-    // Programme starten, auch über Aliase, Rohfunktionen und Shell
+    // Services
+    "DeleteService",
+    "ChangeServiceConfig",
+    "CreateService",
+    // Start programs, also through aliases, raw functions and the shell
     "process::Command",
     "Command::new",
     "CreateProcess",
@@ -43,15 +47,15 @@ const FORBIDDEN: &[&str] = &[
     "libc::exec",
     "libc::fork",
     "fork(",
-    // Import der Module, damit kein Alias an der Prüfung vorbeikommt
+    // Imports of the modules, so no alias gets past this
     "use std::fs::{",
     "use std::fs::*",
 ];
 
-/// Die einzigen Stellen, die das dürfen: `sweep/` (ganzer Ordner) und die beiden Dateien `run.rs`, `journal.rs`.
-/// Geprüft wird über die Pfadteile, nicht über den Text des Pfades. So rutscht z. B. `foo_sweep/` nicht durch.
+/// The only places that may: `sweep/` as a whole, `run.rs`, `journal.rs` and `launcher.rs`, which only hands the command
+/// line on to the terminal program beside it. Whole parts of the path are compared, so `foo_sweep/` does not pass.
 const ALLOWED_DIRS: &[&str] = &["sweep"];
-const ALLOWED_FILES: &[&str] = &["run.rs", "journal.rs"];
+const ALLOWED_FILES: &[&str] = &["run.rs", "journal.rs", "launcher.rs"];
 
 fn allowed(path: &Path) -> bool {
     let parts: Vec<_> = path
@@ -66,8 +70,8 @@ fn allowed(path: &Path) -> bool {
 }
 
 fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
-    for entry in fs::read_dir(dir).expect("Quelltext lesbar") {
-        let path = entry.expect("Eintrag lesbar").path();
+    for entry in fs::read_dir(dir).expect("source") {
+        let path = entry.expect("entry").path();
         if path.is_dir() {
             sources(&path, found);
         } else if path.extension().is_some_and(|e| e == "rs") {
@@ -90,14 +94,14 @@ fn deleting_and_starting_happen_only_in_the_allowed_files() {
             continue;
         }
         let name = file.display().to_string();
-        let text = fs::read_to_string(file).expect("Datei lesbar");
+        let text = fs::read_to_string(file).expect("file");
         for (number, line) in text.lines().enumerate() {
             if FORBIDDEN.iter().any(|word| line.contains(word)) {
                 bad.push(format!("{name}:{}: {}", number + 1, line.trim()));
             }
         }
     }
-    assert!(bad.is_empty(), "nur sweep, run und journal dürfen das:\n{}", bad.join("\n"));
+    assert!(bad.is_empty(), "only sweep, run and journal may do this:\n{}", bad.join("\n"));
 }
 
 #[test]

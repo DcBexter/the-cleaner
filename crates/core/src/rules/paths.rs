@@ -1,14 +1,9 @@
-//! Orte aus Regeln: Variablen einsetzen, Platzhalter-Ordner auflösen, Größe messen. Alles nur lesend.
+//! Orte aus Regeln: Variablen einsetzen, Platzhalter-Ordner auflösen. Alles nur lesend.
 //! Gelesen wird über `Context`, damit jeder Ordner höchstens einmal angefasst wird.
 
 use crate::context::Context;
-use crate::finding::{FileSet, Way};
-use rust_bausteine::files;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::sync::atomic::AtomicBool;
-use std::time::{Duration, SystemTime};
 
 /// `*` steht für beliebig viele Zeichen, auch keine. Unter Windows zählt Groß und Klein nicht.
 pub fn glob(pattern: &str, text: &str) -> bool {
@@ -156,164 +151,6 @@ fn walk(cx: &Context, base: PathBuf, segments: &[&str], limit: usize, out: &mut 
     }
 }
 
-/// Die Einträge, die ein Satz wegnimmt, so wie `sweep` sie auswählt: oberste Ebene, Muster, Alter.
-/// Zählt Dateien und den Inhalt von Ordnern. Gibt (Bytes, Anzahl) zurück.
-pub fn measure(cx: &Context, set: &FileSet) -> (u64, u64) {
-    let stop = AtomicBool::new(false);
-    let cutoff = set.older_than_days.map(|days| SystemTime::now() - Duration::from_secs(u64::from(days) * 86_400));
-    let (mut bytes, mut count) = (0u64, 0u64);
-    for entry in cx.listing(&set.folder).iter() {
-        let name = entry.name.to_string_lossy();
-        if set.pattern.as_deref().is_some_and(|p| !name_matches(p, &name)) {
-            continue;
-        }
-        let path = set.folder.join(&entry.name);
-        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if let Some(cutoff) = cutoff
-            && meta.modified().is_ok_and(|m| m > cutoff)
-        {
-            continue;
-        }
-        if entry.is_dir {
-            let sum = files::measure(&path, &stop);
-            bytes += sum.bytes;
-            count += sum.files;
-        } else {
-            bytes += meta.len();
-            count += 1;
-        }
-    }
-    (bytes, count)
-}
-
-/// Temp-Ordner werden nur mit Abstand angefasst: was in den letzten Tagen geschrieben wurde, bleibt.
-/// Ein Programm hält dort noch Dateien offen, und andere Sitzungen legen dort ihre Arbeit ab.
-const TEMP_DAYS: u32 = 7;
-
-/// Ordner, die nie als Ganzes geleert werden, und die Temp-Ordner. Einmal je Programmlauf bestimmt.
-struct Places {
-    /// Profil, Anwendungsdaten, Programme, Windows, Laufwerke: nur der Ordner selbst ist geschützt
-    whole: Vec<String>,
-    /// Benutzerbibliotheken (Dokumente, Bilder …): der Ordner und alles darunter ist geschützt
-    libraries: Vec<String>,
-    /// Temp-Ordner, bei denen nur ältere Einträge gehen
-    temp: Vec<String>,
-    windir: Option<String>,
-    /// Das Profil des Benutzers. Alles darunter braucht keine Adminrechte.
-    profile: Option<String>,
-}
-
-fn places() -> &'static Places {
-    static PLACES: OnceLock<Places> = OnceLock::new();
-    PLACES.get_or_init(|| {
-        let cx = Context::new();
-        let var = |name: &str| cx.var(name).map(|v| norm(Path::new(&v)));
-        // Das Profil: unter Windows USERPROFILE, unter Linux HOME
-        let profile = var("USERPROFILE").or_else(|| var("HOME"));
-        let whole: Vec<String> = [
-            "USERPROFILE",
-            "HOME",
-            "APPDATA",
-            "LOCALAPPDATA",
-            "PROGRAMDATA",
-            "PROGRAMFILES",
-            "PROGRAMFILES(X86)",
-            "PUBLIC",
-            "SYSTEMROOT",
-            "WINDIR",
-            "SYSTEMDRIVE",
-        ]
-        .iter()
-        .filter_map(|name| var(name))
-        .collect();
-        // Auch die deutschen Namen der Bibliotheken, falls das Profil sie so hat
-        let libraries: Vec<String> = profile
-            .iter()
-            .flat_map(|profile| {
-                [
-                    "Documents",
-                    "Desktop",
-                    "Pictures",
-                    "Music",
-                    "Videos",
-                    "Downloads",
-                    "OneDrive",
-                    "Dokumente",
-                    "Bilder",
-                    "Musik",
-                ]
-                .map(|library| format!("{profile}/{}", library.to_lowercase()))
-            })
-            .collect();
-        let windir = var("WINDIR");
-        let temp: Vec<String> = ["TEMP", "TMP"]
-            .iter()
-            .filter_map(|name| var(name))
-            .chain(var("LOCALAPPDATA").map(|l| format!("{l}/temp")))
-            .chain(windir.as_ref().map(|w| format!("{w}/temp")))
-            .collect();
-        Places { whole, libraries, temp, windir, profile }
-    })
-}
-
-/// Kleingeschrieben, mit `/` und ohne `/` am Ende. So vergleichen wir Ordner.
-fn norm(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_lowercase()
-}
-
-/// Darf dieser Ordner als Ganzes weg? Nein für Laufwerke, Profil, Programme, Windows und Benutzerbibliotheken
-/// samt allem darunter. Unter Windows liegt nur `Temp` offen, sonst nichts.
-fn protected(folder: &Path) -> bool {
-    if folder.parent().is_none() {
-        return true;
-    }
-    let key = norm(folder);
-    let places = places();
-    if places.whole.contains(&key)
-        || places.libraries.iter().any(|library| key == *library || key.starts_with(&format!("{library}/")))
-    {
-        return true;
-    }
-    if let Some(windir) = &places.windir {
-        let inside = key.starts_with(&format!("{windir}/"));
-        let temp = key == format!("{windir}/temp") || key.starts_with(&format!("{windir}/temp/"));
-        return inside && !temp;
-    }
-    false
-}
-
-/// Braucht das Löschen dieses Ordners Adminrechte? Alles außerhalb des Benutzerprofils, und ohne bekanntes Profil alles.
-/// Sweep meldet solche Funde dann als offen, statt sie ohne Rechte zu versuchen.
-pub fn needs_admin(folder: &Path) -> bool {
-    let key = norm(folder);
-    match &places().profile {
-        Some(profile) => !(key == *profile || key.starts_with(&format!("{profile}/"))),
-        None => true,
-    }
-}
-
-/// Ein Satz, den wir annehmen. Ganze geschützte Ordner fallen weg, Temp-Ordner bekommen Abstand.
-/// Hier entscheidet sich, ob ein Fund überhaupt entstehen darf: alle Quellen gehen hier durch.
-pub fn guarded(set: FileSet) -> Option<FileSet> {
-    let key = norm(&set.folder);
-    if protected(&set.folder) && set.pattern.as_deref().is_none_or(|p| p == "*") {
-        return None;
-    }
-    let mut set = set;
-    if places().temp.contains(&key) {
-        set.older_than_days = Some(set.older_than_days.map_or(TEMP_DAYS, |days| days.max(TEMP_DAYS)));
-    }
-    Some(set)
-}
-
-/// Ein Satz für sweep: Ordner, Muster (`None` heißt alles), Alter, Ziel.
-pub fn set(folder: PathBuf, pattern: Option<String>, older_than_days: Option<u32>, way: Way) -> FileSet {
-    FileSet { folder, pattern, older_than_days, way }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,30 +164,5 @@ mod tests {
         assert!(!glob("*.log", "a.txt"));
         assert!(glob("*", "alles"));
         assert!(!glob("LastURL.da*", "lasturl.dat"), "glob selbst achtet auf Groß und Klein, name_matches nicht");
-    }
-
-    #[test]
-    fn a_drive_root_is_never_a_target() {
-        assert!(protected(Path::new(if cfg!(windows) { "C:\\" } else { "/" })));
-    }
-
-    #[test]
-    fn a_whole_profile_root_is_refused_but_a_pattern_inside_it_is_not() {
-        let cx = Context::new();
-        let Some(profile) = cx.var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) else { return };
-        let root = PathBuf::from(&profile);
-        assert!(guarded(set(root.clone(), None, None, Way::Bin)).is_none());
-        assert!(guarded(set(root.clone(), Some("*".into()), None, Way::Bin)).is_none());
-        assert!(guarded(set(root.join("Documents"), None, None, Way::Bin)).is_none(), "Bibliothek");
-        assert!(guarded(set(root.join("Documents").join("x"), None, None, Way::Bin)).is_none(), "unter Bibliothek");
-        assert!(guarded(set(root, Some("ntuser.*".into()), None, Way::Bin)).is_some());
-    }
-
-    #[test]
-    fn a_folder_inside_the_profile_needs_no_admin() {
-        let cx = Context::new();
-        let Some(profile) = cx.var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) else { return };
-        assert!(!needs_admin(&PathBuf::from(&profile).join("x")));
-        assert!(needs_admin(Path::new(if cfg!(windows) { "C:\\ProgramData\\x" } else { "/usr/x" })));
     }
 }

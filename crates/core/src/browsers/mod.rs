@@ -1,23 +1,19 @@
 //! Browser: Zwischenspeicher, Sitzungen, Verlauf, Download-Liste, Cookies je Seite und Formulardaten.
 //! Gespeicherte Passwörter (Login Data, logins.json, key4.db), Lesezeichen, Erweiterungen und Einstellungen fasst
-//! nichts an, dafür gibt es hier keine Regel. Läuft ein Browser, steht er in `busy`, und `sweep` überspringt ihn.
+//! nichts an, dafür gibt es hier keine Regel. Seine Programme stehen in `busy`: Läuft eins davon, überspringt `sweep` ihn.
 
 pub(crate) mod sites;
 
 use crate::context::Context;
 use crate::finding::{Area, FileSet, Finding, Plan, Risk, Rows, Way};
-use crate::run::{self, Limits};
 use crate::text::{Text, t};
 use Loc::{Home, Local, Roaming};
 use rusqlite::{Connection, OpenFlags};
-use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
-use std::time::Duration;
 
 /// Die Seiten, deren Cookies bleiben. Kommt von außen (Oberfläche oder Terminal). Leer heißt: alle Cookies gehen.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Keep {
     pub sites: Vec<String>,
 }
@@ -313,17 +309,12 @@ struct Profile {
     cache: PathBuf,
 }
 
-/// Was läuft gerade? `None`, wenn es nicht zu ermitteln war: dann gilt jeder Browser als laufend.
-type Running = Option<HashSet<String>>;
-
 /// Sucht alle Browser-Funde. Cookies der Seiten auf `keep` bleiben erhalten.
 pub fn find(cx: &Context, keep: &Keep, found: &(dyn Fn(Finding) + Sync)) {
-    let running = running_processes(cx);
     for install in INSTALLS {
         let Some(roots) = roots(cx, install) else { continue };
-        let busy = busy(install, &running);
         for profile in profiles(cx, install, &roots) {
-            for finding in findings(cx, install, &profile, keep, &busy) {
+            for finding in findings(cx, install, &profile, keep) {
                 found(finding);
             }
         }
@@ -390,73 +381,20 @@ fn is_dir(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|m| m.is_dir())
 }
 
-/// Welche Prozesse laufen? Unter Linux aus `/proc/*/comm`, unter Windows über `tasklist`.
-fn running_processes(cx: &Context) -> Running {
-    if cfg!(windows) {
-        let tasklist = PathBuf::from(cx.var("SystemRoot")?).join("System32").join("tasklist.exe");
-        let limits = Limits { timeout: Duration::from_secs(10), max_output: 8 * 1024 * 1024 };
-        let out = run::run(&tasklist, &["/FO", "CSV", "/NH"], limits, &AtomicBool::new(false)).ok()?;
-        return Some(
-            out.stdout
-                .lines()
-                .filter_map(|line| line.trim_start_matches('"').split('"').next())
-                .map(|name| name.to_ascii_lowercase().trim_end_matches(".exe").to_owned())
-                .collect(),
-        );
-    }
-    let entries = fs::read_dir("/proc").ok()?;
-    Some(
-        entries
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().chars().all(|c| c.is_ascii_digit()))
-            .filter_map(|e| fs::read_to_string(e.path().join("comm")).ok())
-            .map(|comm| comm.trim().to_ascii_lowercase())
-            .collect(),
-    )
-}
-
-/// Läuft der Browser, steht sein Name hier. `sweep` überspringt ihn dann.
-fn busy(install: &Install, running: &Running) -> Vec<String> {
-    let is_running = match running {
-        None => true,
-        Some(set) => install.procs.iter().any(|p| set.contains(*p)),
-    };
-    if is_running { vec![install.name.to_owned()] } else { Vec::new() }
-}
-
-/// Läuft der Browser zu diesem Fund jetzt? `sweep` fragt kurz vor dem Schreiben nach, weil ein Browser zwischen
-/// Scan und Aufräumen gestartet sein kann. Unbekannte Funde gelten als laufend.
-pub(crate) fn running_now(finding_id: &str) -> bool {
-    // Kennung: "browser:<Marke>:<Ausgabe>:<Profil>:<Art>"
-    let mut parts = finding_id.split(':');
-    let (Some("browser"), Some(brand), Some(tag)) = (parts.next(), parts.next(), parts.next()) else { return true };
-    let Some(install) = INSTALLS.iter().find(|i| i.brand == brand && i.tag == tag) else { return true };
-    !busy(install, &running_processes(&Context::new())).is_empty()
-}
-
-/// Läuft irgendein bekannter Browser? Für das Zurückholen einer Datenbank: die Kopie darf nur an eine ruhende
-/// Datei. Nicht zu ermitteln heißt laufend.
-pub fn any_running() -> bool {
-    match running_processes(&Context::new()) {
-        None => true,
-        Some(set) => INSTALLS.iter().any(|install| install.procs.iter().any(|p| set.contains(*p))),
-    }
-}
-
 /// Alle Funde eines Profils, nur die mit etwas darin.
-fn findings(cx: &Context, install: &Install, profile: &Profile, keep: &Keep, busy: &[String]) -> Vec<Finding> {
+fn findings(cx: &Context, install: &Install, profile: &Profile, keep: &Keep) -> Vec<Finding> {
     let mut list = Vec::new();
-    list.extend(cache(install, profile, busy));
+    list.extend(cache(install, profile));
     if install.cache_only {
         return list;
     }
-    list.extend(sessions(cx, install, profile, busy));
-    list.extend(database_findings(cx, install, profile, keep, busy));
+    list.extend(sessions(cx, install, profile));
+    list.extend(database_findings(cx, install, profile, keep));
     list
 }
 
 /// Der Zwischenspeicher: wird beim nächsten Laden neu aufgebaut, deshalb sicher.
-fn cache(install: &Install, profile: &Profile, busy: &[String]) -> Option<Finding> {
+fn cache(install: &Install, profile: &Profile) -> Option<Finding> {
     let folders: Vec<PathBuf> = match install.engine {
         Engine::Chromium => vec![
             profile.cache.join("Cache"),
@@ -468,11 +406,8 @@ fn cache(install: &Install, profile: &Profile, busy: &[String]) -> Option<Findin
             vec![profile.cache.join("cache2").join("entries"), profile.cache.join("cache2").join("doomed")]
         }
     };
-    let sets: Vec<FileSet> = folders
-        .into_iter()
-        .filter(|folder| is_dir(folder))
-        .map(|folder| FileSet { folder, pattern: None, older_than_days: None, way: Way::ForGood })
-        .collect();
+    let sets: Vec<FileSet> =
+        folders.into_iter().filter(|folder| is_dir(folder)).map(|folder| FileSet::all(folder, Way::ForGood)).collect();
     let (bytes, count) = measure_sets(&sets);
     if bytes == 0 && count == 0 {
         return None;
@@ -482,11 +417,11 @@ fn cache(install: &Install, profile: &Profile, busy: &[String]) -> Option<Findin
         "Files the browser keeps to load pages faster. It rebuilds them while you browse.",
     );
     let after = t("Seiten laden beim nächsten Mal etwas langsamer.", "Pages load a little slower the next time.");
-    Some(make(install, profile, "cache", Risk::Safe, what, after, Plan::Files(sets), (bytes, count), busy))
+    Some(make(install, profile, "cache", Risk::Safe, what, after, Plan::Files(sets), (bytes, count)))
 }
 
 /// Offene Tabs und Fenster vom letzten Mal.
-fn sessions(cx: &Context, install: &Install, profile: &Profile, busy: &[String]) -> Option<Finding> {
+fn sessions(cx: &Context, install: &Install, profile: &Profile) -> Option<Finding> {
     let what = t("Offene Tabs und Fenster vom letzten Mal.", "Open tabs and windows from the last session.");
     let after = t(
         "Der Browser stellt sie beim nächsten Start nicht mehr wieder her.",
@@ -498,7 +433,7 @@ fn sessions(cx: &Context, install: &Install, profile: &Profile, busy: &[String])
                 return None;
             }
             let folder = profile.data.join("Sessions");
-            let set = FileSet { folder, pattern: None, older_than_days: None, way: Way::Bin };
+            let set = FileSet::all(folder, Way::ForGood);
             let (bytes, count) = measure_sets(std::slice::from_ref(&set));
             (vec![set], bytes, count)
         }
@@ -507,7 +442,7 @@ fn sessions(cx: &Context, install: &Install, profile: &Profile, busy: &[String])
             let (mut bytes, mut count) = (0, 0);
             let backups = profile.data.join("sessionstore-backups");
             if is_dir(&backups) {
-                let set = FileSet { folder: backups, pattern: None, older_than_days: None, way: Way::Bin };
+                let set = FileSet::all(backups, Way::ForGood);
                 let (b, c) = measure_sets(std::slice::from_ref(&set));
                 (bytes, count) = (bytes + b, count + c);
                 sets.push(set);
@@ -516,12 +451,7 @@ fn sessions(cx: &Context, install: &Install, profile: &Profile, busy: &[String])
             if has_file(cx, &profile.data, "sessionstore.jsonlz4") {
                 bytes += fs::metadata(&session).map_or(0, |m| m.len());
                 count += 1;
-                sets.push(FileSet {
-                    folder: profile.data.clone(),
-                    pattern: Some("sessionstore.jsonlz4".into()),
-                    older_than_days: None,
-                    way: Way::Bin,
-                });
+                sets.push(FileSet::file(profile.data.clone(), "sessionstore.jsonlz4", Way::ForGood));
             }
             (sets, bytes, count)
         }
@@ -529,11 +459,11 @@ fn sessions(cx: &Context, install: &Install, profile: &Profile, busy: &[String])
     if count == 0 {
         return None;
     }
-    Some(make(install, profile, "sessions", Risk::Costs, what, after, Plan::Files(sets), (bytes, count), busy))
+    Some(make(install, profile, "sessions", Risk::Costs, what, after, Plan::Files(sets), (bytes, count)))
 }
 
 /// Verlauf, Download-Liste, Cookies und Formulardaten. Jede Datenbank nur einmal anfassen, je Art eine Regel.
-fn database_findings(cx: &Context, install: &Install, profile: &Profile, keep: &Keep, busy: &[String]) -> Vec<Finding> {
+fn database_findings(cx: &Context, install: &Install, profile: &Profile, keep: &Keep) -> Vec<Finding> {
     let data = &profile.data;
     let mut list = Vec::new();
     match install.engine {
@@ -546,7 +476,6 @@ fn database_findings(cx: &Context, install: &Install, profile: &Profile, keep: &
                     "history",
                     &history,
                     &["visits", "urls"],
-                    busy,
                     Risk::Costs,
                     t("Liste der besuchten Seiten.", "List of pages you visited."),
                     t(
@@ -561,7 +490,6 @@ fn database_findings(cx: &Context, install: &Install, profile: &Profile, keep: &
                     "downloads",
                     &history,
                     &["downloads", "downloads_url_chains", "downloads_slices"],
-                    busy,
                     Risk::Costs,
                     t(
                         "Liste der heruntergeladenen Dateien. Die Dateien selbst bleiben.",
@@ -579,7 +507,7 @@ fn database_findings(cx: &Context, install: &Install, profile: &Profile, keep: &
                 None
             };
             if let Some(db) = cookies {
-                list.push(unkept_finding(install, profile, &db, "cookies", "host_key", keep, busy));
+                list.push(unkept_finding(install, profile, &db, "cookies", "host_key", keep));
             }
             if has_file(cx, data, "Web Data") {
                 list.push(rows_finding(
@@ -588,7 +516,6 @@ fn database_findings(cx: &Context, install: &Install, profile: &Profile, keep: &
                     "forms",
                     &data.join("Web Data"),
                     &["autofill"],
-                    busy,
                     Risk::Touchy,
                     t(
                         "Was der Browser beim Ausfüllen von Formularen gespeichert hat, etwa Adressen.",
@@ -610,7 +537,6 @@ fn database_findings(cx: &Context, install: &Install, profile: &Profile, keep: &
                     "history",
                     &data.join("places.sqlite"),
                     &["moz_historyvisits"],
-                    busy,
                     Risk::Costs,
                     t("Liste der besuchten Seiten.", "List of pages you visited."),
                     t(
@@ -621,15 +547,7 @@ fn database_findings(cx: &Context, install: &Install, profile: &Profile, keep: &
                 ));
             }
             if has_file(cx, data, "cookies.sqlite") {
-                list.push(unkept_finding(
-                    install,
-                    profile,
-                    &data.join("cookies.sqlite"),
-                    "moz_cookies",
-                    "host",
-                    keep,
-                    busy,
-                ));
+                list.push(unkept_finding(install, profile, &data.join("cookies.sqlite"), "moz_cookies", "host", keep));
             }
             if has_file(cx, data, "formhistory.sqlite") {
                 list.push(rows_finding(
@@ -638,7 +556,6 @@ fn database_findings(cx: &Context, install: &Install, profile: &Profile, keep: &
                     "forms",
                     &data.join("formhistory.sqlite"),
                     &["moz_formhistory"],
-                    busy,
                     Risk::Touchy,
                     t(
                         "Was der Browser beim Ausfüllen von Formularen gespeichert hat, etwa Suchbegriffe.",
@@ -664,7 +581,6 @@ fn rows_finding(
     kind: &str,
     db: &Path,
     tables: &[&'static str],
-    busy: &[String],
     risk: Risk,
     what: Text,
     after: Text,
@@ -678,7 +594,7 @@ fn rows_finding(
         return None;
     }
     let rows = Rows::Clear { db: db.to_path_buf(), tables: tables.to_vec() };
-    Some(make(install, profile, kind, risk, what, after, Plan::Rows(rows), (0, count), busy))
+    Some(make(install, profile, kind, risk, what, after, Plan::Rows(rows), (0, count)))
 }
 
 /// Cookies: alle außer denen der Seiten auf der Liste.
@@ -689,7 +605,6 @@ fn unkept_finding(
     table: &'static str,
     column: &'static str,
     keep: &Keep,
-    busy: &[String],
 ) -> Option<Finding> {
     let count = count_unkept(db, table, column, &keep.sites);
     if count == 0 {
@@ -704,7 +619,7 @@ fn unkept_finding(
         "On the sites that are not on the list you are signed out afterwards.",
     );
     let rows = Rows::Unkept { db: db.to_path_buf(), table, column, keep: keep.sites.clone() };
-    Some(make(install, profile, "cookies", Risk::Costs, what, after, Plan::Rows(rows), (0, count), busy))
+    Some(make(install, profile, "cookies", Risk::Costs, what, after, Plan::Rows(rows), (0, count)))
 }
 
 /// Baut einen Fund mit Kennung, Bereich Spuren, Größe und Stand des Laufs.
@@ -718,34 +633,32 @@ fn make(
     after: Text,
     plan: Plan,
     (bytes, count): (u64, u64),
-    busy: &[String],
 ) -> Finding {
     let id = format!("browser:{}:{}:{}:{}", install.brand, install.tag, profile.name, kind);
-    let title = format!("{} {}: {}", install.name, profile.name, kind_label(kind));
+    let name = |label: &str| format!("{} {}: {label}", install.name, profile.name);
+    let label = kind_label(kind);
+    let title = t(&name(&label.de), &name(&label.en));
     let mut finding =
-        Finding::new(&id, Area::Traces, risk, &title, what, after, plan).measured(bytes, count, Vec::new());
-    finding.busy = busy.to_vec();
+        Finding::new(&id, Area::Traces, risk, title, what, after, plan).measured(bytes, count, Vec::new());
+    finding.busy = install.procs.iter().map(|name| (*name).to_owned()).collect();
     finding
 }
 
-fn kind_label(kind: &str) -> &'static str {
+fn kind_label(kind: &str) -> Text {
     match kind {
-        "cache" => "Zwischenspeicher",
-        "sessions" => "Sitzungen",
-        "history" => "Verlauf",
-        "downloads" => "Download-Liste",
-        "cookies" => "Cookies",
-        _ => "Formulardaten",
+        "cache" => t("Zwischenspeicher", "Cache"),
+        "sessions" => t("Sitzungen", "Sessions"),
+        "history" => t("Verlauf", "History"),
+        "downloads" => t("Download-Liste", "Download list"),
+        "cookies" => Text::same("Cookies"),
+        _ => t("Formulardaten", "Form data"),
     }
 }
 
-/// Größe und Anzahl der Dateien in den Ordnern, ohne Verknüpfungen zu folgen.
+/// Größe und Anzahl der Dateien, die `sweep` löschen würde.
 fn measure_sets(sets: &[FileSet]) -> (u64, u64) {
-    let stop = AtomicBool::new(false);
-    sets.iter().fold((0, 0), |(bytes, count), set| {
-        let sum = rust_bausteine::files::measure(&set.folder, &stop);
-        (bytes + sum.on_disk, count + sum.files)
-    })
+    let found = crate::sweep::files::measure_all(sets.to_vec());
+    (found.bytes, found.count)
 }
 
 fn read_only(db: &Path) -> Option<Connection> {
@@ -771,16 +684,6 @@ fn count_unkept(db: &Path, table: &str, column: &str, keep: &[String]) -> u64 {
 mod tests {
     use super::*;
     use crate::journal::write_fixture;
-
-    #[test]
-    fn a_running_browser_is_busy_and_an_unknown_state_counts_as_busy() {
-        let chrome = INSTALLS.iter().find(|i| i.brand == "chrome").unwrap();
-        assert!(busy(chrome, &None).len() == 1, "nicht zu ermitteln heißt laufend");
-        let idle: Running = Some(HashSet::from(["firefox".to_owned()]));
-        assert!(busy(chrome, &idle).is_empty());
-        let running: Running = Some(HashSet::from(["chrome".to_owned()]));
-        assert_eq!(busy(chrome, &running), vec!["Google Chrome".to_owned()]);
-    }
 
     #[test]
     fn profiles_are_only_the_real_ones() {

@@ -22,6 +22,8 @@ pub struct Info {
     pub downloaded: bool,
     /// wann zuletzt geprüft oder geholt wurde
     pub checked: Option<i64>,
+    /// für die nächste Anfrage: hat sich nichts geändert, kostet sie nichts
+    pub etag: Option<String>,
 }
 
 /// Was sich gegenüber der bisher geltenden Liste geändert hat.
@@ -70,8 +72,21 @@ pub(super) fn installed_text(cx: &Context) -> Option<String> {
     fs::read_to_string(file(cx)?).ok()
 }
 
+/// Eine Zeile des Merkzettels: "checked 1700000000" oder "etag …".
+fn noted(path: &Path, key: &str) -> Option<String> {
+    let text = fs::read_to_string(meta_of(path)).ok()?;
+    text.lines().find_map(|line| Some(line.strip_prefix(key)?.strip_prefix(' ')?.trim().to_owned()))
+}
+
 fn checked_at(path: &Path) -> Option<i64> {
-    fs::read_to_string(meta_of(path)).ok()?.strip_prefix("checked ")?.trim().parse().ok()
+    noted(path, "checked")?.parse().ok()
+}
+
+fn note(path: &Path, now: i64, etag: Option<&str>) -> std::io::Result<()> {
+    // Ein Zeilenumbruch im ETag könnte eine zweite Zeile unterschieben.
+    let etag =
+        etag.filter(|etag| !etag.contains(['\r', '\n'])).map(|etag| format!("etag {etag}\n")).unwrap_or_default();
+    journal::replace_file(&meta_of(path), format!("checked {now}\n{etag}").as_bytes())
 }
 
 /// Stand und Anzahl der Liste, die gerade gilt.
@@ -80,14 +95,21 @@ pub fn info() -> Info {
     let checked = file(&cx).and_then(|p| checked_at(&p));
     let downloaded = installed_text(&cx).is_some_and(|text| parse_list(&text).version > built_in().version);
     let (version, count) = with_active(&cx, |list| (list.version, list.entries.len()));
-    Info { version, count, downloaded, checked }
+    let etag = file(&cx).and_then(|p| noted(&p, "etag"));
+    Info { version, count, downloaded, checked, etag }
 }
 
 /// Prüft eine geholte Liste und tauscht sie ein. Gibt zurück, was neu oder geändert ist.
-pub fn install(bytes: &[u8]) -> Result<Changes, Refused> {
+pub fn install(bytes: &[u8], etag: Option<&str>) -> Result<Changes, Refused> {
     let cx = Context::new();
     let path = file(&cx).ok_or(Refused::NoFolder)?;
-    install_at(&path, bytes, journal::now())
+    install_at(&path, bytes, etag, journal::now())
+}
+
+/// Der Server sagt, dass sich nichts geändert hat: nur den Zeitpunkt merken.
+pub fn unchanged() -> std::io::Result<()> {
+    let Some(path) = file(&Context::new()) else { return Ok(()) };
+    note(&path, journal::now(), noted(&path, "etag").as_deref())
 }
 
 /// Ist es Zeit für eine neue Prüfung? Ohne Merkzettel ja, sonst nach einem Tag.
@@ -100,7 +122,7 @@ fn due_at(path: &Path, now: i64) -> bool {
 }
 
 /// Der Kern von `install`, mit dem Pfad als Parameter, damit Tests in einen Zwischenordner schreiben.
-fn install_at(path: &Path, bytes: &[u8], now: i64) -> Result<Changes, Refused> {
+fn install_at(path: &Path, bytes: &[u8], etag: Option<&str>, now: i64) -> Result<Changes, Refused> {
     if bytes.len() > MAX_BYTES {
         return Err(Refused::TooLarge);
     }
@@ -129,7 +151,7 @@ fn install_at(path: &Path, bytes: &[u8], now: i64) -> Result<Changes, Refused> {
     }
 
     journal::replace_file(path, bytes).map_err(|_| Refused::Write)?;
-    journal::replace_file(&meta_of(path), format!("checked {now}\n").as_bytes()).map_err(|_| Refused::Write)?;
+    note(path, now, etag).map_err(|_| Refused::Write)?;
     Ok(changes)
 }
 
@@ -148,9 +170,9 @@ mod tests {
     fn a_list_that_is_too_small_or_has_no_version_is_refused() {
         let dir = scratch();
         let path = dir.path().join("winapp2.ini");
-        assert_eq!(install_at(&path, b"[a]\nFileKey1=x|*\n", 1), Err(Refused::NoVersion));
+        assert_eq!(install_at(&path, b"[a]\nFileKey1=x|*\n", None, 1), Err(Refused::NoVersion));
         let small = b"; Version: 261121\n[a]\nFileKey1=x|*\n";
-        assert!(matches!(install_at(&path, small, 1), Err(Refused::TooFew { found: 1, .. })));
+        assert!(matches!(install_at(&path, small, None, 1), Err(Refused::TooFew { found: 1, .. })));
         assert!(!path.exists(), "abgelehnt heißt: nichts geschrieben");
     }
 
@@ -158,19 +180,22 @@ mod tests {
     fn a_list_that_is_not_text_or_too_large_is_refused() {
         let dir = scratch();
         let path = dir.path().join("winapp2.ini");
-        assert_eq!(install_at(&path, &[0xff, 0xfe, 0x00], 1), Err(Refused::NotText));
+        assert_eq!(install_at(&path, &[0xff, 0xfe, 0x00], None, 1), Err(Refused::NotText));
         let big = vec![b' '; MAX_BYTES + 1];
-        assert_eq!(install_at(&path, &big, 1), Err(Refused::TooLarge));
+        assert_eq!(install_at(&path, &big, None, 1), Err(Refused::TooLarge));
     }
 
     #[test]
     fn the_built_in_list_installs_without_changes_and_an_older_one_is_refused() {
         let dir = scratch();
         let path = dir.path().join("winapp2.ini");
-        assert_eq!(install_at(&path, BUILT_IN.as_bytes(), 100), Ok(Changes::default()));
+        assert_eq!(install_at(&path, BUILT_IN.as_bytes(), None, 100), Ok(Changes::default()));
         assert!(path.exists());
         let older = BUILT_IN.replacen("; Version: 261121", "; Version: 100000", 1);
-        assert_eq!(install_at(&path, older.as_bytes(), 101), Err(Refused::Older { have: 261_121, offered: 100_000 }));
+        assert_eq!(
+            install_at(&path, older.as_bytes(), None, 101),
+            Err(Refused::Older { have: 261_121, offered: 100_000 })
+        );
     }
 
     #[test]
@@ -179,7 +204,7 @@ mod tests {
         let path = dir.path().join("winapp2.ini");
         // Die erste Zeile mit FileKey1 gehört zu einem Eintrag. Ändert sich nur dessen Zeile, zählt er einmal.
         let changed = BUILT_IN.replacen("FileKey1=", "FileKey9=", 1);
-        let result = install_at(&path, changed.as_bytes(), 1).expect("gültige Liste");
+        let result = install_at(&path, changed.as_bytes(), None, 1).expect("gültige Liste");
         assert_eq!(result, Changes { new: 0, changed: 1 });
     }
 
@@ -188,7 +213,7 @@ mod tests {
         let dir = scratch();
         let path = dir.path().join("winapp2.ini");
         assert!(due_at(&path, 1_000), "ohne Merkzettel ist es Zeit");
-        install_at(&path, BUILT_IN.as_bytes(), 1_000).expect("gültige Liste");
+        install_at(&path, BUILT_IN.as_bytes(), None, 1_000).expect("gültige Liste");
         assert_eq!(checked_at(&path), Some(1_000));
         assert!(!due_at(&path, 1_000 + 3_600));
         assert!(due_at(&path, 1_000 + DAY));

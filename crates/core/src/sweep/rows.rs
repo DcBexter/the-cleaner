@@ -1,41 +1,26 @@
-//! Löscht Zeilen aus SQLite-Dateien der Browser: Verlauf, Cookies, Formulardaten, Download-Liste. Nur bei geschlossenem
-//! Browser (das prüft der Aufrufer über `busy`), und nie ohne vorherige Sicherung der ganzen Datei.
+//! Deletes rows from the SQLite files of the browsers: history, cookies, form data, download list. `sweep` has checked
+//! that the browser is closed. There is never a copy (see `finding::Rows`): SQLite itself protects against damage.
+// Area browser.
 
 use super::Outcome;
 use crate::browsers::sites;
 use crate::finding::Rows;
-use crate::journal::Journal;
 use crate::text::t;
 use rusqlite::{Connection, OpenFlags};
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
-/// Führt eine Zeilen-Regel aus. Vorher: Datei gewöhnlich, keine offenen Schreibdaten, Sicherung der ganzen Datei.
-pub(super) fn clean(rows: &Rows, journal: &Journal, run: u64, backups: &mut usize) -> Outcome {
-    let db = match rows {
-        Rows::Clear { db, .. } | Rows::Unkept { db, .. } => db,
-    };
-    if !is_plain_file(db) {
+/// One transaction for all tables of the finding: everything goes or nothing.
+pub(super) fn clean(rows: &Rows) -> Outcome {
+    let (Rows::Clear { db, .. } | Rows::Unkept { db, .. }) = rows;
+    if !fs::symlink_metadata(db).is_ok_and(|m| m.file_type().is_file()) {
         return Outcome::stuck(t(
             "Die Datenbank fehlt oder ist keine gewöhnliche Datei",
             "The database is missing or not a plain file",
         ));
     }
-    // Liegen noch Schreibdaten neben der Datei, fehlen sie in der Sicherung. Dann lieber gar nichts anfassen.
-    if has_pending_writes(db) {
-        return Outcome::stuck(t(
-            "Der Browser hat noch offene Daten, nichts geändert",
-            "The browser still has open data, nothing changed",
-        ));
-    }
-    *backups += 1;
-    if let Err(e) = journal.backup_db(run, *backups, db) {
-        return Outcome::stuck(t(
-            &format!("Sicherung ging nicht, nichts geändert: {e}"),
-            &format!("Backup failed, nothing changed: {e}"),
-        ));
-    }
-    match apply(rows) {
+    match apply(rows, db) {
         Ok(count) => Outcome { bytes: 0, count, open: None },
         Err(e) => Outcome::stuck(t(
             &format!("Die Datenbank ließ sich nicht ändern: {e}"),
@@ -44,12 +29,13 @@ pub(super) fn clean(rows: &Rows, journal: &Journal, run: u64, backups: &mut usiz
     }
 }
 
-fn apply(rows: &Rows) -> rusqlite::Result<u64> {
+fn apply(rows: &Rows, db: &Path) -> rusqlite::Result<u64> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let db = match rows {
-        Rows::Clear { db, .. } | Rows::Unkept { db, .. } => db,
-    };
     let mut conn = Connection::open_with_flags(db, flags)?;
+    // If the browser starts right now it holds the file. Then nothing happens, and we do not wait long.
+    conn.busy_timeout(Duration::from_millis(500))?;
+    // The deleted rows are overwritten with zeros, not only marked as free.
+    conn.pragma_update(None, "secure_delete", true)?;
     let tx = conn.transaction()?;
     let mut count = 0u64;
     match rows {
@@ -70,10 +56,12 @@ fn apply(rows: &Rows) -> rusqlite::Result<u64> {
         }
     }
     tx.commit()?;
+    // Old pages would still be in the WAL. Without one this does nothing.
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     Ok(count)
 }
 
-/// Die Zeilenkennungen, deren Host nicht auf der Liste steht.
+/// The IDs of the rows whose host is not on the list.
 fn unkept_rowids(conn: &Connection, table: &str, column: &str, keep: &[String]) -> rusqlite::Result<Vec<i64>> {
     let mut query = conn.prepare(&format!("SELECT rowid, \"{column}\" FROM \"{table}\""))?;
     let rows = query.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1).unwrap_or_default())))?;
@@ -94,28 +82,17 @@ fn table_exists(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
     Ok(found.is_some())
 }
 
-/// Eine Datei, keine Verknüpfung und kein Ordner.
-fn is_plain_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
-}
-
-/// Liegt neben der Datenbank ein Journal oder ein WAL mit Inhalt? Dann fehlt der Inhalt in der Sicherung.
-fn has_pending_writes(db: &Path) -> bool {
-    ["-wal", "-journal"].iter().any(|suffix| {
-        let mut name = db.as_os_str().to_owned();
-        name.push(suffix);
-        fs::metadata(name).is_ok_and(|m| m.len() > 0)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn cookie_db(dir: &Path) -> PathBuf {
+    fn cookie_db(dir: &Path, wal: bool) -> PathBuf {
         let db = dir.join("Cookies");
         let conn = Connection::open(&db).unwrap();
+        if wal {
+            conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(())).unwrap();
+        }
         conn.execute_batch(
             "CREATE TABLE cookies(host_key TEXT);
              INSERT INTO cookies VALUES ('example.com'), ('.www.example.com'), ('notexample.com'), ('other.org');",
@@ -124,49 +101,45 @@ mod tests {
         db
     }
 
-    fn rows_left(db: &Path, table: &str) -> i64 {
-        Connection::open(db).unwrap().query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+    fn rows_left(db: &Path) -> i64 {
+        Connection::open(db).unwrap().query_row("SELECT COUNT(*) FROM cookies", [], |r| r.get(0)).unwrap()
     }
 
     #[test]
-    fn only_the_unkept_cookies_go_and_undo_brings_the_file_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = cookie_db(dir.path());
-        let journal = Journal::new(dir.path().join("h"), true);
-        let rows =
-            Rows::Unkept { db: db.clone(), table: "cookies", column: "host_key", keep: vec!["example.com".into()] };
-        let mut backups = 0;
-        let outcome = clean(&rows, &journal, 77, &mut backups);
-        assert!(outcome.open.is_none());
-        assert_eq!(outcome.count, 2, "notexample.com und other.org");
-        assert_eq!(rows_left(&db, "cookies"), 2);
-        assert_eq!(journal.undo_while(77, || false).unwrap(), 1);
-        assert_eq!(rows_left(&db, "cookies"), 4, "die Sicherung hat alle Zeilen wieder hergestellt");
+    fn only_the_unkept_cookies_go_and_leave_no_trace() {
+        for wal in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = cookie_db(dir.path(), wal);
+            let keep = vec!["example.com".into()];
+            let outcome = clean(&Rows::Unkept { db: db.clone(), table: "cookies", column: "host_key", keep });
+            assert!(outcome.open.is_none());
+            assert_eq!(outcome.count, 2, "notexample.com and other.org");
+            assert_eq!(rows_left(&db), 2);
+            for file in fs::read_dir(dir.path()).unwrap() {
+                let bytes = fs::read(file.unwrap().path()).unwrap();
+                assert!(!bytes.windows(9).any(|w| w == b"other.org"), "still readable, wal: {wal}");
+            }
+        }
     }
 
     #[test]
     fn clear_empties_the_tables_it_knows_and_skips_missing_ones() {
         let dir = tempfile::tempdir().unwrap();
-        let db = cookie_db(dir.path());
-        let journal = Journal::new(dir.path().join("h"), false);
-        let rows = Rows::Clear { db: db.clone(), tables: vec!["cookies", "fehlt"] };
-        let mut backups = 0;
-        let outcome = clean(&rows, &journal, 78, &mut backups);
+        let db = cookie_db(dir.path(), false);
+        let outcome = clean(&Rows::Clear { db: db.clone(), tables: vec!["cookies", "missing"] });
         assert!(outcome.open.is_none());
-        assert_eq!(outcome.count, 4);
-        assert_eq!(rows_left(&db, "cookies"), 0);
+        assert_eq!((outcome.count, rows_left(&db)), (4, 0));
     }
 
     #[test]
-    fn open_writes_in_the_wal_stop_everything_and_nothing_changes() {
+    fn a_database_in_use_stays_as_it_is() {
         let dir = tempfile::tempdir().unwrap();
-        let db = cookie_db(dir.path());
-        fs::write(dir.path().join("Cookies-wal"), b"offen").unwrap();
-        let journal = Journal::new(dir.path().join("h"), false);
-        let rows = Rows::Clear { db: db.clone(), tables: vec!["cookies"] };
-        let mut backups = 0;
-        let outcome = clean(&rows, &journal, 79, &mut backups);
+        let db = cookie_db(dir.path(), false);
+        let browser = Connection::open(&db).unwrap();
+        browser.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let outcome = clean(&Rows::Clear { db: db.clone(), tables: vec!["cookies"] });
         assert!(outcome.open.is_some() && outcome.count == 0);
-        assert_eq!(rows_left(&db, "cookies"), 4);
+        browser.execute_batch("COMMIT").unwrap();
+        assert_eq!(rows_left(&db), 4);
     }
 }

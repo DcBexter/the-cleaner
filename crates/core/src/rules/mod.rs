@@ -9,7 +9,7 @@ pub mod store;
 mod winapp2;
 
 use crate::context::Context;
-use crate::finding::Finding;
+use crate::finding::{Area, Finding, Risk};
 use crate::text::t;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -21,8 +21,27 @@ pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
 }
 
 /// Die Namen der winapp2-Einträge, die zu diesem Rechner passen.
-pub fn matching() -> Vec<String> {
-    winapp2::matching(&Context::new())
+pub fn matching(cx: &Context) -> Vec<String> {
+    winapp2::matching(cx)
+}
+
+fn area(text: &str) -> Option<Area> {
+    Some(match text {
+        "programs" => Area::Programs,
+        "system" => Area::System,
+        "developer" => Area::Developer,
+        "traces" => Area::Traces,
+        _ => return None,
+    })
+}
+
+fn risk(text: &str) -> Option<Risk> {
+    Some(match text {
+        "safe" => Risk::Safe,
+        "costs" => Risk::Costs,
+        "touchy" => Risk::Touchy,
+        _ => return None,
+    })
 }
 
 /// Ein Text in beiden Sprachen, aus einer Liste mit genau zwei Einträgen. Sonst gilt die Regel als fehlerhaft.

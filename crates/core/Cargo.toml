@@ -14,6 +14,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # SQLite for browser history, cookies and form data. "bundled" ships its own library, the same on every system.
 rusqlite = { version = "0.37", features = ["bundled"] }
+# The recycle bin for single files. Already in the tree through `files`, which only offers whole folders.
+trash = "5.4.2"
 # Our own rules are TOML files. Small, no runtime dependencies.
 toml = "1"
 # Fingerprint of the winapp2 entries (SHA-256), computed the same way as tools/check_rules.py.

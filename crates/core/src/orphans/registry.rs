@@ -48,7 +48,7 @@ pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
             emit(
                 found,
                 "orphan:services",
-                "Dienst ohne Programm",
+                t("Dienst ohne Programm", "Service without a program"),
                 t("Ein Dienst, dessen Programm nicht mehr da ist.", "A service whose program is gone."),
                 t("Der Dienst wird entfernt und startet nicht mehr.", "The service is removed and no longer starts."),
                 services(probe),
@@ -60,7 +60,7 @@ pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
             emit(
                 found,
                 "orphan:autostart",
-                "Autostart ohne Programm",
+                t("Autostart ohne Programm", "Autostart without a program"),
                 t(
                     "Ein Programm, das beim Anmelden starten soll, dessen Datei fehlt.",
                     "A program that should start at sign-in, whose file is missing.",
@@ -75,7 +75,7 @@ pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
             emit(
                 found,
                 "orphan:app-paths",
-                "Startpfad ohne Programm",
+                t("Startpfad ohne Programm", "App path without a program"),
                 t(
                     "Ein Eintrag, mit dem Windows ein Programm über seinen Namen findet, dessen Datei fehlt.",
                     "An entry Windows uses to find a program by name, whose file is missing.",
@@ -88,7 +88,7 @@ pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
 }
 
 /// Schickt einen Fund, wenn es Einträge gibt. Adminrechte gelten, sobald ein Eintrag aus HKLM stammt.
-fn emit(found: &(dyn Fn(Finding) + Sync), id: &str, title: &str, what: Text, after: Text, hits: Vec<Hit>) {
+fn emit(found: &(dyn Fn(Finding) + Sync), id: &str, title: Text, what: Text, after: Text, hits: Vec<Hit>) {
     if hits.is_empty() {
         return;
     }
@@ -114,11 +114,7 @@ fn services(probe: &dyn Probe) -> Vec<Hit> {
         }
         let Some(image) = service.text("ImagePath") else { continue };
         if judge(&image, probe) == Verdict::Gone {
-            hits.push(Hit {
-                label: format!("{name} -> {image}"),
-                change: Change::RegKey { key: format!(r"HKLM\{SERVICES}\{name}") },
-                admin: true,
-            });
+            hits.push(Hit { label: format!("{name} -> {image}"), change: Change::ServiceGone { name }, admin: true });
         }
     }
     hits

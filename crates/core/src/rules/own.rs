@@ -1,10 +1,11 @@
 //! Eigene Regeln aus `rules/own`, geprüft und in das Programm eingebaut. Sie löschen endgültig.
-//! Was hier nicht gilt, steht unten bei `build`: Regeln mit `keep` oder `command` werden nicht angeboten.
+//! Was hier nicht gilt, steht unten bei `build`: Regeln mit `command` werden noch nicht angeboten.
 
-use super::paths::{self, expand, measure};
-use super::{pair, par_map};
+use super::paths::expand;
+use super::{area, pair, par_map, risk};
 use crate::context::Context;
-use crate::finding::{Area, Finding, Part, Plan, Risk, Way};
+use crate::finding::{FileSet, Finding, Way};
+use crate::text::Text;
 use serde::Deserialize;
 use std::fs;
 use std::path::PathBuf;
@@ -54,6 +55,8 @@ pub(super) struct Rule {
     command: Vec<String>,
     #[serde(default)]
     admin: bool,
+    #[serde(default)]
+    source: String,
 }
 
 /// Alle Regeln aus den eingebauten Dateien. Einmal je Programmlauf gelesen, danach nur noch aus dem Speicher.
@@ -66,25 +69,6 @@ fn rules() -> &'static [Rule] {
 
 pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
     par_map(rules(), |rule| build(cx, rule).map(found));
-}
-
-fn area(text: &str) -> Option<Area> {
-    Some(match text {
-        "programs" => Area::Programs,
-        "system" => Area::System,
-        "developer" => Area::Developer,
-        "traces" => Area::Traces,
-        _ => return None,
-    })
-}
-
-fn risk(text: &str) -> Option<Risk> {
-    Some(match text {
-        "safe" => Risk::Safe,
-        "costs" => Risk::Costs,
-        "touchy" => Risk::Touchy,
-        _ => return None,
-    })
 }
 
 /// Die Orte dieser Regel auf diesem System. Leer heißt: nichts zu tun oder nicht passend.
@@ -102,52 +86,38 @@ fn places(cx: &Context, rule: &Rule) -> Vec<PathBuf> {
 
 /// Baut den Fund einer Regel. Gibt `None` zurück, wenn es nichts zu finden gibt oder die Regel nicht sicher ist.
 fn build(cx: &Context, rule: &Rule) -> Option<Finding> {
-    // Ausschlusslisten (`keep`) und fremde Befehle (`command`) gibt es in der Ausführung noch nicht: Solche
-    // Regeln werden lieber nicht angeboten als falsch gelöscht.
-    if !rule.keep.is_empty() || !rule.command.is_empty() {
+    // Eigene Befehle der Werkzeuge gehen über `Plan::Command`. Bis der Bereich regeln das baut, werden sie nicht
+    // angeboten statt ihre Dateien zu löschen.
+    if !rule.command.is_empty() {
         return None;
     }
     let (area, risk) = (area(&rule.area)?, risk(&rule.risk)?);
     let (what, after) = (pair(&rule.what)?, pair(&rule.after)?);
-    let age = (rule.min_age_days > 0).then_some(rule.min_age_days);
-    let patterns: Vec<Option<String>> =
-        if rule.only.is_empty() { vec![None] } else { rule.only.iter().cloned().map(Some).collect() };
-
-    let mut sets = Vec::new();
-    let mut parts = Vec::new();
-    let (mut bytes, mut count) = (0u64, 0u64);
-    for place in places(cx, rule) {
-        // Eine einzelne Datei: ihr Ordner mit ihrem Namen als Muster, sonst kommt der Ordner daneben mit.
-        let targets = if fs::metadata(&place).is_ok_and(|m| m.is_file()) {
-            let folder = place.parent()?.to_path_buf();
-            let name = place.file_name()?.to_string_lossy().into_owned();
-            vec![paths::set(folder, Some(name), age, Way::ForGood)]
-        } else {
-            patterns.iter().map(|p| paths::set(place.clone(), p.clone(), age, Way::ForGood)).collect()
-        };
-        for set in targets.into_iter().filter_map(paths::guarded) {
-            let (set_bytes, set_count) = measure(cx, &set);
-            if set_bytes == 0 && set_count == 0 {
-                continue;
+    let older_than_days = (rule.min_age_days > 0).then_some(rule.min_age_days);
+    let sets = places(cx, rule)
+        .into_iter()
+        .filter_map(|place| {
+            // Eine einzelne Datei: ihr Ordner mit ihrem Namen als Muster, sonst kommt der Ordner daneben mit.
+            if fs::metadata(&place).is_ok_and(|m| m.is_file()) {
+                let name = place.file_name()?.to_string_lossy().into_owned();
+                let file = FileSet::file(place.parent()?.to_path_buf(), &name, Way::ForGood);
+                return Some(FileSet { older_than_days, ..file });
             }
-            bytes += set_bytes;
-            count += set_count;
-            parts.push(Part {
-                name: set.folder.join(set.pattern.as_deref().unwrap_or("")).display().to_string(),
-                bytes: set_bytes,
-            });
-            sets.push(set);
-        }
-    }
-    if sets.is_empty() {
-        return None;
-    }
-    let admin = rule.admin || sets.iter().any(|set| paths::needs_admin(&set.folder));
-    let mut finding =
-        Finding::new(&format!("rule:{}", rule.id), area, risk, &rule.title, what, after, Plan::Files(sets))
-            .measured(bytes, count, parts);
+            Some(FileSet {
+                only: rule.only.clone(),
+                keep: rule.keep.clone(),
+                // Ein Muster gilt nur für den genannten Ordner, nicht für alles darunter.
+                deep: rule.only.is_empty(),
+                older_than_days,
+                ..FileSet::all(place, Way::ForGood)
+            })
+        })
+        .collect();
+    let title = Text::same(&rule.title);
+    let mut finding = Finding::of_files(&format!("own:{}", rule.id), area, risk, title, what, after, sets)?;
     finding.busy = rule.busy.clone();
-    finding.admin = admin;
+    finding.admin |= rule.admin;
+    finding.source = Some(rule.source.clone()).filter(|source| !source.is_empty());
     Some(finding)
 }
 
@@ -163,36 +133,6 @@ mod tests {
             assert!(area(&rule.area).is_some(), "{}: area", rule.id);
             assert!(risk(&rule.risk).is_some(), "{}: risk", rule.id);
             assert!(pair(&rule.what).is_some() && pair(&rule.after).is_some(), "{}: texts", rule.id);
-        }
-    }
-
-    #[test]
-    fn rules_with_keep_or_command_are_not_offered() {
-        let cx = Context::new();
-        let mut rule = rules()[0].clone_for_test();
-        rule.keep = vec!["*.json".into()];
-        assert!(build(&cx, &rule).is_none());
-    }
-
-    impl Rule {
-        fn clone_for_test(&self) -> Rule {
-            Rule {
-                id: self.id.clone(),
-                title: self.title.clone(),
-                area: self.area.clone(),
-                risk: self.risk.clone(),
-                what: self.what.clone(),
-                after: self.after.clone(),
-                windows: self.windows.clone(),
-                linux: self.linux.clone(),
-                env: self.env.clone(),
-                only: self.only.clone(),
-                keep: self.keep.clone(),
-                min_age_days: self.min_age_days,
-                busy: self.busy.clone(),
-                command: self.command.clone(),
-                admin: self.admin,
-            }
         }
     }
 }
