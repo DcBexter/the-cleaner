@@ -177,16 +177,17 @@ mod windows {
         if !on_a_runner() {
             return;
         }
-        let principals = [
-            "<UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel>",
-            "<GroupId>S-1-5-32-545</GroupId><RunLevel>LeastPrivilege</RunLevel>",
-        ];
-        for principal in principals {
+        let system = "<UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel>";
+        let users = "<GroupId>S-1-5-32-545</GroupId><RunLevel>LeastPrivilege</RunLevel>";
+        let rights = "O:BAG:SYD:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FR;;;BU)";
+        let named = format!("<SecurityDescriptor>{rights}</SecurityDescriptor>");
+        // The usual rights, rights in the XML, and rights that someone set later
+        for (principal, named, set) in [(users, "", ""), (system, named.as_str(), ""), (system, "", rights)] {
             let path = format!(r"\{}", unique());
             let xml = format!(
                 r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>Größe &amp; Co</Description></RegistrationInfo>
+  <RegistrationInfo>{named}<Description>Größe &amp; Co</Description></RegistrationInfo>
   <Triggers><LogonTrigger><Delay>PT5M</Delay></LogonTrigger></Triggers>
   <Principals><Principal id="Author">{principal}</Principal></Principals>
   <Settings><Enabled>true</Enabled><ExecutionTimeLimit>PT1H</ExecutionTimeLimit></Settings>
@@ -195,8 +196,7 @@ mod windows {
   </Exec></Actions>
 </Task>"#
             );
-            let rights = "O:BAG:SYD:(A;;FA;;;BA)(A;;FA;;;SY)(A;;FR;;;BU)";
-            tasks::restore(&path, &serde_json::json!({ "xml": xml, "rights": rights }).to_string()).unwrap();
+            tasks::restore(&path, &serde_json::json!({ "xml": xml, "rights": set }).to_string()).unwrap();
             let state = || tasks::definition(&path).ok();
             assert!(state().is_some(), "{:?}", tasks::definition(&path));
             there_and_back(Change::Task { path: path.clone(), on: false }, state);

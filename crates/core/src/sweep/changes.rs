@@ -508,7 +508,7 @@ mod tests {
 
     #[test]
     fn a_file_changes_only_from_the_state_of_the_search_and_comes_back() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = rights::test_dir();
         let path = dir.path().join("startup.desktop");
         fs::write(&path, "Hidden=false").unwrap();
         let (outcome, saved) = apply(&[write(&path, Some("something else"), "Hidden=true")]);
@@ -528,7 +528,7 @@ mod tests {
 
     #[test]
     fn a_new_file_gets_its_folder_and_goes_again() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = rights::test_dir();
         let path = dir.path().join("autostart").join("new.desktop");
         let (outcome, saved) = apply(&[write(&path, None, "Hidden=true")]);
         assert!(outcome.open.is_none() && path.is_file(), "{:?}", outcome.open);
@@ -540,7 +540,7 @@ mod tests {
     #[test]
     fn a_changed_file_keeps_its_mode_and_a_second_name_is_not_cut_off() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = rights::test_dir();
         let path = dir.path().join(".profile");
         fs::write(&path, "a").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o751)).unwrap();
@@ -554,7 +554,7 @@ mod tests {
 
     #[test]
     fn a_failed_backup_stops_everything() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = rights::test_dir();
         let path = dir.path().join("new.desktop");
         let full = || Err(io::Error::other("full"));
         let outcome = apply_all(&[write(&path, None, "x")], &mut Memory { on_save: Some(&full), ..Memory::default() });
@@ -563,7 +563,7 @@ mod tests {
 
     #[test]
     fn what_changes_while_saving_is_not_overwritten() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = rights::test_dir();
         let path = dir.path().join("a");
         fs::write(&path, "old").unwrap();
         let installer = || fs::write(&path, "from an installer");
@@ -575,7 +575,7 @@ mod tests {
 
     #[test]
     fn one_entry_that_is_stuck_does_not_hold_up_the_others() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = rights::test_dir();
         let [a, b, c] = ["a", "b", "c"].map(|name| dir.path().join(name));
         let (outcome, saved) = apply(&[write(&a, None, "x"), write(&b, Some("gone"), "x"), write(&c, None, "x")]);
         assert!(a.exists() && c.exists() && !b.exists());
@@ -585,7 +585,7 @@ mod tests {
 
     #[test]
     fn a_move_never_replaces_a_file_and_comes_back() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = rights::test_dir();
         let (from, to) = (dir.path().join("a.txt"), dir.path().join("b.txt"));
         fs::write(&from, "new").unwrap();
         fs::write(&to, "important").unwrap();
@@ -605,7 +605,7 @@ mod tests {
 
     #[test]
     fn odd_paths_are_refused() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = rights::test_dir();
         for path in [Path::new("relative"), &dir.path().join("x").join("..").join("a")] {
             assert!(apply(&[write(path, None, "x")]).0.open.is_some(), "{}", path.display());
         }
@@ -668,7 +668,7 @@ mod tests {
 
     #[test]
     fn system_a_dangling_link_is_never_followed() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = rights::test_dir();
         let outside = dir.path().join("outside.desktop");
         let link = dir.path().join("autostart.desktop");
         if let Err(e) = make_link(&outside, &link) {

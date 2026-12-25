@@ -78,7 +78,8 @@ mod win {
     };
     use windows::Win32::System::TaskScheduler::{
         IExecAction, IRegisteredTask, ITaskService, TASK_ACTION_EXEC, TASK_ACTION_TYPE, TASK_CREATE,
-        TASK_LOGON_INTERACTIVE_TOKEN_OR_PASSWORD, TASK_LOGON_NONE, TASK_LOGON_PASSWORD, TASK_LOGON_TYPE, TaskScheduler,
+        TASK_DONT_ADD_PRINCIPAL_ACE, TASK_LOGON_INTERACTIVE_TOKEN_OR_PASSWORD, TASK_LOGON_NONE, TASK_LOGON_PASSWORD,
+        TASK_LOGON_TYPE, TaskScheduler,
     };
     use windows::Win32::System::Variant::VARIANT;
     use windows::core::{BSTR, Interface};
@@ -224,6 +225,13 @@ mod win {
             .map_err(|e| failed(&e))
     }
 
+    /// Without the entries that a task gets from its folder: those come by themselves, and given they would be there
+    /// twice.
+    fn own_rights(rights: &str) -> String {
+        let inherited = |entry: &str| entry.split(';').nth(1).is_some_and(|flags| flags.contains("ID"));
+        rights.split_inclusive(')').filter(|entry| !inherited(entry)).collect()
+    }
+
     /// Registers the task again, in its folder and with its rights. One that is there again is not replaced.
     pub(crate) fn restore(path: &str, definition: &str) -> Result<(), Text> {
         check(path, true)?;
@@ -234,19 +242,20 @@ mod win {
         // SAFETY: `service` is connected, all values live during the call. The XML says who it runs as.
         let made = unsafe {
             service.GetFolder(&BSTR::from("\\")).and_then(|root| {
-                root.RegisterTask(
-                    &BSTR::from(path),
-                    &BSTR::from(&old.xml),
-                    TASK_CREATE.0,
-                    &none,
-                    &none,
-                    TASK_LOGON_NONE,
-                    &VARIANT::from(BSTR::from(&old.rights)),
-                )
+                let (path, xml) = (BSTR::from(path), BSTR::from(&old.xml));
+                let task = root.RegisterTask(&path, &xml, TASK_CREATE.0, &none, &none, TASK_LOGON_NONE, &none)?;
+                // Mostly the XML names the rights, or they are the usual ones. If not, someone had set them later.
+                if !old.rights.is_empty() && saved(&task)?.rights != old.rights {
+                    let rights = BSTR::from(own_rights(&old.rights));
+                    task.SetSecurityDescriptor(&rights, TASK_DONT_ADD_PRINCIPAL_ACE.0).inspect_err(|_| {
+                        let _ = root.DeleteTask(&path, 0);
+                    })?;
+                }
+                Ok(())
             })
         };
         match made {
-            Ok(_) => Ok(()),
+            Ok(()) => Ok(()),
             // Undone before, and only the note about it is missing
             Err(e) if e.code() == ERROR_ALREADY_EXISTS.to_hresult() => {
                 let same = with(path, |task| Ok(saved(task).is_ok_and(|now| now == old)))?;
@@ -259,6 +268,12 @@ mod win {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn rights_from_the_folder_are_left_out() {
+            let all = "O:BAG:SYD:AI(A;;FA;;;BA)(A;ID;0x1f019f;;;BA)(A;OICIID;FA;;;SY)(A;;FR;;;SY)";
+            assert_eq!(own_rights(all), "O:BAG:SYD:AI(A;;FA;;;BA)(A;;FR;;;SY)");
+        }
 
         /// Only reads. This task is part of every Windows.
         #[test]

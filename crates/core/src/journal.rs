@@ -508,7 +508,7 @@ mod tests {
 
     #[test]
     fn a_disabled_log_writes_nothing() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = rights::test_dir();
         let journal = Journal::at(dir.path().join("h"), false);
         journal.record(&[entry(1, now())]).unwrap();
         assert!(!dir.path().join("h").exists() && journal.runs().is_empty());
@@ -516,7 +516,7 @@ mod tests {
 
     #[test]
     fn a_run_adds_up_and_says_what_can_be_undone() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = rights::test_dir();
         let journal = Journal::at(dir.path().join("h"), true);
         let file = dir.path().join("autostart.desktop");
         // Not text, and it still comes back
@@ -540,7 +540,7 @@ mod tests {
 
     #[test]
     fn what_was_changed_since_is_not_overwritten_and_stays_saved() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = rights::test_dir();
         let journal = Journal::at(dir.path().join("h"), true);
         let file = dir.path().join("a");
         change(&journal, 7000, &file, b"old", "new");
@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     fn lines_and_backups_go_after_ninety_days_or_when_cleared() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = rights::test_dir();
         let journal = Journal::at(dir.path().join("h"), true);
         let now = 1_000_000_000;
         for days in [91, 89] {
@@ -569,7 +569,7 @@ mod tests {
 
     #[test]
     fn half_a_line_or_half_a_backup_from_a_crash_costs_nothing_else() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = rights::test_dir();
         let journal = Journal::at(dir.path().join("h"), true);
         journal.record(&[entry(1000, 1)]).unwrap();
         let mut log = fs::read(journal.log_file()).unwrap();
@@ -587,7 +587,7 @@ mod tests {
     /// Between saving and changing a crash is possible, and between undoing and the note about it.
     #[test]
     fn a_change_that_was_never_made_counts_as_undone() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = rights::test_dir();
         let journal = Journal::at(dir.path().join("h"), true);
         let file = dir.path().join("a");
         change(&journal, 7000, &file, b"old", "new");
@@ -599,7 +599,7 @@ mod tests {
 
     #[test]
     fn two_programs_at_the_same_time_lose_no_line_and_share_no_number() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = rights::test_dir();
         let journal = || Journal::at(dir.path().join("h"), true);
         let old = entry(1000, 1);
         journal().record(&[old]).unwrap();

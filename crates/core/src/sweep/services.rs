@@ -136,7 +136,9 @@ mod win {
     use std::fs;
     use std::io::ErrorKind;
     use std::path::Path;
-    use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SERVICE_EXISTS};
+    use std::thread;
+    use std::time::Duration;
+    use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SERVICE_EXISTS, ERROR_SERVICE_MARKED_FOR_DELETE};
     use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
     use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
     use windows::Win32::System::Services::{
@@ -203,6 +205,13 @@ mod win {
         }
         if kind & COPY != 0 {
             return refused("ist nur die Kopie für einen Benutzer", "is only the copy for one user");
+        }
+        if read("DeleteFlag")?.is_some() {
+            // Saved like this, it would come back only to go again at the next start.
+            return refused(
+                "wird schon entfernt, das endet mit dem nächsten Neustart",
+                "is being removed already, that ends with the next restart",
+            );
         }
         if is_needed(name) || read("LaunchProtected")?.unwrap_or(0) != 0 {
             return refused(
@@ -342,7 +351,23 @@ mod win {
             return Err(t(&format!("{name} läuft noch"), &format!("{name} is still running")));
         }
         // SAFETY: `service` is open with the right to delete it.
-        unsafe { DeleteService(service.0) }.map_err(|e| failed(&e))
+        unsafe { DeleteService(service.0) }.map_err(|e| failed(&e))?;
+        drop(service);
+        // The service manager tidies up a moment later. As long as someone else has the service open it waits, at the
+        // latest until the next restart. That is fine, it is only a pity for undoing right away.
+        let key = key(name)?;
+        wait(|| registry::value(&key, "Type") == Ok(None));
+        Ok(())
+    }
+
+    /// Asks again for up to two seconds.
+    fn wait(done: impl Fn() -> bool) {
+        for _ in 0..100 {
+            if done() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Creates the service again. What the service manager does not ask for goes back through the registry; it reads
@@ -357,13 +382,13 @@ mod win {
         let config = Config::of(&tree)?;
         let manager = manager(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)?;
         let texts = [name, &config.title, &config.program, &config.group, &config.account].map(wide);
-        let [name, title, program, group, account] = &texts;
+        let [id, title, program, group, account] = &texts;
         let or_none = |text: &Vec<u16>| if text.len() > 1 { PCWSTR(text.as_ptr()) } else { PCWSTR::null() };
         // SAFETY: every text ends with zero, the list of dependencies with two, and all live during the call.
         let made = unsafe {
             CreateServiceW(
                 manager.0,
-                PCWSTR(name.as_ptr()),
+                PCWSTR(id.as_ptr()),
                 or_none(title),
                 SERVICE_ALL_ACCESS,
                 ENUM_SERVICE_TYPE(config.kind),
@@ -380,6 +405,12 @@ mod win {
         let service = match made {
             Ok(service) => Handle(service),
             // Undone before, and only the note about it is missing
+            Err(e) if e.code() == ERROR_SERVICE_MARKED_FOR_DELETE.to_hresult() => {
+                return Err(t(
+                    &format!("{name} wird noch entfernt. Nach einem Neustart geht es"),
+                    &format!("{name} is still being removed. After a restart it works"),
+                ));
+            }
             Err(e) if e.code() == ERROR_SERVICE_EXISTS.to_hresult() => {
                 return if registry::tree(&own)?.as_ref() == Some(&tree) { Ok(()) } else { Err(failed(&e)) };
             }

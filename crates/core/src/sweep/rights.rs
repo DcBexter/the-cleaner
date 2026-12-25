@@ -267,6 +267,17 @@ pub(super) fn io_error(error: windows::core::Error) -> io::Error {
     }
 }
 
+/// A temporary folder for tests that change files through `sweep`. With administrator rights that only works where
+/// nobody else can write, and the usual one on the runners of GitHub lies on a drive that is open to all.
+#[cfg(test)]
+pub(crate) fn test_dir() -> tempfile::TempDir {
+    match std::env::home_dir() {
+        Some(home) if cfg!(windows) && crate::context::is_elevated() => tempfile::tempdir_in(home),
+        _ => tempfile::tempdir(),
+    }
+    .expect("test folder")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
