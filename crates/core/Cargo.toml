@@ -1,0 +1,19 @@
+[package]
+name = "cleaner-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The Cleaner ohne Oberfläche: Funde suchen, prüfen und umkehrbar aufräumen"
+publish = false
+
+[dependencies]
+# Ordner messen, lesen und löschen, ohne Verknüpfungen zu folgen. Vorläufig der Branch, der Commit steht in Cargo.lock.
+rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", branch = "dateikern", features = ["files"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+# Noch ohne Bedarf: windows (Registry, Dienste, Aufgaben, WMI, nur mit den Features, die gebraucht werden) und
+# rusqlite (bundled, Browser-Verlauf) kommen mit den Modulen, die sie brauchen. Ein Crate ohne Nutzer warnt.

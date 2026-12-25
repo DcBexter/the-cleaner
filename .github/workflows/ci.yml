@@ -29,3 +29,24 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: DcBexter/rust-bausteine/ablauf/pruefen@0ce338b1a7b0e0327f27f645992e49db422ba7f6 # v0.4.8
+
+  # Tests, die Adminrechte oder echte Systemdienste brauchen. Läuft nur auf den Wegwerf-Runnern von GitHub,
+  # dort als Administrator. Auf dem eigenen Rechner nie ausführen (siehe CONTRIBUTING.md).
+  system:
+    name: System ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      CLEANER_SYSTEM_TESTS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup liest rust-toolchain.toml, die Runner haben es schon; so bleibt der Job schlank
+      - name: Systemtests
+        shell: bash
+        run: cargo test --workspace --locked system_
