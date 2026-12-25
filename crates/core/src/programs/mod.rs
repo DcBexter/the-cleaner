@@ -13,7 +13,7 @@ mod store;
 mod windows;
 
 #[cfg(windows)]
-pub(crate) use windows::is_entered;
+pub(crate) use windows::{is_entered, library};
 
 use crate::context::Context;
 #[cfg(windows)]
@@ -45,7 +45,8 @@ pub struct Program {
     pub title: String,
     pub publisher: Option<String>,
     pub version: Option<String>,
-    /// `None` when the system does not know it. Then [`size`] measures.
+    /// What the system says, for a start. On Windows the program wrote it down itself, and it is often far too small. So
+    /// [`size`] replaces it afterwards, for every program with a folder.
     pub bytes: Option<u64>,
     /// Unix seconds
     pub installed: Option<i64>,
@@ -61,16 +62,22 @@ pub struct Program {
 
 /// Reports every program as soon as it is known.
 pub fn list(cx: &Context, found: &(dyn Fn(Program) + Sync)) {
-    #[cfg(windows)]
-    std::thread::scope(|scope| {
-        scope.spawn(|| windows::list(cx, found));
-        store::list(found);
-    });
-    #[cfg(unix)]
-    linux::list(cx, found);
+    list_all(cx, found);
 }
 
-/// How much it takes up, measured in its folder. For those without `bytes`, one after the other in the background.
+/// Says whether that was all of them. A source that does not answer looks as if nothing was installed.
+fn list_all(cx: &Context, found: &(dyn Fn(Program) + Sync)) -> bool {
+    #[cfg(windows)]
+    return std::thread::scope(|scope| {
+        let setups = scope.spawn(|| windows::list(cx, found));
+        store::list(found) & setups.join().unwrap_or(false)
+    });
+    #[cfg(unix)]
+    linux::list(cx, found)
+}
+
+/// How much it takes up, measured in its folder. For all that have one, one after the other in the background: a few
+/// milliseconds each. `None` when there is nothing to measure, then `bytes` stays.
 pub fn size(program: &Program, stop: &AtomicBool) -> Option<u64> {
     let sum = files::measure(program.folder.as_deref()?, stop);
     (sum.files > 0).then_some(sum.bytes)
@@ -102,6 +109,9 @@ pub fn remove(program: &Program) -> Option<Finding> {
     #[cfg(unix)]
     let (plan, what, others) = linux::remove(cx, program)?;
     let after = without(program).unwrap_or_else(|| {
+        if program.kind == Kind::Store {
+            return t("Die App ist weg.", "The app is gone.");
+        }
         if program.kind == Kind::Snap {
             return t(
                 "Das Programm ist weg. Snap hebt seine Daten noch 31 Tage auf.",
@@ -113,11 +123,25 @@ pub fn remove(program: &Program) -> Option<Finding> {
             "The program is gone. After that you can search for leftovers.",
         )
     });
-    let mut finding =
-        Finding::new(&program.id, Area::Programs, Risk::Costs, Text::same(&program.title), what, after, plan);
+    // Windows deletes the data of an app together with it, without the recycle bin.
+    #[cfg(windows)]
+    let after = match program.kind {
+        Kind::Store if store::is_linux(&program.id) => t(
+            "Alle Dateien in diesem Linux sind dann endgültig weg.",
+            "All files in this Linux are gone for good then.",
+        ),
+        Kind::Store => t(
+            &format!("{} Was die App auf diesem Computer gespeichert hat, ist endgültig weg.", after.de),
+            &format!("{} What the app stored on this computer is gone for good.", after.en),
+        ),
+        _ => after,
+    };
+    let risk = if program.kind == Kind::Store { Risk::Touchy } else { Risk::Costs };
+    let mut finding = Finding::new(&program.id, Area::Programs, risk, Text::same(&program.title), what, after, plan);
     finding.admin = cfg!(unix) && program.admin;
     let count = 1 + others.len() as u64;
-    Some(finding.measured(program.bytes.unwrap_or(0), count, others))
+    let bytes = size(program, &AtomicBool::new(false)).or(program.bytes).unwrap_or(0);
+    Some(finding.measured(bytes, count, others))
 }
 
 fn without(program: &Program) -> Option<Text> {
@@ -129,25 +153,29 @@ fn without(program: &Program) -> Option<Text> {
     known::without(program.kind, name)
 }
 
-/// One program by its ID, read again. For the terminal and for the helper, which only gets IDs.
+/// One program by its ID, read again. For the terminal, and on Linux for the helper, which only gets IDs. An uninstaller
+/// of Windows never runs through the helper: Windows itself asks for the rights of that one program.
 pub fn find(cx: &Context, id: &str) -> Option<Program> {
     #[cfg(windows)]
     return windows::find(cx, id).or_else(|| store::find(id));
     #[cfg(unix)]
-    all(cx).into_iter().find(|program| program.id == id)
+    all(cx).0.into_iter().find(|program| program.id == id)
 }
 
-fn all(cx: &Context) -> Vec<Program> {
+/// All programs, and whether nothing is missing.
+fn all(cx: &Context) -> (Vec<Program>, bool) {
     let all = Mutex::new(Vec::new());
-    list(cx, &|program| all.lock().unwrap_or_else(|e| e.into_inner()).push(program));
-    all.into_inner().unwrap_or_else(|e| e.into_inner())
+    let complete = list_all(cx, &|program| all.lock().unwrap_or_else(|e| e.into_inner()).push(program));
+    (all.into_inner().unwrap_or_else(|e| e.into_inner()), complete)
 }
 
 /// What is left after removing it, only with clear evidence, into the recycle bin. Nothing while it is still installed,
 /// so it can be asked right after `sweep`. What needs administrator rights is marked: `sweep` takes it only when this
 /// program itself has them.
+///
+/// Leftovers are what no installed program uses. So nothing is offered when the list of programs has a hole.
 pub fn leftovers(cx: &Context, program: &Program) -> Vec<Finding> {
-    let others = all(cx);
+    let (others, true) = all(cx) else { return Vec::new() };
     if others.iter().any(|other| other.id == program.id) {
         return Vec::new();
     }
@@ -156,7 +184,9 @@ pub fn leftovers(cx: &Context, program: &Program) -> Vec<Finding> {
 
 /// Leftovers of programs that were removed earlier, a source of `scan`.
 pub fn find_leftovers(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
-    leftovers::old(cx, &all(cx), found);
+    if let (others, true) = all(cx) {
+        leftovers::old(cx, &others, found);
+    }
 }
 
 /// Midnight of a day in Unix seconds, `None` when there is no such day.
@@ -189,11 +219,30 @@ mod tests {
         assert!(unix_day(2026, 2, 29).is_none() && unix_day(2026, 13, 1).is_none() && unix_day(2026, 1, 0).is_none());
     }
 
+    /// Only reads. Windows deletes the data of an app with it, so nobody may take that for a removal without loss. And no
+    /// finding says 0 bytes when there is a folder to measure.
+    #[cfg(windows)]
+    #[test]
+    fn removing_an_app_says_that_its_data_goes_too() {
+        let programs = all(&Context::new()).0;
+        let app = |program: &&Program| program.kind == Kind::Store && program.needed.is_none();
+        for finding in programs.iter().filter(app).take(3).filter_map(remove) {
+            assert_eq!(finding.risk, Risk::Touchy);
+            assert!(finding.after.en.ends_with("gone for good.") || finding.after.en.ends_with("for good then."));
+        }
+        let unknown = |program: &&Program| program.bytes.is_none() && program.needed.is_none();
+        for program in programs.iter().filter(unknown).take(5) {
+            let measured = size(program, &AtomicBool::new(false)).unwrap_or(0);
+            assert_eq!(remove(program).map_or(measured, |finding| finding.bytes) > 0, measured > 0, "{}", program.id);
+        }
+    }
+
     /// Only reads. Whatever is installed here: every ID is there once and leads back to its program.
     #[test]
     fn every_program_is_found_again_by_its_id() {
         let cx = Context::new();
-        let programs = all(&cx);
+        let (programs, complete) = all(&cx);
+        assert!(complete, "a source did not answer");
         let ids: std::collections::HashSet<&str> = programs.iter().map(|program| program.id.as_str()).collect();
         assert_eq!(ids.len(), programs.len(), "an ID is there twice");
         for program in programs.iter().take(5) {

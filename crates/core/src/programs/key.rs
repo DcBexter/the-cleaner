@@ -1,12 +1,20 @@
 //! Reads the registry and nothing else. Keys are written like in `Change`: `HKLM\…` and `HKCU\…`.
-// Area verwaist has the same small reader. Once both are on main, one of them can go.
+// The areas verwaist and regeln have small readers of their own. This one can do all they need: whoever comes second to
+// main keeps it and drops the others.
 
-use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS, FILETIME, WIN32_ERROR};
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, FILETIME,
+    WIN32_ERROR,
+};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
     RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW,
 };
 use windows::core::{PCWSTR, PWSTR};
+
+/// Windows did not let us look. That is not the same as "not there".
+#[derive(Debug, PartialEq, Eq)]
+pub struct Unreadable;
 
 /// An open key, closed when it goes out of scope.
 pub struct Key(HKEY);
@@ -19,17 +27,23 @@ impl Drop for Key {
 }
 
 impl Key {
-    pub fn open(key: &str) -> Option<Self> {
-        let (hive, path) = key.split_once('\\')?;
+    /// `None` when there is no such key. For those who conclude something from that.
+    pub fn look(key: &str) -> Result<Option<Self>, Unreadable> {
+        let Some((hive, path)) = key.split_once('\\') else { return Ok(None) };
         open(if hive == "HKLM" { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER }, path)
     }
 
-    pub fn child(&self, name: &str) -> Option<Self> {
+    /// `None` also when it may not be read.
+    pub fn open(key: &str) -> Option<Self> {
+        Self::look(key).ok().flatten()
+    }
+
+    pub fn child(&self, name: &str) -> Result<Option<Self>, Unreadable> {
         open(self.0, name)
     }
 
-    /// The names of all keys below. An error ends the list: then there are fewer entries, never wrong ones.
-    pub fn names(&self) -> Vec<String> {
+    /// The names of all keys below, all or none.
+    pub fn names(&self) -> Result<Vec<String>, Unreadable> {
         let mut names = Vec::new();
         // A name has at most 255 characters.
         let mut buf = [0u16; 256];
@@ -39,12 +53,13 @@ impl Key {
             let rc = unsafe {
                 RegEnumKeyExW(self.0, index, Some(PWSTR(buf.as_mut_ptr())), &mut len, None, None, None, None)
             };
-            if rc != ERROR_SUCCESS {
-                break;
+            match rc {
+                ERROR_SUCCESS => names.push(String::from_utf16_lossy(&buf[..len as usize])),
+                ERROR_NO_MORE_ITEMS => break,
+                _ => return Err(Unreadable),
             }
-            names.push(String::from_utf16_lossy(&buf[..len as usize]));
         }
-        names
+        Ok(names)
     }
 
     /// The names and texts of all values that are texts. One that is too large to be a path is left out.
@@ -94,6 +109,11 @@ impl Key {
         (kind == REG_DWORD).then(|| Some(u32::from_le_bytes(data.try_into().ok()?)))?
     }
 
+    /// The raw data of a value, whatever its type.
+    pub fn bytes(&self, name: &str) -> Option<Vec<u8>> {
+        self.value(name).map(|(_, data)| data)
+    }
+
     /// When a value in this key was last written, in Unix seconds.
     pub fn written(&self) -> Option<i64> {
         let mut time = FILETIME::default();
@@ -129,12 +149,16 @@ impl Key {
     }
 }
 
-fn open(root: HKEY, path: &str) -> Option<Key> {
+fn open(root: HKEY, path: &str) -> Result<Option<Key>, Unreadable> {
     let path = wide(path);
     let mut key = HKEY::default();
     // SAFETY: `path` ends with zero and lives during the call, `key` is valid memory for the result.
     let rc = unsafe { RegOpenKeyExW(root, PCWSTR(path.as_ptr()), None, KEY_READ, &mut key) };
-    (rc == ERROR_SUCCESS).then_some(Key(key))
+    match rc {
+        ERROR_SUCCESS => Ok(Some(Key(key))),
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(None),
+        _ => Err(Unreadable),
+    }
 }
 
 /// The text of a value, `None` for other types. Windows does not promise the zero at the end.
@@ -163,9 +187,15 @@ mod tests {
         assert!(windows.number("CurrentMajorVersionNumber").is_some_and(|version| version >= 10));
         assert!(windows.text("CurrentMajorVersionNumber").is_none(), "a number is no text");
         assert!(windows.texts().iter().any(|(name, _)| name == "SystemRoot"));
-        assert!(!windows.names().is_empty());
+        assert!(!windows.names().unwrap().is_empty());
         assert!(windows.written().is_some_and(|time| time > 1_400_000_000));
-        assert!(windows.child("Surely Not Here").is_none());
-        assert!(Key::open(r"HKCU\Surely Not Here").is_none());
+        assert!(windows.child("Surely Not Here").unwrap().is_none());
+        assert!(Key::look(r"HKCU\Surely Not Here").unwrap().is_none());
+    }
+
+    /// Nobody but Windows itself may look in there, not even an administrator.
+    #[test]
+    fn what_may_not_be_read_is_not_taken_for_missing() {
+        assert!(Key::look(r"HKLM\SECURITY\Policy").is_err() && Key::open(r"HKLM\SECURITY\Policy").is_none());
     }
 }

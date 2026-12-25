@@ -1,6 +1,7 @@
 # What comes with Windows or from the maker of the computer, and what has to stay.
 #
-# [[app]]     came with the computer and may go. "without" says in one sentence what is missing then.
+# [[app]]     came with the computer and may go. "without" says in one sentence what is missing then. With "own = true"
+#             the user installed it, and only the sentence counts.
 # [[needed]]  is never offered for removal. "why" says why. It wins over [[app]].
 #
 # match: names, * for any part and ? for one character, case does not matter. kind says which names:
@@ -65,7 +66,7 @@ kind = "setup"
 why = ["Viele Programme zeigen damit ihre Oberfläche an, oder Windows aktualisiert sich damit.", "Many programs show their window with it, or Windows updates itself with it."]
 
 [[needed]]
-match = ["NVIDIA Graphics Driver*", "NVIDIA Grafiktreiber*", "AMD Software", "AMD Software: *", "Intel* Graphics Driver*", "Intel* Graphics Software*", "Intel* Chipset Device Software*", "AMD Chipset Software", "Intel* Management Engine*", "Realtek Ethernet Controller*", "Realtek*Audio Driver*", "Intel* Rapid Storage*", "Intel* Wireless*", "Intel* PROSet*", "Synaptics*Driver*"]
+match = ["NVIDIA Graphics Driver*", "NVIDIA Grafiktreiber*", "AMD Software", "AMD Software: *", "Intel* Graphics Driver*", "Intel* Graphics Software*", "Intel* Chipset Device Software*", "AMD Chipset Software", "Intel* Management Engine*", "Realtek Ethernet Controller*", "Realtek*Audio Driver*", "NVIDIA HD Audio Driver*", "NVIDIA HD-Audiotreiber*", "Focusrite*Driver*", "*VHID Driver*", "AMD_Chipset_Drivers*", "AMD * Driver", "Promontory*Driver", "Intel* Rapid Storage*", "Intel* Wireless*", "Intel* PROSet*", "Synaptics*Driver*"]
 kind = "setup"
 why = ["Treiber: Ohne ihn arbeitet ein Teil des Computers schlechter oder gar nicht.", "A driver: without it a part of the computer works worse or not at all."]
 
@@ -84,9 +85,15 @@ kind = "package"
 why = ["Installiert und aktualisiert Programme.", "Installs and updates programs."]
 
 [[needed]]
-match = ["kernel", "kernel-core", "kernel-modules*", "kernel-default*", "kernel-firmware*", "linux", "linux-lts", "linux-zen", "linux-hardened", "linux??", "linux???", "linux-base", "linux-image*", "linux-generic*", "linux-firmware*", "dracut*", "mkinitcpio*", "initramfs-tools*", "grub", "grub2*", "grub-common", "grub-pc*", "grub-efi*", "shim*", "efibootmgr", "systemd-boot*", "limine", "refind", "cryptsetup*", "lvm2", "btrfs-progs", "btrfsprogs", "e2fsprogs", "xfsprogs", "mesa", "mesa-*", "Mesa*", "libgl1-mesa-dri", "nvidia-driver*", "nvidia-open*", "nvidia-utils", "akmod-nvidia*", "intel-ucode", "amd-ucode", "intel-microcode", "amd64-microcode", "microcode_ctl"]
+match = ["kernel", "kernel-core", "kernel-modules*", "kernel-default*", "kernel-firmware*", "linux", "linux-lts", "linux-zen", "linux-hardened", "linux??", "linux???", "linux?.*", "linux-base", "linux-image*", "linux-modules*", "linux-generic*", "linux-lowlatency*", "linux-hwe*", "linux-oem*", "linux-virtual*", "linux-aws*", "linux-azure*", "linux-gcp*", "linux-raspi*", "linux-amd64", "linux-arm64", "linux-cachyos*", "linux-xanmod*", "linux-mainline*", "linux-rt*", "linux-ck*", "linux-tkg*", "linux-surface*", "linux-asahi*", "kernel-rt*", "kernel-uek*", "kernel-ml*", "kernel-lt*", "kernel-longterm*", "kernel-cachyos*", "linux-firmware*", "dracut*", "mkinitcpio*", "initramfs-tools*", "grub", "grub2*", "grub-common", "grub-pc*", "grub-efi*", "shim*", "efibootmgr", "systemd-boot*", "limine", "refind", "cryptsetup*", "lvm2", "btrfs-progs", "btrfsprogs", "e2fsprogs", "xfsprogs", "mesa", "mesa-*", "Mesa*", "libgl1-mesa-dri", "nvidia-driver*", "nvidia-open*", "nvidia-utils", "akmod-nvidia*", "intel-ucode", "amd-ucode", "intel-microcode", "amd64-microcode", "microcode_ctl"]
 kind = "package"
 why = ["Kern, Treiber oder Start des Systems.", "Kernel, drivers or the start of the system."]
+
+# The one somebody has as login shell is found in /etc/passwd as well. Accounts of a company do not stand there.
+[[needed]]
+match = ["zsh", "fish", "ksh", "ksh93*", "mksh", "tcsh"]
+kind = "package"
+why = ["Wer sich damit anmeldet, kommt sonst nicht mehr hinein.", "Whoever logs in with it could no longer get in."]
 
 [[needed]]
 match = ["NetworkManager", "NetworkManager-wifi", "network-manager", "networkmanager", "netplan.io", "wicked", "iwd", "wpa_supplicant", "wpasupplicant", "dhcpcd", "openssh-server", "openssh-sshd", "firewalld", "ufw"]
@@ -369,6 +376,18 @@ without = ["Es fehlen die Widgets in der Taskleiste.", "The widgets in the taskb
 match = ["MicrosoftWindows.CrossDevice"]
 kind = "store"
 without = ["Handy und Computer tauschen im Explorer keine Dateien mehr aus.", "Phone and computer no longer share files in Explorer."]
+
+[[app]]
+match = ["MicrosoftCorporationII.WindowsSubsystemForLinux"]
+kind = "store"
+own = true
+without = ["Linux-Umgebungen (WSL) und Docker Desktop starten nicht mehr.", "Linux environments (WSL) and Docker Desktop no longer start."]
+
+[[app]]
+match = ["Windows Subsystem for Linux*", "Windows-Subsystem für Linux*"]
+kind = "setup"
+own = true
+without = ["Linux-Umgebungen (WSL) und Docker Desktop starten nicht mehr.", "Linux environments (WSL) and Docker Desktop no longer start."]
 
 [[app]]
 match = ["Microsoft OneDrive"]

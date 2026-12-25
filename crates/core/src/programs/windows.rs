@@ -1,6 +1,6 @@
 //! Programs with an entry for uninstalling, from its three places. Windows Installer packages stand there too.
 
-use super::key::Key;
+use super::key::{Key, Unreadable};
 use super::{Kind, Program, known, leftovers};
 use crate::context::Context;
 use crate::finding::Uninstaller;
@@ -16,19 +16,23 @@ const PLACES: [(&str, &str); 3] = [
     ("hkcu", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall"),
 ];
 
-pub(super) fn list(cx: &Context, found: &(dyn Fn(Program) + Sync)) {
-    thread::scope(|scope| {
-        for (tag, path) in PLACES {
-            scope.spawn(move || {
-                let Some(all) = Key::open(path) else { return };
-                for name in all.names() {
-                    if let Some(program) = all.child(&name).and_then(|entry| read(cx, tag, &name, &entry)) {
-                        found(program);
-                    }
-                }
-            });
+/// Says whether that was all of them.
+pub(super) fn list(cx: &Context, found: &(dyn Fn(Program) + Sync)) -> bool {
+    let one = |tag: &str, path: &str| -> Result<(), Unreadable> {
+        let Some(all) = Key::look(path)? else { return Ok(()) };
+        let mut done = Ok(());
+        for name in all.names()? {
+            match all.child(&name) {
+                Ok(entry) => entry.and_then(|entry| read(cx, tag, &name, &entry)).into_iter().for_each(found),
+                Err(e) => done = Err(e),
+            }
         }
-    });
+        done
+    };
+    thread::scope(|scope| {
+        let all = PLACES.map(|(tag, path)| scope.spawn(move || one(tag, path)));
+        all.map(|place| place.join().is_ok_and(|done| done.is_ok())).iter().all(|done| *done)
+    })
 }
 
 /// `program:setup:hklm:7-Zip` and `program:msi:hklm:{…}`: the name of the place, the place, the name of the entry
@@ -42,19 +46,30 @@ fn place_of(id: &str) -> Option<(&'static str, &'static str, &str)> {
 
 pub(super) fn find(cx: &Context, id: &str) -> Option<Program> {
     let (tag, path, name) = place_of(id)?;
-    read(cx, tag, name, &Key::open(path)?.child(name)?).filter(|program| program.id == id)
+    read(cx, tag, name, &Key::open(path)?.child(name).ok()??).filter(|program| program.id == id)
 }
 
 /// The command as it stands there now.
 pub(super) fn uninstaller(cx: &Context, id: &str) -> Option<Uninstaller> {
     let (_, path, name) = place_of(id)?;
-    let (program, rest) = command(cx, name, &Key::open(path)?.child(name)?).ok()?;
+    let (program, rest) = command(cx, name, &Key::open(path)?.child(name).ok()??).ok()?;
     Some(Uninstaller::Own { program, rest, entry: format!(r"{path}\{name}") })
 }
 
-/// Is the entry still there? For `sweep`, right after the uninstaller.
+/// Is the entry still there? For `sweep`, right after the uninstaller. Also yes when Windows does not say.
 pub(crate) fn is_entered(entry: &str) -> bool {
-    Key::open(entry).is_some_and(|entry| entry.text("DisplayName").is_some())
+    Key::look(entry).map_or(true, |entry| entry.is_some_and(|entry| entry.text("DisplayName").is_some()))
+}
+
+/// Did a browser install this web app? It writes an entry here and adds a package as well, and only the way over the
+/// entry clears away both.
+pub(super) fn is_web_app(title: &str) -> bool {
+    let Some(all) = Key::open(PLACES[2].1) else { return false };
+    let is_it = |entry: Key| {
+        entry.text("DisplayName").is_some_and(|name| name == title)
+            && entry.text("UninstallString").is_some_and(|line| line.contains("--uninstall-app-id"))
+    };
+    all.names().unwrap_or_default().iter().any(|name| all.child(name).ok().flatten().is_some_and(is_it))
 }
 
 /// `None` for what Windows does not show either: parts of other programs and updates.
@@ -70,11 +85,12 @@ fn read(cx: &Context, tag: &str, name: &str, entry: &Key) -> Option<Program> {
     let msi = is_msi(name, entry);
     let kind = if msi { Kind::Msi } else { Kind::Setup };
     let command = command(cx, name, entry);
+    let folder = folder(cx, &title, entry, command.as_ref().ok().map(|(program, _)| program.as_path()));
     let needed = known::needed(kind, &title).or_else(|| {
         if entry.number("NoRemove") == Some(1) {
             return Some(t("Der Hersteller lässt es nicht entfernen.", "The maker does not allow removing it."));
         }
-        command.as_ref().err().cloned()
+        command.as_ref().err().map(|why| if *why == missing() { what_now(folder.is_some()) } else { why.clone() })
     });
     let by_launcher = command.as_ref().is_ok_and(|(_, rest)| rest.contains("://"));
     Some(Program {
@@ -86,8 +102,8 @@ fn read(cx: &Context, tag: &str, name: &str, entry: &Key) -> Option<Program> {
         bytes: entry.number("EstimatedSize").filter(|size| *size > 0).map(|size| u64::from(size) * 1024),
         // The entry itself is written when a program is installed or updated.
         installed: entry.text("InstallDate").and_then(|date| day(&date)).or_else(|| entry.written()),
-        folder: folder(cx, &title, entry, command.as_ref().ok().map(|(program, _)| program.as_path())),
-        preinstalled: known::without(kind, &title).is_some(),
+        folder,
+        preinstalled: known::came_along(kind, &title),
         needed,
         // Games stand in the part for all users, but their launcher removes them without these rights.
         admin: tag != "hkcu" && !by_launcher,
@@ -130,15 +146,47 @@ fn unclear() -> Text {
     )
 }
 
+fn missing() -> Text {
+    t("Sein Deinstallationsprogramm fehlt.", "Its uninstaller is missing.")
+}
+
+/// The same with a way out. `has_folder`: we know where it lies.
+fn what_now(has_folder: bool) -> Text {
+    if has_folder {
+        return t(
+            "Sein Deinstallationsprogramm fehlt. Der Ordner lässt sich von Hand löschen, oder Sie installieren das Programm neu und entfernen es dann.",
+            "Its uninstaller is missing. The folder can be deleted by hand, or install the program again and remove it then.",
+        );
+    }
+    t(
+        "Sein Deinstallationsprogramm fehlt. Installieren Sie das Programm neu, dann lässt es sich entfernen.",
+        "Its uninstaller is missing. Install the program again, then it can be removed.",
+    )
+}
+
 /// These run whatever stands behind them. We never start one, whoever asks for it.
-const SHELLS: &[&str] = &["cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "bash", "sh", "wsl", "wt"];
+const SHELLS: &[&str] = &[
+    "cmd",
+    "powershell",
+    "pwsh",
+    "wscript",
+    "cscript",
+    "mshta",
+    "bash",
+    "sh",
+    "wsl",
+    "wt",
+    "conhost",
+    "openconsole",
+    "forfiles",
+    "pcalua",
+];
 
 /// Takes a command line from the registry apart: the program with its full path, and the rest word for word. It is
 /// never handed to a shell. A path with spaces but without quotes is cut at the first `.exe` that is a file, so a
 /// `C:\Program.exe` that somebody put there does not win.
 fn split(cx: &Context, line: &str, is_file: &dyn Fn(&Path) -> bool) -> Result<(PathBuf, String), Text> {
     let line = expand(cx, line.trim());
-    let missing = || t("Sein Deinstallationsprogramm fehlt.", "Its uninstaller is missing.");
     let (program, rest) = match line.strip_prefix('"') {
         Some(quoted) => quoted.split_once('"').ok_or_else(unclear)?,
         None => {
@@ -162,15 +210,19 @@ fn split(cx: &Context, line: &str, is_file: &dyn Fn(&Path) -> bool) -> Result<(P
         return Err(missing());
     }
     let rest = rest.trim();
-    if stem == "rundll32" {
-        // It runs a function of a library. That one has to be a file with a full path as well.
-        let quoted = rest.strip_prefix('"').and_then(|rest| rest.split_once('"'));
-        let (library, _) = quoted.or_else(|| rest.split_once(',')).unwrap_or_default();
-        if !is_clear(Path::new(library)) || !is_file(Path::new(library)) {
-            return Err(missing());
-        }
+    if library(&program, rest).is_some_and(|library| !is_clear(library) || !is_file(library)) {
+        return Err(missing());
     }
     Ok((program, rest.to_owned()))
+}
+
+/// rundll32 runs a function of this library. `None` for any other program.
+pub(crate) fn library<'a>(program: &Path, rest: &'a str) -> Option<&'a Path> {
+    if !program.file_stem()?.eq_ignore_ascii_case("rundll32") {
+        return None;
+    }
+    let quoted = rest.strip_prefix('"').and_then(|rest| rest.split_once('"'));
+    Some(Path::new(quoted.or_else(|| rest.split_once(',')).unwrap_or_default().0))
 }
 
 /// A path that starts at a drive and does not go back up.
@@ -280,10 +332,14 @@ mod tests {
 
     #[test]
     fn no_shell_no_search_path_and_nothing_that_is_missing() {
-        let files = [r"C:\Windows\System32\cmd.exe", r"C:\Windows\System32\rundll32.exe", r"C:\Program.exe"];
+        let system = |name: &str| format!(r"C:\Windows\System32\{name}.exe");
+        let [cmd, rundll, conhost, forfiles] = ["cmd", "rundll32", "conhost", "forfiles"].map(system);
+        let files = [&cmd, &rundll, &conhost, &forfiles, r"C:\Program.exe"];
         for line in [
             r"C:\Windows\System32\cmd.exe /c x",
             r"powershell -c x",
+            r"C:\Windows\System32\conhost.exe cmd /c x",
+            r"C:\Windows\System32\forfiles.exe /c x",
             "uninstall.exe /S",
             r"..\x.exe",
             r"C:\Program Files\..\Program.exe",

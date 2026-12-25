@@ -8,6 +8,8 @@ mod changes;
 mod command;
 pub(crate) mod files;
 pub(crate) mod registry;
+#[cfg(windows)]
+pub(crate) mod rights;
 mod rows;
 mod services;
 mod tasks;

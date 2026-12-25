@@ -21,6 +21,10 @@ struct App {
     names: Vec<String>,
     kind: String,
     without: [String; 2],
+    /// It does not come with the computer, only the sentence counts.
+    #[serde(default)]
+    #[cfg_attr(unix, allow(dead_code, reason = "Linux sees from the date what came with the system"))]
+    own: bool,
 }
 
 #[derive(Deserialize)]
@@ -54,10 +58,19 @@ fn hit(names: &[String], name: &str) -> bool {
         .any(|pattern| pattern.eq_ignore_ascii_case(name) || (pattern.contains(['*', '?']) && wildcard(pattern, name)))
 }
 
-/// One sentence: what is missing without it. `None` when it is not known to come with the computer.
+fn app(kind: Kind, name: &str) -> Option<&'static App> {
+    known().app.iter().find(|app| app.kind == kind_name(kind) && hit(&app.names, name))
+}
+
+/// One sentence: what is missing without it. `None` when we know nothing about it.
 pub fn without(kind: Kind, name: &str) -> Option<Text> {
-    let app = known().app.iter().find(|app| app.kind == kind_name(kind) && hit(&app.names, name))?;
-    Some(t(&app.without[0], &app.without[1]))
+    app(kind, name).map(|app| t(&app.without[0], &app.without[1]))
+}
+
+/// Did it come with the computer?
+#[cfg(windows)]
+pub fn came_along(kind: Kind, name: &str) -> bool {
+    app(kind, name).is_some_and(|app| !app.own)
 }
 
 /// Why it has to stay, `None` when it may go.
@@ -85,12 +98,31 @@ mod tests {
             assert!(needed(Kind::Store, name).is_some(), "{name}");
         }
         assert!(needed(Kind::Setup, "Microsoft Visual C++ 2013 Redistributable (x64) - 12.0.30501").is_some());
-        for name in ["bash", "systemd", "NetworkManager", "kernel-core", "gdm3"] {
+        for name in ["bash", "zsh", "fish", "systemd", "NetworkManager", "kernel-core", "gdm3"] {
             assert!(needed(Kind::Package, name).is_some(), "{name}");
         }
+        for name in ["linux6.12", "linux-cachyos", "linux-xanmod-x64v3", "linux-lowlatency"] {
+            assert!(needed(Kind::Package, name).is_some(), "{name}");
+        }
+        assert!(needed(Kind::Package, "linuxdoc-tools").is_none());
+        for name in
+            ["NVIDIA HD Audio Driver 1.4.6.6", "Focusrite Audio Drivers 4.150.0.432", "Corsair iCUE 5 VHID Drivers v3"]
+        {
+            assert!(needed(Kind::Setup, name).is_some(), "{name}");
+        }
+        assert!(needed(Kind::Setup, "Display Driver Uninstaller").is_none());
         assert!(needed(Kind::Store, "Microsoft.BingWeather").is_none());
         assert!(without(Kind::Store, "microsoft.bingweather").is_some());
         assert!(without(Kind::Store, "Foo.Bar").is_none() && needed(Kind::Package, "gimp").is_none());
+    }
+
+    /// It breaks a lot, but it did not come with the computer.
+    #[cfg(windows)]
+    #[test]
+    fn what_the_user_installed_is_not_called_preinstalled() {
+        let wsl = "MicrosoftCorporationII.WindowsSubsystemForLinux";
+        assert!(without(Kind::Store, wsl).is_some() && !came_along(Kind::Store, wsl));
+        assert!(came_along(Kind::Store, "microsoft.bingweather"));
     }
 
     /// `needed` wins, so an entry in both lists would never be offered. Then the first list is wrong.

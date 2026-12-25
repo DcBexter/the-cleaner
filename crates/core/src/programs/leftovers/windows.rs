@@ -1,25 +1,34 @@
 //! The folders and registry keys of programs that are gone from Windows, and the programs that went earlier.
 //!
-//! Two reaches: what belongs to this user, and what belongs to the computer. For the second one only what Windows
-//! itself wrote down counts as proof. Every program can write to the profile and its registry, so nothing from there
-//! may decide what goes with administrator rights.
+//! Two reaches: what belongs to this user, and what belongs to the computer. For the second one every program must be kept
+//! from deciding what goes with administrator rights. It can write to the profile and its registry. It can also start a
+//! file with any title and maker, and Windows writes both down. But it cannot put a file into "Program Files". So there
+//! only the folders on the way to a file count that lay in "Program Files", and that only Windows wrote down.
 
 use super::super::key::Key;
 use super::super::windows::expand;
-use super::{Gone, SHARED, There, bare, holds_program, in_place, is_used, makers_of, names_of, of_folders};
+use super::{
+    Gone, Named, SHARED, There, bare, folders_in, holds_program, in_place, is_used, makers_of, named, names_of,
+    of_folders, without_maker,
+};
 use crate::context::{self, Context};
 use crate::finding::{Area, Change, Finding, Part, Plan, Risk};
 use crate::places;
-use crate::programs::Program;
+use crate::programs::{Kind, Program};
 use crate::sweep::registry;
 use crate::text::t;
 use ::windows::Win32::Storage::FileSystem::GetDriveTypeW;
 use ::windows::core::HSTRING;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
+use std::thread;
+
+/// So many files are looked for at the same time.
+const THREADS: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reach {
@@ -27,12 +36,12 @@ enum Reach {
     Machine,
 }
 
-/// Folders and keys in which every program has its own, and the ones programs are installed in.
+/// Folders and keys in which every program has its own, with what is in them.
 struct Places {
-    data: Vec<PathBuf>,
+    folders: Vec<(PathBuf, Vec<Named>)>,
+    /// Those of them in which programs are installed
     programs: Vec<PathBuf>,
-    /// The keys with what is in them
-    keys: Vec<(&'static str, Vec<String>)>,
+    keys: Vec<(&'static str, Vec<Named>)>,
 }
 
 impl Places {
@@ -52,13 +61,19 @@ impl Places {
                 &[r"HKLM\Software", r"HKLM\Software\WOW6432Node"][..],
             ),
         };
-        let keys = keys.iter().map(|root| (*root, keys_in(root))).collect();
-        Self { data: folders(data), programs: folders(programs), keys }
+        let keys = keys.iter().map(|root| (*root, named(keys_in(root)))).collect();
+        Self { keys, ..Self::in_folders(cx, folders(data), folders(programs)) }
+    }
+
+    fn in_folders(cx: &Context, data: Vec<PathBuf>, programs: Vec<PathBuf>) -> Self {
+        let all = data.into_iter().chain(programs.iter().cloned());
+        let folders = all.map(|place| (place.clone(), named(folders_in(cx, &place)))).collect();
+        Self { folders, programs, keys: Vec::new() }
     }
 }
 
 fn keys_in(key: &str) -> Vec<String> {
-    Key::open(key).map(|key| key.names()).unwrap_or_default()
+    Key::open(key).and_then(|key| key.names().ok()).unwrap_or_default()
 }
 
 /// One search, with everything that is asked more than once.
@@ -70,13 +85,65 @@ struct Search<'a> {
     machine: Places,
     /// Found already. Several names may lead to the same folder.
     taken: RefCell<HashSet<String>>,
+    /// The answers of [`holds_program`]
+    held: RefCell<HashMap<PathBuf, bool>>,
+}
+
+/// A program that is gone, with everything we know about it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Lost {
+    title: String,
+    maker: String,
+    /// All its titles, see [`names_of`]
+    names: Vec<String>,
+    /// The names of its own folders below the places where programs are installed
+    own: Vec<String>,
+    /// The folders it was installed in, if they are still there
+    folders: Vec<PathBuf>,
+}
+
+impl Lost {
+    fn new(title: &str, maker: &str) -> Self {
+        Self { title: title.to_owned(), maker: maker.trim().to_owned(), names: names_of(title), ..Self::default() }
+    }
+
+    fn maker(&self) -> Option<&str> {
+        (!self.maker.is_empty()).then_some(&self.maker)
+    }
+
+    /// The same for "Tool 2.0 (x64)" by "Kestrel GmbH" in the list of programs and "tool" by "kestrel gmbh" in the notes
+    /// of Windows, so the helper finds it again.
+    fn id(&self) -> String {
+        let last = |names: Vec<String>| names.into_iter().last().unwrap_or_default();
+        format!("leftover:{}|{}", last(names_of(&self.title)), last(makers_of(self.maker())))
+    }
+
+    fn add(&mut self, other: Lost) {
+        fn join<T: PartialEq>(all: &mut Vec<T>, more: Vec<T>) {
+            for one in more {
+                if !all.contains(&one) {
+                    all.push(one);
+                }
+            }
+        }
+        join(&mut self.names, other.names);
+        join(&mut self.own, other.own);
+        join(&mut self.folders, other.folders);
+    }
 }
 
 impl<'a> Search<'a> {
     fn new(cx: &'a Context, others: &'a [Program]) -> Self {
         let places = |reach| Places::of(cx, reach);
-        let (user, machine) = (places(Reach::User), places(Reach::Machine));
-        Self { cx, others, there: There::of(others), user, machine, taken: RefCell::default() }
+        Self {
+            cx,
+            others,
+            there: There::of(others),
+            user: places(Reach::User),
+            machine: places(Reach::Machine),
+            taken: RefCell::default(),
+            held: RefCell::default(),
+        }
     }
 
     fn places(&self, reach: Reach) -> &Places {
@@ -87,36 +154,46 @@ impl<'a> Search<'a> {
         self.taken.borrow_mut().insert(what.to_lowercase())
     }
 
-    /// The findings for one program. `proven` is the folder it was installed in.
-    fn run(&self, area: Area, title: &str, maker: Option<&str>, proven: Option<&Path>, reach: Reach) -> Vec<Finding> {
-        let gone = Gone::of(title, maker, &self.there);
-        let id = format!("{}#{}", id_of(title, maker), if reach == Reach::User { "user" } else { "computer" });
-        let places = self.places(reach);
-        let all = places.data.iter().chain(&places.programs);
-        let mut folders: Vec<PathBuf> = all.flat_map(|place| in_place(self.cx, place, &gone)).collect();
-        folders.retain(|folder| !holds_program(folder));
+    fn holds(&self, folder: &Path) -> bool {
+        if let Some(known) = self.held.borrow().get(folder) {
+            return *known;
+        }
+        let holds = holds_program(folder);
+        self.held.borrow_mut().insert(folder.to_path_buf(), holds);
+        holds
+    }
+
+    /// The findings for one program.
+    fn run(&self, area: Area, lost: &Lost, reach: Reach) -> Vec<Finding> {
+        let gone = Gone::new(lost.names.clone(), &lost.own, lost.maker(), &self.there);
+        let id = format!("{}#{}", lost.id(), if reach == Reach::User { "user" } else { "computer" });
+        let all = self.places(reach).folders.iter();
+        let mut folders: Vec<PathBuf> = all.flat_map(|(place, there)| in_place(self.cx, place, there, &gone)).collect();
+        folders.retain(|folder| !self.holds(folder));
         // Some name "D:\Games" as their folder. With programs in it, it has to carry the name of this one.
         let name = |folder: &Path| bare(&folder.file_name().unwrap_or_default().to_string_lossy());
-        let is_own = |folder: &&Path| names_of(title).contains(&name(folder)) || !holds_program(folder);
-        let is_new = |proven: &&Path| !folders.iter().any(|other| proven.starts_with(other));
-        if let Some(proven) = proven.filter(is_own).filter(is_new) {
-            folders.retain(|other| !other.starts_with(proven));
-            folders.push(proven.to_path_buf());
+        for installed in lost.folders.iter().filter(|folder| lost.names.contains(&name(folder)) || !self.holds(folder))
+        {
+            if !folders.iter().any(|other| installed.starts_with(other)) {
+                folders.retain(|other| !other.starts_with(installed));
+                folders.push(installed.clone());
+            }
         }
         folders.retain(|folder| !is_used(folder, self.others) && self.is_new(&folder.to_string_lossy()));
-        let mut found = of_folders(&format!("{id}-folders"), area, title, folders);
-        found.extend(self.keys(&format!("{id}-keys"), area, title, &gone, reach));
+        // Windows notes the titles in lower case. On the disk the name is written properly.
+        let written = folders.iter().filter_map(|folder| folder.file_name()?.to_str());
+        let same = |written: &&str| bare(written) == bare(&lost.title);
+        let title = written.into_iter().find(same).unwrap_or(&lost.title).to_owned();
+        let mut found = of_folders(&format!("{id}-folders"), area, &title, folders);
+        found.extend(self.keys(&format!("{id}-keys"), area, &title, &gone, reach));
         found
     }
 
     fn keys(&self, id: &str, area: Area, title: &str, gone: &Gone, reach: Reach) -> Option<Finding> {
         let mut keys = Vec::new();
-        for (root, names) in &self.places(reach).keys {
-            let below = |key: Option<&str>| match key {
-                None => names.clone(),
-                Some(name) => keys_in(&format!(r"{root}\{name}")),
-            };
-            keys.extend(gone.find(&below).iter().map(|hit| format!(r"{root}\{}", hit.join(r"\"))));
+        for (root, there) in &self.places(reach).keys {
+            let below = |name: &str| keys_in(&format!(r"{root}\{name}"));
+            keys.extend(gone.find(there, &below).iter().map(|hit| format!(r"{root}\{}", hit.join(r"\"))));
         }
         let change = |key: &String| Change::RegKey { key: key.clone() };
         keys.retain(|key| registry::allowed(&change(key)).is_ok() && self.is_new(key));
@@ -141,37 +218,34 @@ impl<'a> Search<'a> {
     }
 }
 
-/// The same for "Tool 2.0 (x64)" by "Kestrel GmbH" in the list of programs and "tool" by "kestrel gmbh" in the notes of
-/// Windows, so the helper finds it again.
-fn id_of(title: &str, maker: Option<&str>) -> String {
-    let last = |names: Vec<String>| names.into_iter().last().unwrap_or_default();
-    format!("leftover:{}|{}", last(names_of(title)), last(makers_of(maker)))
-}
-
 /// What `program` left behind, right after it was removed.
 pub(in crate::programs) fn of(cx: &Context, program: &Program, others: &[Program]) -> Vec<Finding> {
     let search = Search::new(cx, others);
-    let (title, maker) = (program.title.as_str(), program.publisher.as_deref());
+    let mut lost = Lost::new(&program.title, program.publisher.as_deref().unwrap_or_default());
     // Windows clears away the folder of a Store app itself.
-    let folder = program.folder.as_deref().filter(|_| program.kind != super::super::Kind::Store);
-    let (admin, own) = match folder {
-        Some(folder) if places::needs_admin(folder) => (Some(folder), None),
-        folder => (None, folder),
-    };
-    let mut found = search.run(Area::Programs, title, maker, own, Reach::User);
-    if context::is_elevated() {
-        found.extend(search.run(Area::Programs, title, maker, admin, Reach::Machine));
-    } else {
+    let folder = program.folder.clone().filter(|_| program.kind != Kind::Store);
+    lost.own.extend(folder.as_deref().and_then(|folder| search.own_name(folder, &lost.names)));
+    let (admin, own): (Vec<PathBuf>, _) = folder.into_iter().partition(|folder| places::needs_admin(folder));
+    lost.folders = own;
+    let mut found = search.run(Area::Programs, &lost, Reach::User);
+    if !context::is_elevated() {
         // The helper with administrator rights searches again and has nothing but the notes of Windows. So nothing is
         // offered here that it would not find.
-        let names = names_of(title);
-        for gone in earlier(&search).into_iter().filter(|gone| gone.reach == Reach::Machine) {
-            if names_of(&gone.title).iter().any(|name| names.contains(name))
-                || (admin.is_some() && gone.folder.as_deref() == admin)
-            {
-                found.extend(search.run(Area::Programs, &gone.title, gone.maker(), gone.folder.as_deref(), gone.reach));
-            }
+        let maker = makers_of(lost.maker());
+        let mut names = [&lost.names[..], &without_maker(&lost.names, &maker)].concat();
+        names.extend(lost.own.iter().map(|name| bare(name)));
+        let is_it = |gone: &Lost| {
+            gone.names.iter().any(|name| names.contains(name))
+                || gone.folders.iter().any(|one| admin.iter().any(|folder| places::same(folder, one)))
+        };
+        let (_, machine) = earlier(&search);
+        for gone in machine.iter().filter(|gone| is_it(gone)) {
+            found.extend(search.run(Area::Programs, gone, Reach::Machine));
         }
+    } else if ["program:setup:hklm", "program:msi:hklm"].iter().any(|start| program.id.starts_with(start)) {
+        // Only administrators could write this entry.
+        lost.folders = admin;
+        found.extend(search.run(Area::Programs, &lost, Reach::Machine));
     }
     found
 }
@@ -179,9 +253,9 @@ pub(in crate::programs) fn of(cx: &Context, program: &Program, others: &[Program
 /// Programs that were removed earlier: started once, and now their file is gone.
 pub(in crate::programs) fn old(cx: &Context, others: &[Program], found: &(dyn Fn(Finding) + Sync)) {
     let search = Search::new(cx, others);
-    for gone in earlier(&search) {
-        let findings = search.run(Area::Orphans, &gone.title, gone.maker(), gone.folder.as_deref(), gone.reach);
-        findings.into_iter().for_each(found);
+    let (user, machine) = earlier(&search);
+    for (all, reach) in [(machine, Reach::Machine), (user, Reach::User)] {
+        all.iter().flat_map(|lost| search.run(Area::Orphans, lost, reach)).for_each(found);
     }
 }
 
@@ -209,17 +283,41 @@ fn notes_of_user() -> Notes {
     notes
 }
 
-/// What Windows 11 writes down about started programs. Only the system can write there, everybody can read it.
+/// What Windows itself writes down about started programs. Only the system can write there, everybody can read it.
+/// Windows 10 has the first one, 11 both. It is written when the computer shuts down.
 fn notes_of_windows(cx: &Context) -> Notes {
+    const SEEN: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\AppCompatCache";
+    let mut notes = Notes::new();
+    let seen = Key::open(SEEN).and_then(|key| key.bytes("AppCompatCache")).unwrap_or_default();
+    parse_seen(&seen, &mut notes);
     let folder = Path::new(&cx.var("SystemRoot").unwrap_or_default()).join(r"appcompat\pca");
     let read = |name: &str| fs::read(folder.join(name)).unwrap_or_default();
-    let mut notes = Notes::new();
     parse_launched(&String::from_utf8_lossy(&read("PcaAppLaunchDic.txt")), &mut notes);
     for name in ["PcaGeneralDb0.txt", "PcaGeneralDb1.txt"] {
         let units: Vec<u16> = read(name).as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
         parse_general(&String::from_utf16_lossy(&units), &|path| expand(cx, path), &mut notes);
     }
     notes
+}
+
+/// The size of the head stands at its start. Then `10ts`, a checksum, the length of the rest, and in the rest the length
+/// of the path, the path (`\C:\…\tool.exe`) and more.
+fn parse_seen(data: &[u8], notes: &mut Notes) {
+    let number = |at: usize| Some(u32::from_le_bytes(*data.get(at..)?.first_chunk()?) as usize);
+    let mut at = number(0).unwrap_or_default();
+    while data.get(at..at + 4) == Some(b"10ts") {
+        let Some(rest) = number(at + 8).and_then(|len| data.get(at + 12..)?.get(..len)) else { return };
+        at += 12 + rest.len();
+        let Some((len, rest)) = rest.split_first_chunk() else { continue };
+        let Some(path) = rest.get(..usize::from(u16::from_le_bytes(*len))) else { continue };
+        let units: Vec<u16> = path.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+        // Apps from the Store have no path here.
+        if let Ok(path) = String::from_utf16(&units)
+            && path.to_ascii_lowercase().ends_with(".exe")
+        {
+            notes.entry(path.trim_start_matches('\\').to_owned()).or_default();
+        }
+    }
 }
 
 /// `C:\path\tool.exe|time` per line. A path that was not read properly would look like a missing file.
@@ -243,78 +341,153 @@ fn parse_general(text: &str, expand: &dyn Fn(&str) -> String, notes: &mut Notes)
     }
 }
 
-/// A program that was removed earlier.
-#[derive(Clone, PartialEq, Eq)]
-struct Earlier {
-    title: String,
-    maker: String,
-    /// It was installed there, and the folder still exists without a program in it.
-    folder: Option<PathBuf>,
-    reach: Reach,
+/// Where a program was installed, read from the way to one of its files.
+struct Spot {
+    /// The names of its folder below the place: `["Tool"]`, or `["Kestrel", "Tool"]` when the first is of the maker
+    way: Vec<String>,
+    place: PathBuf,
 }
 
-impl Earlier {
-    fn maker(&self) -> Option<&str> {
-        (!self.maker.is_empty()).then_some(&self.maker)
+impl Spot {
+    fn name(&self) -> &str {
+        self.way.last().map_or("", |name| name)
+    }
+
+    fn below(&self, place: &Path) -> PathBuf {
+        self.way.iter().fold(place.to_path_buf(), |path, name| path.join(name))
     }
 }
 
-fn earlier(search: &Search) -> Vec<Earlier> {
-    let split = |notes: Notes| -> (Notes, Notes) { notes.into_iter().partition(|(file, _)| is_gone(Path::new(file))) };
+/// `None` for folders of Windows, of Microsoft or of many programs. `names` are those of the program itself. The second
+/// folder only counts when it surely is one of several programs: with the maker in front, or when it repeats the name in
+/// front ("IObit\IObit Unlocker"). "Tool\bin" is no program.
+fn spot(folder: &Path, place: &Path, maker: &str) -> Option<Spot> {
+    let mut way = parts_below(folder, place)?;
+    let first = bare(way.first()?);
+    if SHARED.contains(&first.as_str()) || first.starts_with("windows") || first.starts_with("microsoft") {
+        return None;
+    }
+    let is_program = |second: &String| {
+        makers_of(Some(maker)).contains(&first)
+            || bare(second).strip_prefix(&first).is_some_and(|rest| !rest.is_empty())
+    };
+    way.truncate(if way.get(1).is_some_and(is_program) { 2 } else { 1 });
+    Some(Spot { way, place: place.to_path_buf() })
+}
+
+impl Search<'_> {
+    fn all_places(&self) -> impl Iterator<Item = &PathBuf> {
+        self.machine.programs.iter().chain(&self.user.programs)
+    }
+
+    /// The name of the folder it was installed in, if that is its own: it lies directly in one of the places, or it is
+    /// called like the program.
+    fn own_name(&self, folder: &Path, names: &[String]) -> Option<String> {
+        let name = folder.file_name()?.to_str()?;
+        let direct = || self.all_places().any(|place| folder.parent().is_some_and(|above| places::same(above, place)));
+        (names.contains(&bare(name)) || direct()).then(|| name.to_owned())
+    }
+
+    /// A single file may be missing while the program is still there: an update left it out. So nothing below its folder
+    /// may hold a program any more, wherever programs are installed. Only when the folder in front belongs to the maker
+    /// and this one carries a name of the program, the others in there do not matter.
+    fn lives(&self, spot: &Spot, names: &[String]) -> bool {
+        let holds = |way: &[String]| {
+            self.all_places().any(|place| self.holds(&way.iter().fold(place.clone(), |path, name| path.join(name))))
+        };
+        holds(&spot.way[..1]) && (spot.way.len() == 1 || !names.contains(&bare(spot.name())) || holds(&spot.way))
+    }
+
+    /// The programs behind the missing files, once each.
+    fn lost(&self, notes: &Notes, reach: Reach, all: &mut BTreeMap<String, Lost>) {
+        for (file, Started { title, maker }) in notes {
+            let path = Path::new(file);
+            // From Microsoft: parts of Windows, or of programs that share their folders with it.
+            let of_microsoft = !maker.trim().is_empty() && makers_of(Some(maker)).is_empty();
+            if of_microsoft {
+                continue;
+            }
+            // Without a maker only the folder is proof.
+            let title = Some(title).filter(|title| !maker.trim().is_empty() && !title.to_lowercase().ends_with(".exe"));
+            let places =
+                self.all_places().filter(|place| reach == Reach::User || self.machine.programs.contains(place));
+            let spot = path.parent().and_then(|folder| places.into_iter().find_map(|place| spot(folder, place, maker)));
+            let mut found = Vec::new();
+            if let Some(spot) = &spot {
+                let stem = path.file_stem().map(|stem| stem.to_string_lossy()).unwrap_or_default();
+                let mut names = title.map(|title| names_of(title)).unwrap_or_default();
+                names.extend(without_maker(&names, &makers_of(Some(maker))));
+                names.push(bare(&stem));
+                if self.lives(spot, &names) {
+                    continue;
+                }
+                let alone = spot.way.len() == 1;
+                let front = if alone { "" } else { &spot.way[0] };
+                let mut lost = Lost::new(spot.name(), if reach == Reach::User { maker } else { front });
+                lost.own = if alone { spot.way.clone() } else { Vec::new() };
+                // What is not there any more, or belongs to the other reach, is only a name.
+                let folder = spot.below(&spot.place);
+                lost.folders
+                    .extend(Some(folder).filter(|f| self.places(reach).programs.contains(&spot.place) && f.is_dir()));
+                found.push(lost);
+            }
+            if let Some(title) = title.filter(|_| reach == Reach::User) {
+                found.push(Lost::new(title, maker));
+            }
+            for lost in found.into_iter().filter(|lost| !lost.names.is_empty()) {
+                match all.entry(lost.id()) {
+                    Entry::Vacant(free) => _ = free.insert(lost),
+                    Entry::Occupied(mut known) => known.get_mut().add(lost),
+                }
+            }
+        }
+    }
+}
+
+/// What went earlier and may have left something for this user, and for the computer.
+fn earlier(search: &Search) -> (Vec<Lost>, Vec<Lost>) {
+    // Thousands of files, and each one is a question to the disk.
+    let split = |notes: Notes| -> (Notes, Notes) {
+        let mut files: Vec<_> = notes.into_iter().collect();
+        let size = files.len().div_ceil(THREADS).max(1);
+        thread::scope(|scope| {
+            let mut parts = Vec::new();
+            while !files.is_empty() {
+                let part = files.split_off(files.len().saturating_sub(size));
+                parts
+                    .push(scope.spawn(|| part.into_iter().partition::<Notes, _>(|(file, _)| is_gone(Path::new(file)))));
+            }
+            let (mut gone, mut there) = (Notes::new(), Notes::new());
+            for part in parts {
+                let (more_gone, more_there) = part.join().expect("looking for a file does not crash");
+                gone.extend(more_gone);
+                there.extend(more_there);
+            }
+            (gone, there)
+        })
+    };
     let ((mut user, user_there), (mut windows, windows_there)) =
         (split(notes_of_user()), split(notes_of_windows(search.cx)));
     // Also what is only started and has no entry, such as a portable one: its name proves nothing about another copy.
-    let mut there: HashSet<String> = search.there.names.iter().cloned().collect();
-    there.extend(user_there.values().chain(windows_there.values()).flat_map(|started| names_of(&started.title)));
-    // The same file somewhere else: the program was updated or has moved.
+    // The setup of a program carries the same title and often stays in the downloads.
     let name = |file: &String| file.rsplit('\\').next().unwrap_or_default().to_lowercase();
-    let files: HashSet<String> = user_there.keys().chain(windows_there.keys()).map(name).collect();
+    let live = user_there.iter().chain(&windows_there);
+    let is_setup = |text: &str| ["setup", "install"].iter().any(|word| text.to_lowercase().contains(word));
+    let programs = live.clone().filter(|(file, started)| !is_setup(&name(file)) && !is_setup(&started.title));
+    let there: HashSet<String> = programs.flat_map(|(_, started)| names_of(&started.title)).collect();
+    // The same file somewhere else: the program was updated or has moved.
+    let files: HashSet<String> = live.map(|(file, _)| name(file)).collect();
     for notes in [&mut user, &mut windows] {
-        notes.retain(|file, _| !files.contains(&name(file)));
+        // What ran from a temp folder was a setup.
+        notes.retain(|file, _| !files.contains(&name(file)) && !places::temp_root(Path::new(file)));
     }
-    let machine = &search.machine.programs;
-    let own = &search.user.programs;
-    let mut all = group(&windows, machine, Reach::Machine);
-    all.extend(group(&user, own, Reach::User).into_iter().chain(group(&windows, own, Reach::User)));
+    let (mut own, mut machine) = (BTreeMap::new(), BTreeMap::new());
+    search.lost(&windows, Reach::Machine, &mut machine);
     // A program for all users has settings in the profile as well.
-    all.extend(
-        group(&windows, machine, Reach::Machine)
-            .into_iter()
-            .chain(group(&user, machine, Reach::User))
-            .map(|gone| Earlier { folder: None, reach: Reach::User, ..gone }),
-    );
-    all.retain(|gone| !names_of(&gone.title).iter().any(|name| there.contains(name)));
-    all
-}
-
-/// The programs behind the missing files, once each. `places` are the folders programs are installed in.
-fn group(gone: &Notes, places: &[PathBuf], reach: Reach) -> Vec<Earlier> {
-    let mut all: BTreeMap<(String, String), Earlier> = BTreeMap::new();
-    for (file, Started { title, maker }) in gone {
-        let file = Path::new(file);
-        // From Microsoft: parts of Windows, or of programs that share their folders with it.
-        let of_microsoft = !maker.trim().is_empty() && makers_of(Some(maker)).is_empty();
-        if of_microsoft || places::temp_root(file) {
-            continue;
-        }
-        let installed = places.iter().find_map(|place| parts_below(file, place));
-        // The folder in "Program Files" is a name of the program too: "7-Zip" for "7-Zip File Manager".
-        let name = installed.as_deref().and_then(|parts| match parts {
-            [first, ..] if SHARED.contains(&bare(first).as_str()) || bare(first).starts_with("windows") => None,
-            [first, second, _, ..] if makers_of(Some(maker)).contains(&bare(first)) => Some(second),
-            [first, _, ..] => Some(first),
-            _ => None,
-        });
-        let folder = file.parent().filter(|folder| name.is_some() && folder.is_dir() && !holds_program(folder));
-        // Without a maker only the folder itself is proof.
-        let title = Some(title).filter(|title| !maker.trim().is_empty() && !title.to_lowercase().ends_with(".exe"));
-        for title in name.into_iter().chain(title).filter(|title| !names_of(title).is_empty()) {
-            let new = || Earlier { title: title.clone(), maker: maker.clone(), folder: None, reach };
-            let entry = all.entry((bare(title), bare(maker))).or_insert_with(new);
-            entry.folder = entry.folder.take().or_else(|| folder.map(Path::to_path_buf));
-        }
-    }
-    all.into_values().collect()
+    search.lost(&windows, Reach::User, &mut own);
+    search.lost(&user, Reach::User, &mut own);
+    let is_gone = |lost: &Lost| !lost.names.iter().any(|name| there.contains(name));
+    (own.into_values().filter(is_gone).collect(), machine.into_values().filter(is_gone).collect())
 }
 
 /// `["Kestrel", "Tool", "tool.exe"]` for a file below a place.
@@ -365,26 +538,140 @@ mod tests {
         assert_eq!(notes[files[0]].maker, "kestrel gmbh");
     }
 
+    /// Laid out like Windows does it: a head, then the entries. One is cut off, one is no program.
+    #[test]
+    fn the_list_of_seen_programs_is_read() {
+        let entry = |path: &str| -> Vec<u8> {
+            let path: Vec<u8> = path.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let rest = [&(path.len() as u16).to_le_bytes()[..], &path, &[7; 12]].concat();
+            [&b"10ts"[..], &[1; 4], &(rest.len() as u32).to_le_bytes(), &rest].concat()
+        };
+        let head = [&52u32.to_le_bytes()[..], &[0; 48]].concat();
+        let last = entry(r"\C:\cut\off.exe");
+        let entries = [entry(r"\C:\a\tool.EXE"), entry("00000000\tApp\tx"), last[..20].to_vec()];
+        let mut notes = Notes::new();
+        parse_seen(&[head, entries.concat()].concat(), &mut notes);
+        assert_eq!(notes.into_keys().collect::<Vec<_>>(), [r"C:\a\tool.EXE"]);
+        for odd in [&[][..], &[255; 4], &52u32.to_le_bytes()] {
+            parse_seen(odd, &mut Notes::new());
+        }
+    }
+
     #[test]
     fn both_sources_lead_to_the_same_id() {
-        assert_eq!(id_of("Tool 2.0 (x64)", Some("Kestrel GmbH")), id_of("tool", Some("kestrel gmbh")));
-        assert_ne!(id_of("Tool", Some("Kestrel")), id_of("Tool", Some("Heron")));
+        let id = |title, maker| Lost::new(title, maker).id();
+        assert_eq!(id("Tool 2.0 (x64)", "Kestrel GmbH"), id("tool", "kestrel gmbh"));
+        assert_ne!(id("Tool", "Kestrel"), id("Tool", "Heron"));
+    }
+
+    /// A search that looks for programs only below `dir`: `all` for everybody, `own` for this user.
+    fn search<'a>(cx: &'a Context, others: &'a [Program], dir: &Path) -> Search<'a> {
+        let places = |name: &str| Places::in_folders(cx, vec![dir.join("data")], vec![dir.join(name)]);
+        Search { user: places("own"), machine: places("all"), ..Search::new(cx, others) }
+    }
+
+    fn lost(search: &Search, notes: &[(PathBuf, Started)], reach: Reach) -> Vec<Lost> {
+        let notes = notes.iter().map(|(file, started)| (file.display().to_string(), started.clone())).collect();
+        let mut all = BTreeMap::new();
+        search.lost(&notes, reach, &mut all);
+        all.into_values().collect()
+    }
+
+    fn titles(all: &[Lost]) -> Vec<&str> {
+        all.iter().map(|lost| lost.title.as_str()).collect()
     }
 
     #[test]
     fn missing_files_become_programs() {
-        let place = PathBuf::from(r"C:\Kestrel Test Programs");
-        let notes = Notes::from([
-            (r"C:\Kestrel Test Programs\Tool\bin.exe".to_owned(), note("Tool Viewer", "Heron GmbH")),
-            (r"C:\Kestrel Test Programs\Heron\Player\p.exe".to_owned(), note("p.exe", "Heron GmbH")),
-            (r"C:\Kestrel Test Programs\Common Files\x\y.exe".to_owned(), note("", "")),
-            (r"C:\Kestrel Test Programs\Windows Thing\y.exe".to_owned(), note("", "")),
-            (r"C:\Kestrel Test Programs\Other\y.exe".to_owned(), note("Other", "Microsoft Corporation")),
-        ]);
-        let titles: Vec<String> = group(&notes, &[place], Reach::User).into_iter().map(|gone| gone.title).collect();
-        assert_eq!(titles, ["Player", "Tool", "Tool Viewer"]);
+        let (dir, cx) = (tempfile::tempdir().unwrap(), Context::new());
+        let search = search(&cx, &[], dir.path());
+        let all = |path: &str| dir.path().join("all").join(path);
+        let notes = [
+            (all(r"Tool\bin\bin.exe"), note("Tool Viewer", "Heron GmbH")),
+            (all(r"Heron\Player\p.exe"), note("p.exe", "Heron GmbH")),
+            (all(r"Merlin\Merlin Unlocker\u.exe"), note("", "")),
+            (all(r"Common Files\x\y.exe"), note("", "")),
+            (all(r"Windows Thing\y.exe"), note("", "")),
+            (all(r"Other\y.exe"), note("Other", "Microsoft Corporation")),
+        ];
+        assert_eq!(titles(&lost(&search, &notes, Reach::User)), ["Merlin Unlocker", "Player", "Tool Viewer", "Tool"]);
         assert!(is_gone(Path::new(r"C:\Kestrel Test Programs\Tool\bin.exe")));
         assert!(!is_gone(Path::new(r"\\server\x\y.exe")) && !is_gone(Path::new(r"C:\Windows\explorer.exe")));
+    }
+
+    /// Every program can start a file that calls itself like another one, and Windows writes that down.
+    #[test]
+    fn for_the_computer_only_folders_in_program_files_count() {
+        let (dir, cx) = (tempfile::tempdir().unwrap(), Context::new());
+        let search = search(&cx, &[], dir.path());
+        let victim = || note("Policies Store", "Victim Vendor");
+        let notes = [
+            (dir.path().join(r"profile\x.exe"), victim()),
+            (dir.path().join(r"own\Tool\x.exe"), victim()),
+            (dir.path().join(r"all\Tool\x.exe"), victim()),
+        ];
+        let found = lost(&search, &notes, Reach::Machine);
+        assert_eq!(titles(&found), ["Tool"]);
+        assert_eq!(
+            (found[0].maker.as_str(), &found[0].names[..], &found[0].own[..]),
+            ("", &["tool".into()][..], &["Tool".into()][..])
+        );
+    }
+
+    #[test]
+    fn a_missing_file_says_nothing_while_its_program_is_there() {
+        let (dir, cx) = (tempfile::tempdir().unwrap(), Context::new());
+        let all = dir.path().join("all");
+        for folder in ["Bar\\plugins", "Heron\\Player", "Heron\\plugins"] {
+            fs::create_dir_all(all.join(folder)).unwrap();
+            file_in(&all.join(folder), ".dll");
+        }
+        file_in(&all.join("Bar"), ".exe");
+        file_in(&all.join("Heron"), ".exe");
+        let search = search(&cx, &[], dir.path());
+        let notes = [
+            (all.join(r"Bar\plugins\helper.exe"), note("Helper", "Bar Inc.")),
+            (all.join(r"Heron\plugins\helper.exe"), note("Helper", "Heron Inc.")),
+            (all.join(r"Heron\Player\p.exe"), note("Heron Player", "Heron Inc.")),
+        ];
+        // The folder of the maker holds another program, but this one was its own.
+        let found = lost(&search, &notes, Reach::Machine);
+        assert_eq!(titles(&found), ["Player"]);
+        assert_eq!(found[0].folders, [all.join(r"Heron\Player")]);
+    }
+
+    /// It lay in a folder of its own, and its data has the same name. No maker is needed for that.
+    #[test]
+    fn data_that_is_called_like_the_folder_of_the_program_is_found() {
+        let (dir, cx) = (tempfile::tempdir().unwrap(), Context::new());
+        for folder in ["data\\Kestrel", "data\\Heron", "data\\kestrelx"] {
+            fs::create_dir_all(dir.path().join(folder)).unwrap();
+            file_in(&dir.path().join(folder), ".json");
+        }
+        let notes = [(dir.path().join(r"own\kestrel\k.exe"), note("", ""))];
+        let run = |others: &[Program]| {
+            let search = search(&cx, others, dir.path());
+            let found: Vec<Finding> = lost(&search, &notes, Reach::User)
+                .iter()
+                .flat_map(|one| search.run(Area::Orphans, one, Reach::User))
+                .collect();
+            let sets = found.iter().flat_map(|one| one.plan_files().unwrap());
+            (found.first().map(|one| one.title.en.clone()), sets.map(|set| set.folder.clone()).collect::<Vec<_>>())
+        };
+        let (title, folders) = run(&[]);
+        assert_eq!(folders, [dir.path().join(r"data\Kestrel")]);
+        assert_eq!(title.as_deref(), Some("Leftovers of Kestrel"), "written like on the disk");
+        assert!(run(&[program("Kestrel Pro", "Heron", None)]).1.is_empty(), "may use the same folder");
+        file_in(&dir.path().join(r"data\Kestrel"), ".exe");
+        assert!(run(&[]).1.is_empty(), "a portable program");
+    }
+
+    /// The right to read is gone: that is not the same as empty.
+    #[test]
+    fn a_folder_that_may_not_be_read_may_hold_a_program() {
+        // Even an administrator may not look in there, only Windows.
+        let windows = PathBuf::from(Context::new().var("SystemRoot").unwrap());
+        assert!(holds_program(&windows.with_file_name("System Volume Information")));
     }
 
     #[test]
@@ -396,7 +683,8 @@ mod tests {
         let run = |others: &[Program]| {
             let cx = Context::new();
             let search = Search::new(&cx, others);
-            search.run(Area::Programs, "Surely Unknown Tool", Some("Kestrel GmbH"), Some(&folder), Reach::User)
+            let lost = Lost { folders: vec![folder.clone()], ..Lost::new("Surely Unknown Tool", "Kestrel GmbH") };
+            search.run(Area::Programs, &lost, Reach::User)
         };
         let found = run(&[]);
         assert_eq!(found.len(), 1, "{found:?}");

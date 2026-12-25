@@ -3,6 +3,9 @@
 //!
 //! The package manager removes, with administrator rights through the helper. Before that it says what else goes, and
 //! exactly these packages are named to it. Dependencies nobody needs any more stay, they are a matter of the system.
+//!
+//! What is left over of a program is what no installed one uses. So every source here says when it did not answer:
+//! that must never look as if nothing was installed.
 
 use super::{Kind, Program, known, unix_day};
 use crate::context::Context;
@@ -17,13 +20,16 @@ use std::sync::atomic::AtomicBool;
 use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
-pub(super) fn list(cx: &Context, found: &(dyn Fn(Program) + Sync)) {
+/// Says whether that was all of them.
+pub(super) fn list(cx: &Context, found: &(dyn Fn(Program) + Sync)) -> bool {
+    let tell = |all: Option<Vec<Program>>| all.map(|all| all.into_iter().for_each(found)).is_some();
     thread::scope(|scope| {
-        scope.spawn(|| packages(cx, found));
-        scope.spawn(|| flatpaks(cx).into_iter().for_each(found));
-        scope.spawn(|| snaps(cx).into_iter().for_each(found));
+        let packages = scope.spawn(|| packages(cx, found));
+        let flatpaks = scope.spawn(|| tell(flatpaks(cx)));
+        let snaps = scope.spawn(|| tell(snaps(cx)));
         app_images(cx).into_iter().for_each(found);
-    });
+        [packages, flatpaks, snaps].map(|source| source.join().unwrap_or(false)) == [true; 3]
+    })
 }
 
 /// A tool of the system. Never searched for in PATH, where the user has folders of his own.
@@ -152,17 +158,19 @@ struct Package {
 /// What is installed within this time after the first package came with the system.
 const SETUP: i64 = 2 * 60 * 60;
 
-fn packages(cx: &Context, found: &(dyn Fn(Program) + Sync)) {
-    let Some(manager) = manager() else { return };
+fn packages(cx: &Context, found: &(dyn Fn(Program) + Sync)) -> bool {
+    let Some(manager) = manager() else { return true };
     let starters = starters(cx, Path::new("/usr/share/applications"));
-    let owners = owners(manager, &starters);
+    let vital = vital_files(cx);
+    let owners = owners(manager, starters.iter().map(|starter| &starter.file).chain(&vital));
+    let vital: HashSet<&String> = vital.iter().filter_map(|file| owners.get(file)).collect();
     let mut by_package: HashMap<String, Vec<Starter>> = HashMap::new();
     for starter in starters {
         if let Some(name) = owners.get(&starter.file) {
             by_package.entry(name.clone()).or_default().push(starter);
         }
     }
-    let all = installed(manager, &by_package.keys().cloned().collect());
+    let (all, complete) = installed(manager, &by_package.keys().cloned().collect());
     let first = all.iter().filter_map(|package| package.installed).min();
     // Fedora Silverblue and the like: the system is one image, single packages do not come out of it.
     let image = Path::new("/run/ostree-booted").exists().then(|| {
@@ -187,10 +195,46 @@ fn packages(cx: &Context, found: &(dyn Fn(Program) + Sync)) {
             installed: package.installed.or_else(|| when_unpacked(manager, &package.name)),
             folder: None,
             preinstalled: came_with,
-            needed: known::needed(Kind::Package, &package.name).or_else(|| image.clone()),
+            needed: known::needed(Kind::Package, &package.name)
+                .or_else(|| vital.contains(&package.name).then(why_vital))
+                .or_else(|| image.clone()),
             admin: true,
         });
     }
+    complete
+}
+
+fn why_vital() -> Text {
+    t(
+        "Damit meldet sich jemand an, oder damit läuft dieses Linux gerade.",
+        "Somebody logs in with it, or this Linux is running on it right now.",
+    )
+}
+
+/// The login shells of all accounts and the kernel that runs, in every way a package may write them down: `/bin` is a
+/// link to `/usr/bin` nearly everywhere, and some packages still name the old path.
+fn vital_files(cx: &Context) -> Vec<PathBuf> {
+    let accounts = fs::read_to_string("/etc/passwd").unwrap_or_default();
+    // Accounts of a company do not stand there, but at least the one of this user.
+    let mut files = login_shells(&accounts, cx.var("SHELL").as_deref());
+    if let Ok(kernel) = fs::read_to_string("/proc/sys/kernel/osrelease") {
+        files.insert(format!("/usr/lib/modules/{}/modules.builtin", kernel.trim()).into());
+    }
+    let real = files.iter().filter_map(|file| fs::canonicalize(file).ok()).collect::<Vec<_>>();
+    files.extend(real);
+    let old = files.iter().filter_map(|file| Some(Path::new("/").join(file.strip_prefix("/usr").ok()?)));
+    let old: Vec<PathBuf> = old.collect();
+    files.extend(old);
+    files.into_iter().collect()
+}
+
+/// Without those of the base system and the ones that let nobody in.
+fn login_shells(accounts: &str, own: Option<&str>) -> BTreeSet<PathBuf> {
+    const OTHERS: &[&str] = &["nologin", "false", "true", "sync", "halt", "shutdown", "sh", "bash", "dash"];
+    let shells = accounts.lines().filter_map(|line| line.split(':').nth(6)).chain(own).map(Path::new);
+    let is_one =
+        |shell: &&Path| shell.is_absolute() && shell.file_name().is_some_and(|n| !OTHERS.iter().any(|o| n == *o));
+    shells.filter(is_one).map(Path::to_path_buf).collect()
 }
 
 /// The starter that names a package with several: the one with its name, else the one with the shortest title.
@@ -203,37 +247,49 @@ fn main_starter(package: &str, mut all: Vec<Starter>) -> Option<Starter> {
     all.into_iter().next()
 }
 
-/// The installed packages. rpm takes a quarter of a millisecond for each, so there it is only those the user asked for
-/// and `also`.
-fn installed(manager: Manager, also: &HashSet<String>) -> Vec<Package> {
-    let mut all = match manager {
+/// The installed packages, and whether the answer is complete. rpm has to read the whole header of each, so where that
+/// is enough it is asked only for those the user wanted and `also`.
+fn installed(manager: Manager, also: &HashSet<String>) -> (Vec<Package>, bool) {
+    let (mut all, complete) = match manager {
         Manager::Rpm => {
-            let format = r"%{NAME}\t%{VERSION}\t%{LONGSIZE}\t%{INSTALLTIME}\t%{VENDOR}\n";
+            // Checking the signature of every header again takes three quarters of the time.
+            let args = ["--nodigest", "--nosignature", "--qf", RPM_FORMAT];
             match asked_rpm() {
                 Asked::For(names) => {
-                    let mut args = vec!["-q", "--qf", format];
-                    args.extend(names.union(also).map(String::as_str));
-                    // A name that is not installed makes it an error, but the answer about the others is there.
-                    let mut all = parse_rpm(&answer("rpm", &args, false).map(|out| out.stdout).unwrap_or_default());
+                    let (mut all, complete) = ask_rpm(&args, names.union(also).map(String::as_str).collect());
                     all.iter_mut().for_each(|package| package.wanted = names.contains(&package.name));
-                    all
+                    (all, complete)
                 }
                 Asked::Not(names) => {
-                    let mut all = parse_rpm(&ask("rpm", &["-qa", "--qf", format]).unwrap_or_default());
+                    let text = ask("rpm", &[&["-qa"][..], &args].concat());
+                    let mut all = parse_rpm(text.as_deref().unwrap_or_default());
                     all.iter_mut().for_each(|package| package.wanted = !names.contains(&package.name));
-                    all
+                    (all, text.is_some())
                 }
             }
         }
         Manager::Dpkg => {
-            let format = "${db:Status-Status}\t${Package}\t${Version}\t${Installed-Size}\t${Priority}\t${Section}\t${Maintainer}\t${Pre-Depends}, ${Depends}, ${Recommends}\n";
+            let format = "${db:Status-Status}\t${Package}\t${Version}\t${Installed-Size}\t${Priority}\t${Section}\t${Maintainer}\t${Pre-Depends}, ${Depends}\t${Recommends}\n";
             let auto = fs::read_to_string("/var/lib/apt/extended_states").unwrap_or_default();
-            parse_dpkg(&ask("dpkg-query", &["-W", "-f", format]).unwrap_or_default(), &auto)
+            let text = ask("dpkg-query", &["-W", "-f", format]);
+            (parse_dpkg(text.as_deref().unwrap_or_default(), &auto), text.is_some())
         }
         Manager::Pacman => {
-            let folders = fs::read_dir("/var/lib/pacman/local").into_iter().flatten().flatten();
-            let texts = folders.filter_map(|entry| fs::read_to_string(entry.path().join("desc")).ok());
-            texts.filter_map(|text| parse_pacman(&text)).collect()
+            let mut complete = true;
+            let read = |entry: std::io::Result<fs::DirEntry>| -> std::io::Result<Option<Package>> {
+                let folder = entry?.path();
+                // Beside the packages lies the file ALPM_DB_VERSION.
+                if folder.is_file() { Ok(None) } else { Ok(parse_pacman(&fs::read_to_string(folder.join("desc"))?)) }
+            };
+            let mut all = Vec::new();
+            match fs::read_dir("/var/lib/pacman/local") {
+                Ok(folders) => folders.map(read).for_each(|package| match package {
+                    Ok(package) => all.extend(package),
+                    Err(_) => complete = false,
+                }),
+                Err(_) => complete = false,
+            }
+            (all, complete)
         }
         Manager::Xbps => {
             let folder = fs::read_dir("/var/db/xbps").into_iter().flatten().flatten();
@@ -242,13 +298,34 @@ fn installed(manager: Manager, also: &HashSet<String>) -> Vec<Package> {
                 name.starts_with("pkgdb-") && name.ends_with(".plist")
             });
             let list = list.and_then(|name| fs::read_to_string(Path::new("/var/db/xbps").join(name)).ok());
-            parse_xbps(&list.unwrap_or_default())
+            (parse_xbps(list.as_deref().unwrap_or_default()), list.is_some())
         }
     };
     // One name for several versions (kernel) or two architectures: they go together, so they count once.
     all.sort_by(|a, b| a.name.cmp(&b.name).then(b.installed.cmp(&a.installed)));
     all.dedup_by(|a, b| a.name == b.name);
-    all
+    // A system without a single package does not exist.
+    let complete = complete && (!all.is_empty() || manager == Manager::Rpm);
+    (all, complete)
+}
+
+const RPM_FORMAT: &str = r"%{NAME}\t%{VERSION}\t%{LONGSIZE}\t%{INSTALLTIME}\t%{VENDOR}\n";
+
+/// Asks for these packages. Complete is the answer when it says something about each of them.
+fn ask_rpm(args: &[&str], names: Vec<&str>) -> (Vec<Package>, bool) {
+    if names.is_empty() {
+        return (Vec::new(), true);
+    }
+    // A name that is not installed makes it an error, but the answer about the others is there.
+    let text = answer("rpm", &[&["-q"][..], args, &names].concat(), false).map(|out| out.stdout).unwrap_or_default();
+    let all = parse_rpm(&text);
+    let complete = names.iter().all(|name| is_answered(name, &text));
+    (all, complete)
+}
+
+fn is_answered(name: &str, text: &str) -> bool {
+    let missing = format!("package {name} is not installed");
+    text.lines().any(|line| line == missing || line.split('\t').next() == Some(name))
 }
 
 fn some(text: &str) -> Option<String> {
@@ -323,14 +400,17 @@ fn parse_dpkg(text: &str, auto: &str) -> Vec<Package> {
         auto_names.extend(block.lines().find_map(|line| line.strip_prefix("Package: ")));
     }
     let rows: Vec<Vec<&str>> = text.lines().map(|line| line.split('\t').collect()).collect();
-    let rows =
-        rows.iter().filter_map(|row| <&[&str; 8]>::try_from(row.as_slice()).ok()).filter(|row| row[0] == "installed");
-    let parts: HashSet<&str> = rows
-        .clone()
-        .flat_map(|row| row[7].split([',', '|']))
-        .filter_map(|part| part.split_whitespace().next())
-        .collect();
-    let read = |[_, name, version, size, priority, section, maker, _]: &[&str; 8]| Package {
+    // Whatever is half installed or waits for another one is there as well.
+    let is_there = |row: &&[&str; 9]| !["config-files", "not-installed"].contains(&row[0]);
+    let rows = rows.iter().filter_map(|row| <&[&str; 9]>::try_from(row.as_slice()).ok()).filter(is_there);
+    let needs: HashMap<&str, HashSet<&str>> = rows.clone().map(|row| (row[1], names_of_parts(row[7]))).collect();
+    let mut parts: HashSet<&str> = needs.values().flatten().copied().collect();
+    for row in rows.clone() {
+        // zsh needs zsh-common, and that one recommends zsh. This does not make zsh a part of it.
+        let is_own = |part: &&str| needs.get(part).is_some_and(|needs| needs.contains(row[1]));
+        parts.extend(names_of_parts(row[8]).into_iter().filter(|part| !is_own(part)));
+    }
+    let read = |[_, name, version, size, priority, section, maker, ..]: &[&str; 9]| Package {
         name: (*name).to_owned(),
         version: (*version).to_owned(),
         // "Debian GNOME Maintainers <…>"
@@ -347,15 +427,23 @@ fn parse_dpkg(text: &str, auto: &str) -> Vec<Package> {
     rows.map(read).collect()
 }
 
+/// "libc6 (>= 2.3), foo | bar:any"
+fn names_of_parts(list: &str) -> HashSet<&str> {
+    let names = list.split([',', '|']).filter_map(|part| part.split_whitespace().next());
+    names.map(without_arch).collect()
+}
+
 /// Only dpkg keeps the time nowhere but in its files.
 fn when_unpacked(manager: Manager, name: &str) -> Option<i64> {
     if manager != Manager::Dpkg {
         return None;
     }
-    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
     let file = |end: &str| modified(Path::new(&format!("/var/lib/dpkg/info/{name}{end}.list")));
-    file("").or_else(|| file(&format!(":{arch}")))
+    file("").or_else(|| file(&format!(":{DEBIAN_ARCH}")))
 }
+
+/// How Debian calls the architecture this program was built for.
+const DEBIAN_ARCH: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
 
 /// `%NAME%`, the value in the next line, an empty line
 fn parse_pacman(text: &str) -> Option<Package> {
@@ -408,25 +496,38 @@ fn parse_xbps(text: &str) -> Vec<Package> {
     all
 }
 
-/// Which package each starter belongs to.
-fn owners(manager: Manager, starters: &[Starter]) -> HashMap<PathBuf, String> {
-    let files = starters.iter().filter_map(|starter| starter.file.to_str());
-    if starters.is_empty() {
+/// Which package each of these files belongs to.
+fn owners<'a>(manager: Manager, files: impl Iterator<Item = &'a PathBuf>) -> HashMap<PathBuf, String> {
+    let files: HashSet<&str> = files.filter_map(|file| file.to_str()).collect();
+    if files.is_empty() {
         return HashMap::new();
     }
-    let (name, mut args): (_, Vec<&str>) = match manager {
-        Manager::Rpm => ("rpm", vec!["-qf", "--qf", r"[%{=NAME}\t%{FILENAMES}\n]"]),
-        Manager::Dpkg => ("dpkg", vec!["-S"]),
-        Manager::Pacman => ("pacman", vec!["-Qo"]),
-        // It only takes one at a time.
-        Manager::Xbps => ("xbps-query", vec!["-o", "/usr/share/applications/*.desktop"]),
+    let ask = |name: &str, args: Vec<&str>| {
+        // One file without a package makes it an error, but the answer about the others is there.
+        answer(name, &args, false).map(|out| out.stdout).unwrap_or_default()
     };
-    if manager != Manager::Xbps {
-        args.extend(files);
-    }
-    // One file without a package makes it an error, but the answer about the others is there.
-    let text = answer(name, &args, false).map(|out| out.stdout).unwrap_or_default();
-    text.lines().filter_map(|line| parse_owner(manager, line)).collect()
+    let with = |args: &[&'a str]| args.iter().copied().chain(files.iter().copied()).collect();
+    let text = match manager {
+        Manager::Rpm => {
+            ask("rpm", with(&["-qf", "--nodigest", "--nosignature", "--qf", r"[%{=NAME}\t%{FILENAMES}\n]"]))
+        }
+        Manager::Dpkg => ask("dpkg", with(&["-S"])),
+        Manager::Pacman => ask("pacman", with(&["-Qo"])),
+        // It only takes one at a time, but that one may be a pattern.
+        Manager::Xbps => {
+            let single = files.iter().copied().filter(|file| !file.ends_with(".desktop") && file.starts_with("/usr/"));
+            let ask = &ask;
+            thread::scope(|scope| {
+                let all: Vec<_> = single
+                    .chain(["/usr/share/applications/*.desktop"])
+                    .map(|file| scope.spawn(move || ask("xbps-query", vec!["-o", file])))
+                    .collect();
+                all.into_iter().map(|one| one.join().unwrap_or_default()).collect()
+            })
+        }
+    };
+    let owners = text.lines().filter_map(|line| parse_owner(manager, line));
+    owners.filter(|(file, _)| file.to_str().is_some_and(|file| files.contains(file))).collect()
 }
 
 fn parse_owner(manager: Manager, line: &str) -> Option<(PathBuf, String)> {
@@ -448,18 +549,17 @@ fn parse_owner(manager: Manager, line: &str) -> Option<(PathBuf, String)> {
             (file.split(" (").next()?, package.rsplit_once('-')?.0)
         }
     };
-    (file.ends_with(".desktop")).then(|| (PathBuf::from(file.trim()), name.trim().to_owned()))
+    Some((PathBuf::from(file.trim()), name.trim().to_owned()))
 }
 
-/// Which other packages go with this one, because they need it. `None` when the package manager refuses or its answer
-/// is unclear. Everything here only asks.
-fn also_gone(manager: Manager, name: &str) -> Option<BTreeSet<String>> {
+/// The package as its manager wants it named, and which others go with it, because they need it. `None` when the package
+/// manager refuses or its answer is unclear. Everything here only asks.
+fn also_gone(manager: Manager, name: &str) -> Option<(Vec<String>, BTreeSet<String>)> {
     let mut all = BTreeSet::from([name.to_owned()]);
     match manager {
         Manager::Rpm => loop {
             // It names only the next ones that are in the way, so ask until nobody complains.
-            let mut args = vec!["-e", "--test"];
-            args.extend(all.iter().map(String::as_str));
+            let args: Vec<&str> = RPM_CHECK.iter().copied().chain(all.iter().map(String::as_str)).collect();
             let out = answer("rpm", &args, true)?;
             if out.success() {
                 break;
@@ -472,8 +572,18 @@ fn also_gone(manager: Manager, name: &str) -> Option<BTreeSet<String>> {
             }
         },
         Manager::Dpkg => {
-            let text = ask("apt-get", &["-s", "-q", "--no-auto-remove", "remove", name])?;
-            all.extend(parse_apt(&text));
+            // "gimp", or "steam:i386" when it is only there for another architecture. apt would not find that one by its
+            // name alone, and say that all is well.
+            let own = debian_names(&[name])?;
+            let args = ["-s", "-q", "--no-auto-remove", "remove"].into_iter().chain(own.iter().map(String::as_str));
+            let gone = parse_apt(&ask("apt-get", &args.collect::<Vec<_>>())?);
+            let bare: Vec<&str> = gone.iter().map(|name| without_arch(name)).collect();
+            let there = debian_names(&bare)?;
+            all = gone.iter().map(|name| full_name(name, &there)).collect();
+            if own.is_empty() || !own.iter().all(|name| all.remove(name)) {
+                return None;
+            }
+            return Some((own, all));
         }
         Manager::Pacman => {
             let text = ask("pacman", &["-Rcp", "--print-format", "%n", name])?;
@@ -489,7 +599,25 @@ fn also_gone(manager: Manager, name: &str) -> Option<BTreeSet<String>> {
         }
     }
     all.remove(name);
-    Some(all)
+    Some((vec![name.to_owned()], all))
+}
+
+/// The installed packages with these names, as dpkg names them without doubt: `zsh`, `libpng16:amd64`, `libpng16:i386`.
+fn debian_names(names: &[&str]) -> Option<Vec<String>> {
+    let args = ["-W", "-f", "${db:Status-Status}\t${binary:Package}\n"];
+    let text = ask("dpkg-query", &[&args[..], names].concat())?;
+    let there = text.lines().filter_map(|line| line.split_once('\t'));
+    Some(there.filter(|(status, _)| *status == "installed").map(|(_, name)| name.to_owned()).collect())
+}
+
+/// apt leaves out the own architecture. dpkg wants it when the package is there for two.
+fn full_name(name: &str, there: &[String]) -> String {
+    let own = format!("{name}:{DEBIAN_ARCH}");
+    if there.contains(&own) { own } else { name.to_owned() }
+}
+
+fn without_arch(name: &str) -> &str {
+    name.split(':').next().unwrap_or(name)
 }
 
 /// "libfoo.so.1()(64bit) is needed by (installed) bar-2:1.0-3.fc45.x86_64"
@@ -500,14 +628,27 @@ fn needed_by(line: &str) -> Option<String> {
     Some(name.to_owned())
 }
 
-/// "Remv gimp [3.0.4-3]"
+/// "Remv gimp [3.0.4-3]" and "Remv libpng16:i386 [1.6]"
 fn parse_apt(text: &str) -> Vec<String> {
     let removed = text.lines().filter_map(|line| line.strip_prefix("Remv "));
-    removed.filter_map(|line| line.split([' ', ':']).next()).map(str::to_owned).collect()
+    removed.filter_map(|line| line.split(' ').next()).map(str::to_owned).collect()
 }
 
-fn remove_packages(manager: Manager, names: &[String]) -> Option<Fixed> {
-    // `-y` answers the question we have just asked ourselves. All names stand there, so nothing unannounced goes.
+/// Fails when an installed package needs one of those that are named after it.
+const RPM_CHECK: &[&str] = &["-e", "--test"];
+
+/// First the check whether these packages are still all that goes: something may have been installed since the question.
+/// dnf, zypper and apt would take that along without a word. pacman and xbps refuse by themselves.
+fn remove_packages(manager: Manager, names: &[String]) -> Option<Vec<Fixed>> {
+    let fixed = |program: PathBuf, before: &[&str]| {
+        let args = before.iter().map(|arg| (*arg).to_owned()).chain(names.iter().cloned()).collect();
+        Fixed { program, args, interactive: false }
+    };
+    let check = match manager {
+        Manager::Rpm => Some(fixed(tool("rpm")?, RPM_CHECK)),
+        Manager::Dpkg => Some(fixed(tool("dpkg")?, &["--dry-run", "--remove"])),
+        Manager::Pacman | Manager::Xbps => None,
+    };
     let (name, before): (_, &[&str]) = match manager {
         Manager::Rpm if tool("dnf").is_some() => {
             ("dnf", &["remove", "-y", "--setopt=clean_requirements_on_remove=False"])
@@ -518,20 +659,19 @@ fn remove_packages(manager: Manager, names: &[String]) -> Option<Fixed> {
         Manager::Xbps => ("xbps-remove", &["-y"]),
     };
     let program = tool(name)?;
-    let args = before.iter().map(|arg| (*arg).to_owned()).chain(names.iter().cloned()).collect();
-    if manager != Manager::Dpkg {
-        return Some(Fixed { program, args, interactive: false });
-    }
-    // Packages of Debian may ask questions, and nobody would see them.
-    let mut all = vec!["DEBIAN_FRONTEND=noninteractive".to_owned(), program.to_str()?.to_owned()];
-    all.extend::<Vec<String>>(args);
-    Some(Fixed { program: tool("env")?, args: all, interactive: false })
+    let remove = if manager == Manager::Dpkg {
+        // Packages of Debian may ask questions, and nobody would see them.
+        fixed(tool("env")?, &[&["DEBIAN_FRONTEND=noninteractive", program.to_str()?], before].concat())
+    } else {
+        fixed(program, before)
+    };
+    Some(check.into_iter().chain([remove]).collect())
 }
 
-/// A name that no tool takes for an option.
+/// A name that no tool takes for an option. With a colon the architecture stands behind it.
 fn is_name(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || "+-._".contains(c))
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || "+-._:".contains(c))
 }
 
 /// The plan, what it is, and what else goes with it.
@@ -561,7 +701,7 @@ pub(super) fn remove(cx: &Context, program: &Program) -> Option<(Plan, Text, Vec
     }
     let fixed = |tool_name: &str, args: &[&str]| {
         let args = args.iter().chain([&name]).map(|arg| (*arg).to_owned()).collect();
-        Some(Fixed { program: tool(tool_name)?, args, interactive: false })
+        Some(vec![Fixed { program: tool(tool_name)?, args, interactive: false }])
     };
     let what = t("Die Paketverwaltung entfernt es.", "The package manager removes it.");
     let (plan, what, others) = match kind {
@@ -570,19 +710,28 @@ pub(super) fn remove(cx: &Context, program: &Program) -> Option<(Plan, Text, Vec
         "snap" => (fixed("snap", &["remove"])?, what, Vec::new()),
         "package" => {
             let manager = manager()?;
-            let others = also_gone(manager, name)?;
-            if others.iter().any(|other| known::needed(Kind::Package, other).is_some() || !is_name(other)) {
+            let (mut names, others) = also_gone(manager, name)?;
+            names.extend(others.iter().cloned());
+            let vital = owners(manager, vital_files(cx).iter());
+            let stays = |name: &String| {
+                let bare = without_arch(name);
+                known::needed(Kind::Package, bare).is_some() || vital.values().any(|one| one == bare) || !is_name(name)
+            };
+            if names.iter().any(stays) {
                 return None;
             }
-            let names: Vec<String> = [name.to_owned()].into_iter().chain(others.iter().cloned()).collect();
             let what = if others.is_empty() {
                 what
             } else {
                 let list: Vec<&str> = others.iter().map(String::as_str).collect();
                 let list = list.join(", ");
                 t(
-                    &format!("Die Paketverwaltung entfernt es, und damit auch, was es braucht: {list}."),
-                    &format!("The package manager removes it, and with it what needs it: {list}."),
+                    &format!(
+                        "Die Paketverwaltung entfernt es. Diese Programme laufen ohne es nicht und gehen mit: {list}."
+                    ),
+                    &format!(
+                        "The package manager removes it. These programs do not run without it and go too: {list}."
+                    ),
                 )
             };
             let parts = others.into_iter().map(|name| Part { name, bytes: 0 }).collect();
@@ -590,14 +739,17 @@ pub(super) fn remove(cx: &Context, program: &Program) -> Option<(Plan, Text, Vec
         }
         _ => return None,
     };
-    Some((Plan::Command(vec![plan]), what, others))
+    Some((Plan::Command(plan), what, others))
 }
 
 // ---- Flatpak, Snap, AppImage ----
 
-fn flatpaks(cx: &Context) -> Vec<Program> {
-    let text =
-        ask("flatpak", &["list", "--app", "--columns=application,name,version,installation"]).unwrap_or_default();
+/// `None` when it is there but does not answer.
+fn flatpaks(cx: &Context) -> Option<Vec<Program>> {
+    if tool("flatpak").is_none() {
+        return Some(Vec::new());
+    }
+    let text = ask("flatpak", &["list", "--app", "--columns=application,name,version,installation"])?;
     let read = |line: &str| {
         let [id, title, version, place] = <[&str; 4]>::try_from(line.split('\t').collect::<Vec<_>>()).ok()?;
         let user = place.trim() == "user";
@@ -623,11 +775,16 @@ fn flatpaks(cx: &Context) -> Vec<Program> {
             admin: !user,
         })
     };
-    text.lines().filter_map(read).collect()
+    Some(text.lines().filter_map(read).collect())
 }
 
-fn snaps(cx: &Context) -> Vec<Program> {
-    let text = ask("snap", &["list", "--unicode=never", "--color=never"]).unwrap_or_default();
+/// `None` when some are there but their service does not answer.
+fn snaps(cx: &Context) -> Option<Vec<Program>> {
+    let is_snap = |entry: fs::DirEntry| entry.path().extension().is_some_and(|end| end == "snap");
+    if !fs::read_dir("/var/lib/snapd/snaps").into_iter().flatten().flatten().any(is_snap) {
+        return Some(Vec::new());
+    }
+    let text = ask("snap", &["list", "--unicode=never", "--color=never"])?;
     let starters = starters(cx, Path::new("/var/lib/snapd/desktop/applications"));
     let read = |line: &str| {
         let (name, version, revision, maker, notes) = parse_snap(line)?;
@@ -652,7 +809,7 @@ fn snaps(cx: &Context) -> Vec<Program> {
             admin: true,
         })
     };
-    text.lines().skip(1).filter_map(read).collect()
+    Some(text.lines().skip(1).filter_map(read).collect())
 }
 
 /// `Name Version Rev Tracking Publisher Notes`, `None` for old revisions that are switched off
@@ -694,6 +851,14 @@ fn app_images(cx: &Context) -> Vec<Program> {
 
 // ---- What is gone ----
 
+/// Is this package still installed? The list only shows it while the user wanted it, and that ends when another one that
+/// needs it comes. Also yes when the package manager does not say.
+pub(super) fn is_there(name: &str) -> bool {
+    let Some(manager) = manager() else { return false };
+    let (all, complete) = installed(manager, &HashSet::from([name.to_owned()]));
+    !complete || all.iter().any(|package| package.name == name)
+}
+
 /// Is there a command of this name, from wherever?
 pub(super) fn has_command(cx: &Context, name: &str) -> bool {
     let path = cx.var("PATH").unwrap_or_default();
@@ -724,7 +889,7 @@ pub(super) fn removed(names: &HashSet<String>) -> HashSet<String> {
     if gone.is_empty() {
         return HashSet::new();
     }
-    let there = installed(manager, &gone.iter().cloned().collect());
+    let (there, true) = installed(manager, &gone.iter().cloned().collect()) else { return HashSet::new() };
     gone.retain(|name| !there.iter().any(|package| package.name == *name));
     gone.into_iter().map(|name| name.to_lowercase()).collect()
 }
@@ -765,21 +930,24 @@ mod tests {
             HashSet::from(["a.b".to_owned()])
         );
 
-        let row = |name: &str, priority: &str, parts: &str| {
-            format!("installed\t{name}\t1.0\t10\t{priority}\tuniverse/graphics\tTeam <a@b>\t{parts}\n")
+        let row = |name: &str, priority: &str, parts: &str, more: &str| {
+            format!("installed\t{name}\t1.0\t10\t{priority}\tuniverse/graphics\tTeam <a@b>\t{parts}\t{more}\n")
         };
-        let text = row("gimp", "optional", ", libgimp (>= 3) | other, x")
-            + &row("libgimp", "optional", "")
-            + &row("auto", "optional", "")
-            + &row("tar", "required", "")
-            + "config-files\told\t1\t1\toptional\tx\tx\t\n";
+        let text = row("gimp", "optional", ", libgimp (>= 3) | other, x", "extra:any")
+            + &row("libgimp", "optional", "", "")
+            + &row("extra", "optional", "", "")
+            + &row("auto", "optional", "", "")
+            + &row("zsh", "optional", "zsh-common", "")
+            + &row("zsh-common", "optional", "", "zsh")
+            + &row("tar", "required", "", "")
+            + "config-files\told\t1\t1\toptional\tx\tx\t\t\n";
         let dpkg = parse_dpkg(
             &text,
             "Package: auto\nArchitecture: amd64\nAuto-Installed: 1\n\nPackage: gimp\nAuto-Installed: 0\n",
         );
         let wanted: Vec<&str> =
             dpkg.iter().filter(|package| package.wanted).map(|package| package.name.as_str()).collect();
-        assert_eq!((dpkg.len(), wanted, dpkg[0].bytes), (4, vec!["gimp"], 10_240));
+        assert_eq!((dpkg.len(), wanted, dpkg[0].bytes), (7, vec!["gimp", "zsh"], 10_240));
 
         let desc =
             "%NAME%\ngimp\n\n%VERSION%\n3.2.8-2\n\n%INSTALLDATE%\n1798195984\n\n%SIZE%\n158694171\n\n%DEPENDS%\ngtk3\n";
@@ -805,10 +973,31 @@ mod tests {
         let line = "\tlibgimp-3.0.so.0()(64bit) is needed by (installed) gimp-data-extras-2:3.0.4-8.el9_9.10.x86_64";
         assert_eq!(needed_by(line).as_deref(), Some("gimp-data-extras"));
         assert_eq!(
-            parse_apt("Reading…\nRemv gimp [3.0.4] [x:amd64 ]\nRemv libgimp:amd64 [3.0]\n"),
-            ["gimp", "libgimp"]
+            parse_apt("Reading…\nRemv gimp [3.0.4] [x:amd64 ]\nRemv libgimp:i386 [3.0]\n"),
+            ["gimp", "libgimp:i386"],
+            "the architecture belongs to the name"
         );
-        assert!(is_name("libstdc++6") && !is_name("-y") && !is_name("a b") && !is_name("../x"));
+        assert!(is_name("libstdc++6:i386") && !is_name("-y") && !is_name("a b") && !is_name("../x"));
+        let there = [format!("libpng:{DEBIAN_ARCH}"), "libpng:i386".to_owned(), "zsh".to_owned()];
+        assert_eq!(full_name("libpng", &there), there[0]);
+        assert_eq!((full_name("libpng:i386", &there), full_name("zsh", &there)), (there[1].clone(), "zsh".into()));
+    }
+
+    /// What rpm says nothing about is unknown, not gone.
+    #[test]
+    fn an_answer_with_holes_is_not_complete() {
+        let text = "gimp\t3.0\t1\t1\tx\npackage vlc is not installed\n";
+        assert!(is_answered("gimp", text) && is_answered("vlc", text) && !is_answered("krita", text));
+        let row = |status: &str| format!("{status}\ttool\t1\t1\toptional\tx\tx\t\t\n");
+        assert_eq!(parse_dpkg(&row("triggers-awaited"), "").len(), 1);
+        assert_eq!(parse_dpkg(&row("config-files"), "").len(), 0);
+    }
+
+    #[test]
+    fn the_shell_somebody_logs_in_with_is_found() {
+        let accounts = "root:x:0:0:root:/root:/bin/bash\nanna:x:1000:1000::/home/anna:/usr/bin/nu\nmail:x:8:8::/:/usr/sbin/nologin\nbroken\n";
+        let shells: Vec<PathBuf> = login_shells(accounts, Some("/opt/elvish")).into_iter().collect();
+        assert_eq!(shells, [Path::new("/opt/elvish"), Path::new("/usr/bin/nu")]);
     }
 
     #[test]

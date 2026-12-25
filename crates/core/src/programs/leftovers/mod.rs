@@ -1,6 +1,7 @@
 //! What a program leaves behind. A folder or key counts only with clear evidence: it carries the name of the program
-//! AND of its maker, or it is the folder the program was installed in. Never what another program uses, never a folder
-//! with a portable program in it. Everything is touchy and goes into the recycle bin or is saved first.
+//! AND of its maker, it is the folder the program was installed in, or it is called exactly like that folder. Never what
+//! another program uses, never a folder with a portable program in it. Everything is touchy and goes into the recycle
+//! bin or is saved first.
 
 #[cfg(unix)]
 mod unix;
@@ -18,6 +19,7 @@ use crate::finding::{Area, FileSet, Finding, Risk, Way};
 use crate::places;
 use crate::text::t;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 /// Letters and digits in lower case. `+` and `#` belong to names such as Notepad++.
@@ -67,6 +69,7 @@ const LEGAL: &[&str] = &[
     "company",
     "sa",
     "sas",
+    "oss",
     "srl",
     "sro",
     "bv",
@@ -99,7 +102,8 @@ fn makers_of(publisher: Option<&str>) -> Vec<String> {
     if publisher.contains("://") || publisher.contains('@') || bare(publisher).starts_with("microsoft") {
         return Vec::new();
     }
-    let mut words: Vec<String> = publisher.split_whitespace().map(bare).filter(|word| !word.is_empty()).collect();
+    let words = publisher.split(|c: char| c.is_whitespace() || c == '-');
+    let mut words: Vec<String> = words.map(bare).filter(|word| !word.is_empty()).collect();
     let mut forms = vec![words.concat()];
     for ends in [LEGAL, COMMON] {
         while words.len() > 1 && words.last().is_some_and(|last| ends.contains(&last.as_str())) {
@@ -136,6 +140,13 @@ const SHARED: &[&str] = &[
     "packagecache",
     "programs",
     "commonfiles",
+    "common",
+    "tools",
+    "games",
+    "apps",
+    "app",
+    "bin",
+    "data",
     "temp",
     "cache",
     "classes",
@@ -155,18 +166,60 @@ const SHARED: &[&str] = &[
     "containers",
 ];
 
+/// Makers of parts of the computer. Their services come with a driver and stand in no list, but they use these folders.
+const HARDWARE: &[&str] = &[
+    "intel",
+    "nvidia",
+    "nvidiacorporation",
+    "amd",
+    "ati",
+    "atitechnologies",
+    "realtek",
+    "synaptics",
+    "elantech",
+    "khronos",
+    "dolby",
+    "waves",
+    "logitech",
+    "logi",
+    "corsair",
+    "razer",
+    "dell",
+    "hewlettpackard",
+    "lenovo",
+    "asus",
+    "acer",
+    "samsung",
+];
+
+/// What a program may be called in a folder of its maker: "Mozilla Firefox" is "Firefox" there.
+fn without_maker(names: &[String], makers: &[String]) -> Vec<String> {
+    let short = names.iter().flat_map(|name| makers.iter().filter_map(move |maker| name.strip_prefix(maker.as_str())));
+    distinct(short.map(str::to_owned))
+}
+
 /// Names and makers of what is installed, prepared once for many questions.
 struct There {
+    /// Every name with and without the maker
     names: Vec<String>,
     makers: Vec<String>,
 }
 
 impl There {
     fn of(others: &[Program]) -> Self {
-        Self {
-            names: others.iter().flat_map(|other| names_of(&other.title)).collect(),
-            makers: others.iter().flat_map(|other| makers_of(other.publisher.as_deref())).collect(),
+        let mut there = Self { names: Vec::new(), makers: Vec::new() };
+        for other in others {
+            let (names, makers) = (names_of(&other.title), makers_of(other.publisher.as_deref()));
+            there.names.extend(without_maker(&names, &makers));
+            there.names.extend(names);
+            there.makers.extend(makers);
         }
+        there
+    }
+
+    /// Does an installed program begin like that? "Tool" for all users or "Tool Pro" may use the folder of "Tool".
+    fn may_use(&self, name: &str) -> bool {
+        self.names.iter().any(|other| other.starts_with(name))
     }
 }
 
@@ -176,15 +229,35 @@ struct Gone {
     makers: Vec<String>,
     /// Programs of the same maker are still there. Then only folders with the name of the program count.
     maker_stays: bool,
+    /// Its own folder below the ones where programs are installed was called like that. That is proof without a maker.
+    own: Vec<String>,
 }
 
 impl Gone {
-    fn of(title: &str, publisher: Option<&str>, there: &There) -> Self {
-        let mut names = names_of(title);
-        // "Tool" is gone but "Tool" for all users or "Tool Pro" is there: they may use the same folder.
-        names.retain(|name| !there.names.iter().any(|other| other.starts_with(name.as_str())));
+    /// `own` are the names of the folders it was installed in, if they were its own.
+    fn new(mut names: Vec<String>, own: &[String], publisher: Option<&str>, there: &There) -> Self {
         let makers = makers_of(publisher);
-        Self { names, maker_stays: there.makers.iter().any(|maker| makers.contains(maker)), makers }
+        // In every way the name may be written: Firefox is gone, but "Mozilla Firefox ESR" or "Firefox Nightly" is there.
+        names.retain(|name| {
+            let short = without_maker(std::slice::from_ref(name), &makers);
+            let long = makers.iter().map(|maker| format!("{maker}{name}"));
+            !there.may_use(name) && !short.into_iter().chain(long).any(|other| there.may_use(&other))
+        });
+        let mut own = distinct(own.iter().map(|name| bare(name)));
+        own.retain(|name| !there.may_use(name) && !there.makers.contains(name) && !HARDWARE.contains(&name.as_str()));
+        Self { names, maker_stays: there.makers.iter().any(|maker| makers.contains(maker)), makers, own }
+    }
+
+    /// Does a folder of this name carry the name of the program and of its maker? "Kestrel Tool", also when that is the
+    /// whole title, and "app.kestrel.tool".
+    fn has_both(&self, there: &Named) -> bool {
+        let Named { key, address, .. } = there;
+        let together = |maker: &String| match key.strip_prefix(maker.as_str()) {
+            Some(rest) => !rest.is_empty() && (self.names.contains(key) || self.names.iter().any(|name| name == rest)),
+            None => false,
+        };
+        address.as_ref().is_some_and(|(maker, name)| self.makers.contains(maker) && self.names.contains(name))
+            || self.makers.iter().any(together)
     }
 
     /// Is a folder of this name in the folder of the maker the one of the program? "Tool Player" may be "Player" there.
@@ -195,22 +268,21 @@ impl Gone {
                 && self.makers.iter().any(|maker| self.names.iter().any(|name| *name == format!("{maker}{folder}"))))
     }
 
-    /// The matching paths below a place, at most two levels deep. `below` lists what is in the place or in one folder
-    /// of it.
-    fn find(&self, below: &dyn Fn(Option<&str>) -> Vec<String>) -> Vec<Vec<String>> {
-        if self.names.is_empty() || self.makers.is_empty() {
+    /// The matching paths below a place, at most two levels deep. `below` lists what is in one folder of the place.
+    fn find(&self, place: &[Named], below: &dyn Fn(&str) -> Vec<String>) -> Vec<Vec<String>> {
+        if self.own.is_empty() && (self.names.is_empty() || self.makers.is_empty()) {
             return Vec::new();
         }
         let mut hits = Vec::new();
-        for top in below(None) {
-            let key = bare(&top);
-            let both = |maker: &String| self.names.iter().any(|name| key == format!("{maker}{name}"));
-            if self.makers.iter().any(both)
-                || (self.makers.contains(&key) && self.names.contains(&key) && !self.maker_stays)
+        for there in place {
+            let Named { name: top, key, .. } = there;
+            if self.has_both(there)
+                || self.own.contains(key)
+                || (self.makers.contains(key) && self.names.contains(key) && !self.maker_stays)
             {
-                hits.push(vec![top]);
-            } else if self.makers.contains(&key) {
-                let inside = below(Some(&top)).into_iter().filter(|name| self.is_name(name));
+                hits.push(vec![top.clone()]);
+            } else if self.makers.contains(key) {
+                let inside = below(top).into_iter().filter(|name| self.is_name(name));
                 hits.extend(inside.map(|name| vec![top.clone(), name]));
             }
         }
@@ -223,10 +295,29 @@ fn folders_in(cx: &Context, folder: &Path) -> Vec<String> {
     listing.iter().filter(|entry| entry.is_dir).filter_map(|entry| entry.name.to_str().map(str::to_owned)).collect()
 }
 
-/// The folders of a program in one of the places where every program has its own.
-fn in_place(cx: &Context, place: &Path, gone: &Gone) -> Vec<PathBuf> {
-    let below = |folder: Option<&str>| folders_in(cx, &folder.map_or_else(|| place.into(), |name| place.join(name)));
-    gone.find(&below).iter().map(|hit| hit.iter().fold(place.to_path_buf(), |path, name| path.join(name))).collect()
+/// What is in a place where every program has its own, prepared once for many questions.
+struct Named {
+    name: String,
+    key: String,
+    /// The last two parts of a name like "app.kestrel.tool"
+    address: Option<(String, String)>,
+}
+
+fn named(names: Vec<String>) -> Vec<Named> {
+    let read = |name: String| {
+        let mut parts = name.rsplit('.').map(bare);
+        let address = parts.next().zip(parts.next()).map(|(last, maker)| (maker, last));
+        Named { key: bare(&name), address, name }
+    };
+    names.into_iter().map(read).collect()
+}
+
+/// The folders of a program in one of the places where every program has its own. `there` is what is in it.
+fn in_place(cx: &Context, place: &Path, there: &[Named], gone: &Gone) -> Vec<PathBuf> {
+    gone.find(there, &|name| folders_in(cx, &place.join(name)))
+        .iter()
+        .map(|hit| hit.iter().fold(place.to_path_buf(), |path, name| path.join(name)))
+        .collect()
 }
 
 /// Does another program live in this folder, above it or below it?
@@ -243,14 +334,21 @@ fn is_used(folder: &Path, others: &[Program]) -> bool {
 const LOOKED_AT: usize = 4_000;
 
 /// Is a program in there that could still be used? Then it is a portable one, or it is not gone after all. Also yes
-/// when it is too large to say.
+/// when it is too large to say, or when a part of it may not be read.
 fn holds_program(folder: &Path) -> bool {
     let mut folders = vec![folder.to_path_buf()];
     let mut seen = 0;
     while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let entries = match fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(_) => return true,
+        };
+        for entry in entries {
             seen += 1;
-            let Ok(kind) = entry.file_type() else { return true };
+            let Ok((entry, kind)) = entry.and_then(|entry| entry.file_type().map(|kind| (entry, kind))) else {
+                return true;
+            };
             if kind.is_dir() {
                 folders.push(entry.path());
             } else if seen > LOOKED_AT || (kind.is_file() && is_program(&entry)) {
@@ -268,10 +366,14 @@ fn is_program(entry: &fs::DirEntry) -> bool {
     name.ends_with(".exe") && !name.starts_with("unins")
 }
 
+/// Whatever may be started, and libraries. Most programs have no ending here.
 #[cfg(unix)]
 fn is_program(entry: &fs::DirEntry) -> bool {
+    use std::os::unix::fs::PermissionsExt;
     let name = entry.file_name().to_string_lossy().to_lowercase();
-    name.ends_with(".appimage") || name.ends_with(".so")
+    name.ends_with(".appimage")
+        || name.ends_with(".so")
+        || entry.metadata().map_or(true, |meta| meta.permissions().mode() & 0o111 != 0)
 }
 
 /// One finding for these folders, or two: some need administrator rights and some do not.
@@ -338,18 +440,20 @@ mod tests {
         }
     }
 
+    fn gone_of(title: &str, publisher: Option<&str>, there: &There) -> Gone {
+        Gone::new(names_of(title), &[], publisher, there)
+    }
+
     /// What is found below a place with these folders.
     fn hits(gone: &Gone, tree: &[(&str, &[&str])]) -> Vec<String> {
-        let below = |folder: Option<&str>| match folder {
-            None => tree.iter().map(|(name, _)| (*name).to_owned()).collect(),
-            Some(top) => tree
-                .iter()
-                .filter(|(name, _)| *name == top)
-                .flat_map(|(_, all)| *all)
-                .map(|n| (*n).to_owned())
-                .collect(),
+        let below = |top: &str| {
+            let inside = tree.iter().filter(|(name, _)| *name == top).flat_map(|(_, all)| *all);
+            inside.map(|name| (*name).to_owned()).collect()
         };
-        gone.find(&below).into_iter().map(|hit| hit.join("/")).collect()
+        gone.find(&named(tree.iter().map(|(name, _)| (*name).to_owned()).collect()), &below)
+            .into_iter()
+            .map(|hit| hit.join("/"))
+            .collect()
     }
 
     #[test]
@@ -361,25 +465,54 @@ mod tests {
             ("Microsoft", &["Tool"]),
             ("Heron", &["Tool"]),
         ];
-        let gone = Gone::of("Tool 2.0", Some("Kestrel GmbH"), &There::of(&[]));
+        let gone = gone_of("Tool 2.0", Some("Kestrel GmbH"), &There::of(&[]));
         assert_eq!(hits(&gone, tree), ["Kestrel/Tool", "Kestrel Tool"]);
-        assert!(hits(&Gone::of("Tool", None, &There::of(&[])), tree).is_empty(), "no maker, no proof");
-        assert!(hits(&Gone::of("Tool", Some("Microsoft Corporation"), &There::of(&[])), tree).is_empty());
-        let named_by_maker = Gone::of("Kestrel Other", Some("Kestrel"), &There::of(&[]));
+        assert!(hits(&gone_of("Tool", None, &There::of(&[])), tree).is_empty(), "no maker, no proof");
+        assert!(hits(&gone_of("Tool", Some("Microsoft Corporation"), &There::of(&[])), tree).is_empty());
+        let named_by_maker = gone_of("Kestrel Other", Some("Kestrel"), &There::of(&[]));
         assert_eq!(hits(&named_by_maker, tree), ["Kestrel/Other"]);
+
+        // Both names in one folder: as the whole title, and written like an address.
+        let tree: &[(&str, &[&str])] =
+            &[("Kestrel CLI", &[]), ("app.kestrel.tool", &[]), ("app.heron.tool", &[]), ("Tool", &[])];
+        assert_eq!(hits(&gone_of("Kestrel CLI", Some("Kestrel, Inc."), &There::of(&[])), tree), ["Kestrel CLI"]);
+        assert_eq!(hits(&gone_of("TOOL", Some("kestrel-oss"), &There::of(&[])), tree), ["app.kestrel.tool"]);
+    }
+
+    #[test]
+    fn the_name_of_the_folder_it_was_installed_in_is_proof_too() {
+        let tree: &[(&str, &[&str])] = &[("Tool", &[]), ("Toolbox", &[]), ("Kestrel", &["Tool"])];
+        let gone = |own: &str, others: &[Program]| {
+            hits(&Gone::new(names_of("Viewer"), &[own.to_owned()], None, &There::of(others)), tree)
+        };
+        assert_eq!(gone("Tool", &[]), ["Tool"]);
+        for (title, maker) in
+            [("Tool", "Heron"), ("Tool Pro", "Heron"), ("Heron Tool", "Heron"), ("Other", "Tool Inc.")]
+        {
+            assert!(gone("Tool", &[program(title, maker, None)]).is_empty(), "{title} by {maker} may use it");
+        }
+        let shared: &[(&str, &[&str])] = &[("Intel", &[]), ("Common", &[]), ("Microsoft", &[])];
+        for (name, _) in shared {
+            assert!(hits(&Gone::new(Vec::new(), &[(*name).to_owned()], None, &There::of(&[])), shared).is_empty());
+        }
     }
 
     #[test]
     fn the_folder_of_the_maker_stays_while_another_of_its_programs_is_there() {
         let tree: &[(&str, &[&str])] = &[("Kestrel", &["Kestrel", "Other"])];
-        assert_eq!(hits(&Gone::of("Kestrel", Some("Kestrel Inc."), &There::of(&[])), tree), ["Kestrel"]);
+        assert_eq!(hits(&gone_of("Kestrel", Some("Kestrel Inc."), &There::of(&[])), tree), ["Kestrel"]);
         let other = [program("Other", "Kestrel Inc.", None)];
-        assert_eq!(hits(&Gone::of("Kestrel", Some("Kestrel Inc."), &There::of(&other)), tree), ["Kestrel/Kestrel"]);
+        assert_eq!(hits(&gone_of("Kestrel", Some("Kestrel Inc."), &There::of(&other)), tree), ["Kestrel/Kestrel"]);
+        // The folder is Kestrel/Tool for all of them, whether the title names the maker or not.
+        let tree: &[(&str, &[&str])] = &[("Kestrel", &["Tool"])];
+        let left = |gone: &str, stays: &str| {
+            hits(&gone_of(gone, Some("Kestrel"), &There::of(&[program(stays, "Kestrel", None)])), tree).len()
+        };
+        assert_eq!(left("Kestrel Tool (x64 de)", "Tool Developer Edition (x64 de)"), 0);
+        assert_eq!((left("Kestrel Tool", "Tool Nightly"), left("Tool", "Kestrel Tool ESR")), (0, 0));
+        assert_eq!(left("Kestrel Tool", "Kestrel Player"), 1);
         let same = [program("Tool Pro", "Heron", None)];
-        assert!(
-            Gone::of("Tool", Some("Kestrel"), &There::of(&same)).names.is_empty(),
-            "another one may use the folder"
-        );
+        assert!(gone_of("Tool", Some("Kestrel"), &There::of(&same)).names.is_empty(), "another one may use the folder");
     }
 
     #[test]
@@ -391,8 +524,34 @@ mod tests {
         assert!(is_used(&root, &other) && is_used(&root.join("Tool").join("deep"), &other));
         assert!(!is_used(&dir.path().join("Kestrel2"), &other));
 
-        assert!(!holds_program(&root));
+        assert!(!holds_program(&root) && !holds_program(&dir.path().join("missing")));
         file_in(&root.join("Tool").join("deep"), if cfg!(windows) { ".EXE" } else { ".AppImage" });
         assert!(holds_program(&root));
+    }
+
+    /// Most programs on Linux have no ending, and what may not be read is not empty.
+    #[cfg(unix)]
+    #[test]
+    fn whatever_may_be_started_is_a_program_and_a_closed_folder_may_hold_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("pipx");
+        let closed = root.join("venvs");
+        fs::create_dir_all(&closed).unwrap();
+        let file = file_in(&root, "");
+        assert!(!holds_program(&root));
+        // Through the open file: the source test forbids the usual way outside of `sweep`.
+        let set = |path: &Path, mode| {
+            fs::File::open(path).unwrap().set_permissions(fs::Permissions::from_mode(mode)).unwrap()
+        };
+        set(&file, 0o755);
+        assert!(holds_program(&root));
+        set(&file, 0o644);
+        if !crate::context::is_elevated() {
+            let handle = fs::File::open(&closed).unwrap();
+            handle.set_permissions(fs::Permissions::from_mode(0o000)).unwrap();
+            assert!(holds_program(&root));
+            handle.set_permissions(fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 }
