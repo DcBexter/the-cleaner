@@ -212,9 +212,10 @@ impl Journal {
 
     /// The number of a new run. No two runs have the same, not even two programs that start at the same moment.
     pub(crate) fn begin(&self) -> u64 {
-        // Whoever holds the lock takes this millisecond and lets it pass.
+        // Whoever holds the lock takes this millisecond and lets it pass. The administrators have a history and a lock
+        // of their own, but people see both in one list: the even numbers are theirs, the odd ones everybody else's.
         let lock = self.lock();
-        let run = new_run();
+        let run = (new_run() & !1) | u64::from(!self.elevated);
         thread::sleep(Duration::from_millis(2));
         drop(lock);
         run
@@ -827,7 +828,7 @@ mod tests {
         });
         numbers.sort();
         numbers.dedup();
-        assert_eq!(numbers.len(), 4);
+        assert!(numbers.len() == 4 && numbers.iter().all(|run| run % 2 == 1), "{numbers:?}");
         let runs = journal().runs();
         assert!(runs.len() == 4 && runs.iter().all(|run| run.entries.len() == 20), "{runs:?}");
     }
@@ -852,6 +853,7 @@ mod tests {
             rights::admin_folder(&base, true).unwrap();
         }
         let run = journal(true).begin();
+        assert_eq!(run % 2, 0);
         journal(true).record(&[entry(run, now())]).unwrap();
         let change = Change::MoveFile { from: base.join("a"), to: base.join("b") };
         let saved = [Backup { change, before: Before::Nothing }];
