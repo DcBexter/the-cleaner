@@ -2,25 +2,41 @@
 //! out the work; `tests/guard.rs` watches that nobody else does it.
 //!
 //! Two areas work here: kern-dateien owns `files`, kern-aenderungen owns `changes`, `registry`, `services`, `tasks`,
-//! `units` and `command`. `rows` belongs to the browsers.
+//! `units`, `command`, `missing` and `rights`. `rows` belongs to the browsers.
 
 mod changes;
 mod command;
 pub(crate) mod files;
+mod missing;
 pub(crate) mod registry;
+pub(crate) mod rights;
 mod rows;
 mod services;
-mod tasks;
+#[cfg(test)]
+mod system_tests;
+pub(crate) mod tasks;
 mod units;
 
-pub(crate) use changes::{Before, undo};
+#[cfg(test)]
+pub(crate) use changes::Before;
+#[allow(unused_imports, reason = "for orphans and background, which have to make their changes with it")]
+pub(crate) use changes::if_still;
+pub use changes::possible;
+pub(crate) use changes::{Backup, undo};
 
 use crate::context;
-use crate::finding::{Area, Change, Done, Finding, Open, Plan, Report, Rows};
+use crate::finding::{Area, Done, Finding, Open, Plan, Report, Rows};
 use crate::journal::{self, Entry, Journal};
 use crate::progress::Progress;
 use crate::text::{Text, t};
+use changes::Keeper;
 use std::fmt::Display;
+use std::io;
+use std::mem;
+use std::time::{Duration, Instant};
+
+/// The log is written at most this often. Each time costs tens of milliseconds where a virus scanner looks on.
+const LOG_EVERY: Duration = Duration::from_secs(1);
 
 /// What came of one finding: what is gone and, when not everything worked, the reason.
 #[derive(Default)]
@@ -38,8 +54,9 @@ impl Outcome {
 
 /// Carries out the findings the caller chose. A failure in one finding does not stop the others.
 pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Report {
-    let mut report = Report { run: journal::new_run(), ..Report::default() };
+    let mut report = Report { run: journal.begin(), ..Report::default() };
     let mut backups = 0;
+    let (mut lines, mut written) = (Vec::new(), Instant::now());
     for finding in findings {
         let cancelled = progress.cancelled();
         let outcome = if cancelled {
@@ -58,25 +75,35 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
         }
         // Cancelling is not in the log, it was no decision about this finding
         if !cancelled {
-            let entry = Entry {
+            lines.push(Entry {
                 time: journal::now(),
                 run: report.run,
                 finding: finding.id.clone(),
                 title: finding.title.clone(),
-                path: first_path(finding),
+                // Of traces only the number stays, not even where they were.
+                path: if finding.area == Area::Traces { String::new() } else { first_path(finding) },
                 bytes,
                 count,
-                open: open.clone(),
-            };
+                // The reason may name a key, and that key the server somebody visited.
+                open: open.clone().map(|why| if finding.area == Area::Traces { left_over() } else { why }),
+            });
+        }
+        if written.elapsed() > LOG_EVERY {
             // The log must not hold up the work, a failure there is passed over.
-            let _ = journal.record(&entry);
+            let _ = journal.record(&mem::take(&mut lines));
+            written = Instant::now();
         }
         if let Some(why) = open {
             report.open.push(Open { id: finding.id.clone(), why });
         }
     }
+    let _ = journal.record(&lines);
     let _ = journal.prune(journal::now());
     report
+}
+
+fn left_over() -> Text {
+    t("Nicht alles ließ sich löschen", "Not everything could be deleted")
 }
 
 /// The first program that has to be closed and is not. Asked right before the work, not at the search.
@@ -95,15 +122,35 @@ fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, pr
         Plan::Rows(rows) => rows::clean(rows),
         Plan::Changes(list) => {
             // Traces are never saved, a copy would be the same trace again.
-            let save = finding.area != Area::Traces;
-            changes::apply_all(list, |change, before| {
-                if !save {
-                    return Ok(());
-                }
-                *backups += 1;
-                journal.backup(run, *backups, &finding.id, change, before)
-            })
+            let journal = (finding.area != Area::Traces).then_some(journal);
+            *backups += 1;
+            changes::apply_all(list, &mut Saves { journal, run, number: *backups, finding })
         }
+    }
+}
+
+/// Puts the states of one finding into the journal, or nowhere.
+struct Saves<'a> {
+    journal: Option<&'a Journal>,
+    run: u64,
+    number: usize,
+    finding: &'a Finding,
+}
+
+impl Keeper for Saves<'_> {
+    fn saves(&self) -> bool {
+        self.journal.is_some()
+    }
+
+    fn save(&mut self, backups: &[Backup]) -> io::Result<()> {
+        self.journal.map_or(Ok(()), |journal| {
+            journal.backup(self.run, self.number, &self.finding.id, &self.finding.title, backups)
+        })
+    }
+
+    fn keep_only(&mut self, backups: &[Backup]) {
+        // If this fails, undoing finds the rest as it was before and says that is fine.
+        let _ = self.save(backups);
     }
 }
 
@@ -113,18 +160,73 @@ fn first_path(finding: &Finding) -> String {
         Plan::Files(sets) => sets.first().map(|set| set.folder.display().to_string()),
         Plan::Command(list) => list.first().map(|fixed| fixed.program.display().to_string()),
         Plan::Rows(Rows::Clear { db, .. } | Rows::Unkept { db, .. }) => Some(db.display().to_string()),
-        Plan::Changes(list) => list.first().map(|change| match change {
-            Change::MoveFile { from, .. } => from.display().to_string(),
-            Change::WriteText { path, .. } => path.display().to_string(),
-            Change::RegSet { key, .. } | Change::RegValue { key, .. } | Change::RegKey { key } => key.clone(),
-            Change::Task { path, .. } | Change::TaskGone { path } => path.clone(),
-            Change::Service { name, .. } | Change::ServiceGone { name } | Change::Unit { name, .. } => name.clone(),
-        }),
+        Plan::Changes(list) => list.first().map(changes::name_of),
     }
     .unwrap_or_default()
+}
+
+/// An error of our own in both languages, on its way through `io::Error`. [`explain`] gets it out again.
+#[derive(Debug)]
+struct Said(Text);
+
+impl Display for Said {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.en)
+    }
+}
+
+impl std::error::Error for Said {}
+
+pub(crate) fn said(kind: io::ErrorKind, de: &str, en: &str) -> io::Error {
+    io::Error::new(kind, Said(t(de, en)))
+}
+
+pub(crate) fn explain(error: &io::Error) -> Text {
+    let ours = error.get_ref().and_then(|inner| inner.downcast_ref::<Said>());
+    ours.map_or_else(|| failed(error), |said| said.0.clone())
 }
 
 /// A message of the system, the same in both languages.
 fn failed(error: &impl Display) -> Text {
     Text::same(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing is offered that is refused later. When this fails, `background.toml` is wrong.
+    #[test]
+    fn what_background_toml_advises_is_not_on_the_fixed_lists() {
+        let rules: toml::Table = include_str!("../../../../rules/background.toml").parse().unwrap();
+        let text = |entry: &toml::Value, field: &str| entry[field].as_str().unwrap().to_owned();
+        let mut refused = Vec::new();
+        for entry in rules["entry"].as_array().unwrap() {
+            if !matches!(text(entry, "advice").as_str(), "optional" | "off") {
+                continue;
+            }
+            // `*` stands for the part that differs from computer to computer.
+            let (name, kind) = (text(entry, "match"), text(entry, "kind"));
+            let plain = name.trim_end_matches("_*").replace('*', "x");
+            let ok = match (text(entry, "os").as_str(), kind.as_str()) {
+                ("windows", "service") => !services::is_needed(&plain),
+                ("windows", "task") => !name.starts_with('\\') || tasks::may(&plain, false),
+                ("linux", "service" | "timer" | "socket" | "path") => {
+                    let ending = if plain.ends_with(&format!(".{kind}")) { "" } else { &format!(".{kind}") };
+                    units::may(&format!("{plain}{ending}"), false)
+                }
+                _ => true,
+            };
+            if !ok {
+                refused.push(name);
+            }
+        }
+        assert!(refused.is_empty(), "{refused:?}");
+    }
+
+    #[test]
+    fn our_own_errors_come_in_both_languages() {
+        assert_eq!(explain(&said(io::ErrorKind::Other, "Deutsch", "English")), t("Deutsch", "English"));
+        assert_eq!(explain(&io::ErrorKind::NotFound.into()).de, explain(&io::ErrorKind::NotFound.into()).en);
+    }
 }
