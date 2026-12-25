@@ -6,6 +6,7 @@
 
 mod changes;
 mod command;
+mod disk_cleanup;
 pub(crate) mod files;
 mod leveldb;
 pub(crate) mod lock;
@@ -151,6 +152,7 @@ fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, pr
     match &finding.plan {
         Plan::Files(sets) => files::clean(sets, progress),
         Plan::Command(list) => command::run_all(list, finding.bytes, progress),
+        Plan::DiskCleanup(parts) => disk_cleanup::run(parts, progress),
         Plan::Rows(list) => rows::clean(list, progress),
         // Such as a job of cron: the finding explains what to do by hand.
         Plan::Changes(list) if list.is_empty() => Outcome::stuck(t(
@@ -201,6 +203,7 @@ fn first_path(finding: &Finding) -> String {
     match &finding.plan {
         Plan::Files(sets) => sets.first().map(|set| above(&set.folder)),
         Plan::Command(list) => list.first().map(|fixed| fixed.program.display().to_string()),
+        Plan::DiskCleanup(parts) => parts.first().map(|part| (*part).to_owned()),
         Plan::Rows(list) => list.first().map(|rows| rows.db.display().to_string()),
         Plan::Changes(list) => list.first().map(changes::name_of),
     }

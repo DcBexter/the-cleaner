@@ -268,6 +268,8 @@ pub struct Fixed {
     /// Folders and files that get smaller by it. They are measured before and after, and the difference is what counts
     /// as freed. Empty: the size of the finding counts.
     pub frees: Vec<PathBuf>,
+    /// For a command that only asks whether the next one may start: what its no means. What it said itself follows.
+    pub refused: Option<Text>,
 }
 
 /// The proof that a command did its work.
@@ -439,8 +441,10 @@ pub(crate) enum Bookmarks {
 pub(crate) enum Plan {
     Files(Vec<FileSet>),
     /// One after the other, the first failure stops the rest. Cancelling works before the next one.
-    #[allow(dead_code, reason = "built by the areas regeln, system, programme and entwickler")]
     Command(Vec<Fixed>),
+    /// Parts of the disk cleanup of Windows, by their names in the registry.
+    #[cfg_attr(unix, allow(dead_code, reason = "only Windows has it"))]
+    DiskCleanup(Vec<&'static str>),
     /// One database after the other, the first is the one the user is told about.
     Rows(Vec<Rows>),
     /// Each one whole or not at all. One that is not possible does not hold up the others.
@@ -472,7 +476,7 @@ pub struct Finding {
     pub source: Option<String>,
     pub bytes: u64,
     pub count: u64,
-    /// Of files the largest first, at most [`MAX_PARTS`]. Of changes all of them, see [`Part`].
+    /// Of files the largest first, at most [`MAX_PARTS`]. Of commands and changes all of them, see [`Part`].
     pub parts: Vec<Part>,
     /// Chosen beforehand: only what is safe, never traces, projects after 14 quiet days, never when `fresh`
     pub ticked: bool,
@@ -544,12 +548,15 @@ impl Finding {
         Some(finding.measured(found.bytes, found.count, found.parts))
     }
 
-    /// Sets size and parts. Those of files are sorted, the largest first, and cut. Those of changes stay as they are.
+    /// Sets size and parts. They are sorted, the largest first, only those of changes stay as they are. Files are cut:
+    /// they are examples, but what a command removes cannot be seen anywhere else.
     pub(crate) fn measured(mut self, bytes: u64, count: u64, mut parts: Vec<Part>) -> Self {
         self.bytes = bytes;
         self.count = count;
         if !matches!(self.plan, Plan::Changes(_)) {
             parts.sort_by_key(|part| std::cmp::Reverse(part.bytes));
+        }
+        if matches!(self.plan, Plan::Files(_)) {
             parts.truncate(MAX_PARTS);
         }
         let sets: HashSet<String> = self.plan_files().into_iter().flatten().map(FileSet::name).collect();

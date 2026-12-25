@@ -97,14 +97,17 @@ fn run_one(fixed: &Fixed, progress: &Progress) -> Result<(), Text> {
             "Nicht mehr abgewartet, das Programm läuft weiter",
             "No longer waited for, the program keeps running",
         )),
-        (_, false) if !ended_well => Err(reported(&out)),
+        (_, false) if !ended_well => Err(reported(&out, fixed.refused.as_ref())),
         _ => Err(t("Nicht entfernt, abgebrochen oder nicht zu Ende geführt", "Not removed, cancelled or not finished")),
     }
 }
 
 /// What the tool said itself, that explains more than a number.
-fn reported(out: &Output) -> Text {
+fn reported(out: &Output, refused: Option<&Text>) -> Text {
     let said = if out.stdout.is_empty() { String::new() } else { format!(": {}", out.stdout) };
+    if let Some(why) = refused {
+        return Text { de: format!("{}{said}", why.de), en: format!("{}{said}", why.en) };
+    }
     match out.code {
         Some(code) => {
             t(&format!("Der Befehl meldete Fehler {code}{said}"), &format!("The command reported error {code}{said}"))
@@ -134,6 +137,8 @@ mod tests {
         let outcome = run_all(&list, 7, &Progress::new());
         assert_eq!((outcome.count, outcome.bytes), (1, 0));
         assert_eq!(outcome.open.unwrap().en, "The command reported error 3: no space");
+        let question = Fixed { refused: Some(Text::same("Nothing removed")), ..list[1].clone() };
+        assert_eq!(run_all(&[question], 7, &Progress::new()).open, Some(Text::same("Nothing removed: no space")));
         let outcome = run_all(&list[..1], 7, &Progress::new());
         assert_eq!((outcome.count, outcome.bytes, outcome.open), (1, 7, None));
     }

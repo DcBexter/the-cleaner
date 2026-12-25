@@ -665,6 +665,7 @@ dependencies = [
  "tempfile",
  "toml",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

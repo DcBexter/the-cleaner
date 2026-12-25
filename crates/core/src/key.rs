@@ -32,6 +32,11 @@ impl Key {
         open(root, path).ok()
     }
 
+    /// For calls that want the key itself. It stays open as long as `self` lives.
+    pub fn raw(&self) -> HKEY {
+        self.0
+    }
+
     /// A key below this one. A path with several keys is fine.
     pub fn child(&self, path: &str) -> Option<Self> {
         open(self.0, path).ok()
