@@ -11,6 +11,12 @@ mod os;
 mod os;
 #[cfg(windows)]
 pub(crate) mod reg;
+#[cfg(unix)]
+pub(crate) use os::{ask_with, compare};
+#[cfg(all(windows, test))]
+pub(crate) use os::{ask_wmi, in_time};
+#[cfg(windows)]
+pub(crate) use os::{drive, system32};
 
 use crate::context::Context;
 use crate::finding::{Area, Finding, Fixed, Part, Plan, Risk};
@@ -41,8 +47,9 @@ fn large(id: &str, risk: Risk, words: Words, bytes: u64, parts: Vec<Part>, plan:
     finding.measured(bytes, count, parts)
 }
 
-fn command(program: impl Into<PathBuf>, args: &[&str]) -> Fixed {
-    Fixed { program: program.into(), args: args.iter().map(|arg| (*arg).to_owned()).collect(), interactive: false }
+pub(crate) fn command(program: impl Into<PathBuf>, args: &[&str]) -> Fixed {
+    let args = args.iter().map(|arg| (*arg).to_owned()).collect();
+    Fixed { program: program.into(), args, ..Fixed::default() }
 }
 
 #[cfg(test)]
@@ -91,6 +98,15 @@ mod tests {
         }
         assert!(linux.contains("id = \"system-coredumps\""));
         assert!(!windows.contains("DeliveryOptimization"), "only a command empties it, see `windows.rs`");
+    }
+
+    /// Nobody can see it anywhere else, and the text asks to read the list.
+    #[test]
+    fn everything_a_command_removes_is_named() {
+        let parts = (0..120).map(|nr| Part { name: format!("lib{nr}"), bytes: nr }).collect();
+        let words = Words { title: Text::same("x"), what: Text::same("x"), after: Text::same("x"), source: "x" };
+        let finding = large("x", Risk::Touchy, words, 1, parts, Plan::Command(Vec::new()));
+        assert_eq!((finding.count, finding.parts.len(), finding.parts[0].bytes), (120, 120, 119));
     }
 
     /// Runs the commands of everything that is found and looks again. Only for computers that are thrown away.

@@ -16,9 +16,10 @@ use crate::context::Context;
 use crate::finding::{Area, Finding, Plan, Risk};
 use crate::text::{Text, t};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Level {
@@ -51,6 +52,18 @@ pub enum Help {
     Finding(Box<Finding>),
 }
 
+/// What a card offers, found again by its ID. The helper with administrator rights only gets the ID.
+pub fn finding(cx: &Context, id: &str) -> Option<Finding> {
+    let hit = Mutex::new(None);
+    check(cx, &|card| match card.help {
+        Some(Help::Finding(finding)) if finding.id == id => {
+            *hit.lock().unwrap_or_else(|e| e.into_inner()) = Some(*finding);
+        }
+        _ => {}
+    });
+    hit.into_inner().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Reports every card as soon as it is known, and at the end `speed:ok` when there was none.
 pub fn check(cx: &Context, found: &(dyn Fn(Card) + Sync)) {
     let any = AtomicBool::new(false);
@@ -65,9 +78,10 @@ pub fn check(cx: &Context, found: &(dyn Fn(Card) + Sync)) {
         system::quick(cx, found);
     });
     if !any.load(Ordering::Relaxed) {
+        // Not everything answers on every computer, so this names nothing one by one.
         let what = t(
-            "Laufwerke, Arbeitsspeicher, Energie, Autostart und Updates sind unauffällig.",
-            "Drives, memory, power, autostart and updates show nothing unusual.",
+            "Nichts gefunden, was den Computer nachweislich bremst.",
+            "Nothing was found that is proven to slow down this computer.",
         );
         found(card("ok", Level::Good, t("Alles in Ordnung", "Everything is fine"), what, None, None));
     }
@@ -197,6 +211,7 @@ fn nvme_health(id: &str, name: &str, warning: u8, spent: u8) -> Option<Card> {
 }
 
 /// `swapped` is what lies on the drive instead of in memory.
+#[cfg(unix)]
 fn memory_full(free: u64, total: u64, swapped: u64) -> Card {
     let used = gigabytes(total.saturating_sub(free));
     card(
@@ -211,6 +226,27 @@ fn memory_full(free: u64, total: u64, swapped: u64) -> Card {
             "{} von {} GB belegt, {} GB ausgelagert",
             "{} of {} GB used, {} GB moved to the drive",
             &[&used, &gigabytes(total), &gigabytes(swapped)],
+        )),
+        Some(Help::Tab("background")),
+    )
+}
+
+#[cfg(windows)]
+/// Windows does not say how long programs had to wait for memory, only how much it has moved to the drive.
+fn memory_short(moved: u64, total: u64, uptime: Duration) -> Card {
+    let hours = Text::same((uptime.as_secs() / 3600).max(1).to_string());
+    card(
+        "memory",
+        Level::Hint,
+        t("Der Arbeitsspeicher reicht oft nicht", "Memory is often not enough"),
+        t(
+            "Die offenen Programme brauchen mehr, als da ist. Windows lagert deshalb auf das Laufwerk aus, und jeder Zugriff darauf dauert viel länger. Schließen Sie, was Sie gerade nicht brauchen. Kommt es oft vor, hilft mehr Speicher.",
+            "The open programs need more than there is. So Windows moves data to the drive, and every access to it takes much longer. Close what you do not need right now. If this happens often, more memory helps.",
+        ),
+        Some(fill(
+            "{} GB in {} Stunden ausgelagert, eingebaut sind {} GB",
+            "{} GB moved to the drive in {} hours, {} GB are built in",
+            &[&gigabytes(moved), &hours, &gigabytes(total)],
         )),
         Some(Help::Tab("background")),
     )
@@ -258,9 +294,9 @@ fn trim_off(measured: Text, help: Help) -> Card {
 const MANY: usize = 10;
 
 fn in_background(cx: &Context, found: &(dyn Fn(Card) + Sync)) {
-    let items = std::sync::Mutex::new(Vec::new());
+    let items = Mutex::new(Vec::new());
     let folders = thread::scope(|scope| {
-        let folders = scope.spawn(|| build_folders(cx));
+        let folders = scope.spawn(|| build_folders(cx, LONGEST));
         background::list(cx, &|item| items.lock().unwrap_or_else(|e| e.into_inner()).push(item));
         folders.join().unwrap_or_default()
     });
@@ -320,42 +356,35 @@ fn runs_file(item: &Item, names: &[&str]) -> bool {
 /// Which folders a scanner leaves out is only told to administrators. So the card needs both: folders that programs
 /// are built in, and a scanner that really worked a lot.
 fn scanner(items: &[Item], uptime: Duration, folders: &[PathBuf]) -> Option<Card> {
-    let example = folders.first()?;
+    // There Defender already scans afterwards.
+    let example = folders.iter().find(|folder| !system::on_dev_drive(folder))?;
     let cpu: Duration = items.iter().filter(|item| runs_file(item, SCANNERS)).map(|item| item.cpu).sum();
     // Less than ten minutes, or than a fiftieth of one core, nobody notices.
     if cpu < Duration::from_secs(600) || cpu * 50 < uptime {
         return None;
     }
-    let defender = system::has_dev_drive() && items.iter().any(|item| runs_file(item, &["msmpeng.exe"]));
+    let defender = system::supports_dev_drive() && items.iter().any(|item| runs_file(item, &["msmpeng.exe"]));
     let what = if defender {
         t(
-            "Beim Bauen entstehen viele kleine Dateien, und jede wird sofort geprüft. Auf einem Dev Drive prüft Microsoft Defender sie erst danach, der Schutz bleibt an. Legen Sie eines an und verschieben Sie Ihre Projekte dorthin.",
-            "Building creates many small files, and each is scanned at once. On a Dev Drive Microsoft Defender scans them afterwards, and the protection stays on. Create one and move your projects there.",
+            "Beim Bauen entstehen viele kleine Dateien, und jede wird sofort geprüft. Auf einem Dev Drive prüft Microsoft Defender sie erst danach, der Schutz bleibt an. Legen Sie eines an und verschieben Sie Ihre Projekte dorthin. Sind die Ordner schon ausgenommen, liegt es an etwas anderem.",
+            "Building creates many small files, and each is scanned at once. On a Dev Drive Microsoft Defender scans them afterwards, and the protection stays on. Create one and move your projects there. If the folders are already excluded, the reason is something else.",
         )
     } else {
         t(
-            "Beim Bauen entstehen viele kleine Dateien, und jede wird sofort geprüft. Manche Virenscanner können Ordner später prüfen, sehen Sie in seinen Einstellungen nach.",
-            "Building creates many small files, and each is scanned at once. Some scanners can check folders later, have a look at its settings.",
+            "Beim Bauen entstehen viele kleine Dateien, und jede wird sofort geprüft. Manche Virenscanner können Ordner später prüfen, sehen Sie in seinen Einstellungen nach. Sind sie schon ausgenommen, liegt es an etwas anderem.",
+            "Building creates many small files, and each is scanned at once. Some scanners can check folders later, have a look at its settings. If they are already excluded, the reason is something else.",
         )
     };
     let minutes = Text::same((cpu.as_secs() / 60).to_string());
     Some(card(
         "scanner",
         Level::Hint,
-        t("Der Virenscanner bremst das Bauen", "The virus scanner slows down building"),
+        t("Der Virenscanner arbeitet viel", "The virus scanner works a lot"),
         what,
         Some(fill(
-            &format!(
-                "{{}} Minuten Rechenzeit seit dem Start, {} Build-Ordner wie {}",
-                folders.len(),
-                example.display()
-            ),
-            &format!(
-                "{{}} minutes of processor time since the start, {} build folders such as {}",
-                folders.len(),
-                example.display()
-            ),
-            &[&minutes],
+            "{} Minuten Rechenzeit seit dem Start, hier wird gebaut: {}",
+            "{} minutes of processor time since the start, built here: {}",
+            &[&minutes, &Text::same(example.display().to_string())],
         )),
         defender.then_some(Help::Settings("ms-settings:disksandvolumes")),
     ))
@@ -388,9 +417,13 @@ const BUILDS: &[(&str, &str)] = &[
 ];
 /// So many folders are read at most. The check has to be quick, and it needs an example, not a full list.
 const MOST_LISTINGS: usize = 400;
+/// And no longer than this, on a busy drive every folder takes its time.
+const LONGEST: Duration = Duration::from_millis(300);
 
-/// Build folders in the usual places, at most three levels deep. The full search belongs to `dev`.
-fn build_folders(cx: &Context) -> Vec<PathBuf> {
+/// Build folders in the usual places, at most three levels deep, as many as are found in that time. The full search
+/// belongs to `dev`.
+fn build_folders(cx: &Context, longest: Duration) -> Vec<PathBuf> {
+    let start = Instant::now();
     let mut open: Vec<(PathBuf, u8)> = Vec::new();
     for root in system::project_roots(cx) {
         for entry in cx.listing(&root).iter().filter(|entry| entry.is_dir) {
@@ -405,7 +438,7 @@ fn build_folders(cx: &Context) -> Vec<PathBuf> {
     while let Some((folder, levels)) = open.get(next).cloned() {
         next += 1;
         read += 1;
-        if read > MOST_LISTINGS {
+        if read > MOST_LISTINGS || start.elapsed() > longest {
             break;
         }
         let entries = cx.listing(&folder);
@@ -428,8 +461,6 @@ fn build_folders(cx: &Context) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
-    use std::sync::Mutex;
-    use std::time::Instant;
 
     fn started(path: &str, cpu_minutes: u64) -> Item {
         let mut item = crate::demo::background().remove(0);
@@ -477,7 +508,7 @@ mod tests {
         let scan = |minutes: u64, days: u64, folders: &[PathBuf]| {
             scanner(&[started("/x/MsMpEng.exe", minutes)], Duration::from_secs(days * 86_400), folders)
         };
-        assert_eq!(scan(90, 1, &folders).map(|card| card.help.is_some()), Some(system::has_dev_drive()));
+        assert_eq!(scan(90, 1, &folders).map(|card| card.help.is_some()), Some(system::supports_dev_drive()));
         assert!(scan(90, 1, &[]).is_none(), "nothing is built here");
         assert!(scan(5, 1, &folders).is_none(), "hardly worked");
         assert!(scan(90, 30, &folders).is_none(), "little for a month");
@@ -499,10 +530,13 @@ mod tests {
         }
         let home = home.to_string_lossy().into_owned();
         let cx = Context::fake(&[("USERPROFILE", &home), ("HOME", &home)], &[]);
-        let found: Vec<PathBuf> =
-            build_folders(&cx).into_iter().filter(|folder| folder.starts_with(Path::new(&home))).collect();
+        let found: Vec<PathBuf> = build_folders(&cx, LONGEST * 100)
+            .into_iter()
+            .filter(|folder| folder.starts_with(Path::new(&home)))
+            .collect();
         let expected = ["Projects/a/target", "Projects/group/b/node_modules"].map(|path| Path::new(&home).join(path));
         assert_eq!(found, expected);
+        assert!(build_folders(&cx, Duration::ZERO).is_empty(), "stops when the time is over");
     }
 
     /// Reads this computer and changes nothing.
@@ -517,6 +551,10 @@ mod tests {
         assert!(!cards.is_empty() && (fine == 0 || cards.len() == 1), "all is fine or something is wrong");
         for card in cards.iter().filter(|card| card.level != Level::Good) {
             assert!(card.id.starts_with("speed:") && card.measured.is_some(), "{}", card.id);
+            // The helper has to find it again, it only gets the ID.
+            if let Some(Help::Finding(offer)) = &card.help {
+                assert_eq!(finding(&Context::new(), &offer.id).as_ref(), Some(&**offer));
+            }
         }
     }
 

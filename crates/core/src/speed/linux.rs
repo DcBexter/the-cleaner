@@ -4,17 +4,16 @@ use super::{Card, Help, Level, card, drive_full, drive_sick, hard_disk, is_virtu
 use super::{power_saving, remedy, restart_due, runs_file, trim_off};
 use crate::background::Item;
 use crate::context::Context;
-use crate::finding::{Change, Fixed, Plan};
-use crate::run::{self, Limits};
+use crate::finding::{Change, Plan};
+use crate::system::{ask_with, command, compare};
 use crate::text::{Text, t};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// Everything here only reads small files of the kernel.
 pub(super) fn quick(_cx: &Context, found: &(dyn Fn(Card) + Sync)) {
@@ -56,17 +55,12 @@ fn number(path: impl AsRef<Path>) -> Option<u64> {
     read(path).trim().parse().ok()
 }
 
-/// The answer of a program, or `None` when it is missing, fails or takes too long.
+/// The answer of a program, or `None` when it is missing, fails or takes too long for this check.
 fn ask(program: &str, args: &[&str]) -> Option<String> {
-    let limits = Limits { timeout: Duration::from_millis(400), max_output: 4 << 20 };
-    // In English, so numbers and units can be read.
-    let args: Vec<&str> = ["LC_ALL=C", program].iter().chain(args).copied().collect();
-    let out = Path::new(program)
-        .exists()
-        .then(|| run::run(Path::new("/usr/bin/env"), &args, limits, &AtomicBool::new(false)))?
-        .ok()?;
-    out.success().then_some(out.stdout)
+    ask_with(&[0], PATIENCE, program, args)
 }
+
+const PATIENCE: Duration = Duration::from_millis(400);
 
 pub(super) fn uptime() -> Duration {
     let seconds = read("/proc/uptime").split(['.', ' ']).next().and_then(|s| s.parse().ok());
@@ -283,14 +277,13 @@ fn power() -> Option<Card> {
     )?;
     let tool = PathBuf::from("/usr/bin/powerprofilesctl");
     let help = (profile.is_some_and(|text| text.contains("power-saver")) && tool.exists()).then(|| {
-        let args = ["set", "balanced"].map(str::to_owned).to_vec();
         remedy(
             "power",
             t("Energieprofil „Ausgewogen“", "Power profile “Balanced”"),
             t("Der Prozessor darf wieder schneller laufen", "The processor may run faster again"),
             t("Der Computer braucht unter Last mehr Strom.", "The computer uses more power under load."),
             false,
-            Plan::Command(vec![Fixed { program: tool, args, interactive: false }]),
+            Plan::Command(vec![command(tool, &["set", "balanced"])]),
         )
     });
     Some(power_saving(measured, help))
@@ -340,7 +333,13 @@ fn restart() -> Option<Card> {
     // Debian and Ubuntu, openSUSE, and Fedora Silverblue and its relatives leave a mark.
     let marks = ["/run/reboot-required", "/run/reboot-needed", "/run/ostree/staged-deployment"];
     let marked = marks.iter().any(|mark| Path::new(mark).exists());
-    if !marked && !kernel_gone() && !updated_since_start() {
+    let modules = Path::new("/usr/lib/modules");
+    let running = read("/proc/sys/kernel/osrelease");
+    // The kernel of WSL comes from Windows.
+    let of_us = !running.contains("microsoft") && !running.trim().is_empty();
+    let started = SystemTime::now().checked_sub(uptime());
+    let new_kernel = || started.is_some_and(|started| newer_kernel(modules, running.trim(), started));
+    if !marked && !(of_us && (kernel_gone(modules, running.trim()) || new_kernel())) && !updated_since_start() {
         return None;
     }
     let why = t(
@@ -351,12 +350,31 @@ fn restart() -> Option<Card> {
 }
 
 /// Arch replaces the kernel on the spot. Until the restart new drivers can no longer be loaded.
-fn kernel_gone() -> bool {
-    let running = read("/proc/sys/kernel/osrelease");
-    let modules = Path::new("/usr/lib/modules");
-    let others = fs::read_dir(modules).into_iter().flatten().flatten().any(|e| e.path().join("kernel").is_dir());
-    // The kernel of WSL comes from Windows.
-    others && !running.contains("microsoft") && !running.trim().is_empty() && !modules.join(running.trim()).exists()
+fn kernel_gone(modules: &Path, running: &str) -> bool {
+    kernels(modules).next().is_some() && !modules.join(running).exists()
+}
+
+/// Debian and Void put the new kernel beside the old one and leave no mark. One that was there before the start does
+/// not count: then the user has chosen the older one.
+fn newer_kernel(modules: &Path, running: &str, started: SystemTime) -> bool {
+    // "-cloud-amd64" and "-amd64" are two different ones, side by side for good.
+    let kind = |version: &str| version.find(|c: char| c.is_ascii_alphabetic()).map(|at| version[at..].to_owned());
+    kernels(modules).any(|(version, installed)| {
+        installed > started && kind(&version) == kind(running) && compare(&version, running).is_gt()
+    })
+}
+
+/// The kernels with their drivers, and when those were last put in order. That happens when a kernel is installed.
+fn kernels(modules: &Path) -> impl Iterator<Item = (String, SystemTime)> {
+    fs::read_dir(modules)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.path().join("kernel").is_dir())
+        .filter_map(|entry| {
+            let changed = entry.metadata().and_then(|meta| meta.modified()).ok()?;
+            Some((entry.file_name().into_string().ok()?, changed))
+        })
 }
 
 /// The same question `dnf needs-restarting -r` asks, but in milliseconds: was one of the parts that only a restart
@@ -375,14 +393,11 @@ fn updated_since_start() -> bool {
         "systemd",
         "dbus-broker",
     ];
-    // rpm reports a failure as soon as one of them is missing, so the exit code does not help.
-    let args: Vec<&str> = ["LC_ALL=C", "/usr/bin/rpm", "-q", format].into_iter().chain(parts).collect();
-    let limits = Limits { timeout: Duration::from_millis(400), max_output: 64 * 1024 };
-    let out = Path::new("/usr/bin/rpm")
-        .exists()
-        .then(|| run::run(Path::new("/usr/bin/env"), &args, limits, &AtomicBool::new(false)));
-    let Some(Ok(out)) = out else { return false };
-    out.stdout.lines().filter_map(|line| line.trim().parse::<u64>().ok()).any(|time| time > started)
+    // The exit code of rpm is the number of those that are not installed.
+    let missing: Vec<i32> = (0..=parts.len() as i32).collect();
+    let args: Vec<&str> = ["-q", format].into_iter().chain(parts).collect();
+    let times = ask_with(&missing, PATIENCE, "/usr/bin/rpm", &args).unwrap_or_default();
+    times.lines().filter_map(|line| line.trim().parse::<u64>().ok()).any(|time| time > started)
 }
 
 fn start_time() -> Option<Card> {
@@ -433,7 +448,11 @@ pub(super) fn project_roots(cx: &Context) -> Vec<PathBuf> {
     cx.var("HOME").map(PathBuf::from).into_iter().collect()
 }
 
-pub(super) fn has_dev_drive() -> bool {
+pub(super) fn supports_dev_drive() -> bool {
+    false
+}
+
+pub(super) fn on_dev_drive(_folder: &Path) -> bool {
     false
 }
 
@@ -528,5 +547,20 @@ mod tests {
                     graphical.target reached after 1min 11.298s in userspace.\n";
         assert_eq!(until_ready(text), Some(Duration::from_millis(71_298)));
         assert_eq!(until_ready("Bootup is not yet finished.\n"), None);
+    }
+
+    #[test]
+    fn a_kernel_installed_after_the_start_waits_for_the_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = SystemTime::now() - Duration::from_secs(60);
+        let after = SystemTime::now() + Duration::from_secs(60);
+        let there = |running: &str, started| newer_kernel(dir.path(), running, started);
+        for version in ["6.1.0-9-amd64", "6.1.0-28-amd64", "6.1.0-30-cloud-amd64"] {
+            fs::create_dir_all(dir.path().join(version).join("kernel")).unwrap();
+        }
+        assert!(there("6.1.0-9-amd64", before));
+        assert!(!there("6.1.0-28-amd64", before), "the other one is of another kind");
+        assert!(!there("6.1.0-9-amd64", after), "it was there at the start, so the old one was chosen");
+        assert!(kernel_gone(dir.path(), "6.1.0-8-amd64") && !kernel_gone(dir.path(), "6.1.0-9-amd64"));
     }
 }

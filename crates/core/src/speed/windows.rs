@@ -2,28 +2,31 @@
 //! only to ask for their properties.
 
 use super::{
-    Card, Help, Level, card, drive_full, drive_sick, hard_disk, is_virtual, memory_full, nvme_health, power_saving,
+    Card, Help, Level, card, drive_full, drive_sick, hard_disk, is_virtual, memory_short, nvme_health, power_saving,
 };
 use super::{remedy, restart_due, trim_off};
 use crate::background::Item;
 use crate::context::{self, Context};
 use crate::finding::{Fixed, Plan};
-use crate::system::reg::{self, Key, wide};
+use crate::system::reg::{Key, wide};
+use crate::system::{self, command, system32};
 use crate::text::{Text, t};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemPerformanceInformation};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDiskFreeSpaceExW, GetDriveTypeW,
-    GetLogicalDrives, OPEN_EXISTING,
+    CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDiskFreeSpaceExW,
+    GetDriveTypeW, GetLogicalDrives, OPEN_EXISTING,
 };
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
-    IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_PREDICT_FAILURE, IOCTL_STORAGE_QUERY_PROPERTY, NVMeDataTypeLogPage,
-    ProtocolTypeNvme, STORAGE_PROPERTY_ID, StorageDeviceProperty, StorageDeviceProtocolSpecificProperty,
+    FSCTL_QUERY_PERSISTENT_VOLUME_STATE, IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_PREDICT_FAILURE,
+    IOCTL_STORAGE_QUERY_PROPERTY, NVMeDataTypeLogPage, PERSISTENT_VOLUME_STATE_DEV_VOLUME, ProtocolTypeNvme,
+    STORAGE_PROPERTY_ID, StorageDeviceProperty, StorageDeviceProtocolSpecificProperty,
     StorageDeviceSeekPenaltyProperty, StorageDeviceTrimProperty,
 };
 use windows::Win32::System::Power::SYSTEM_POWER_STATUS;
@@ -38,10 +41,9 @@ use windows::Win32::System::SystemServices::{
 use windows::core::{BOOL, GUID, PCWSTR};
 
 /// Everything here takes some milliseconds together.
-pub(super) fn quick(cx: &Context, found: &(dyn Fn(Card) + Sync)) {
-    let system = cx.var("SystemDrive").unwrap_or_else(|| "C:".to_owned());
-    drives(&system, found);
-    trim(cx).map(found);
+pub(super) fn quick(_cx: &Context, found: &(dyn Fn(Card) + Sync)) {
+    drives(system::drive(), found);
+    trim().map(found);
     power().map(found);
     memory().map(found);
     restart().map(found);
@@ -124,16 +126,21 @@ impl Drop for Disk {
 impl Disk {
     /// `C:` or `PhysicalDrive0`. No access is asked for, so everybody may do it, and only questions are possible.
     fn open(name: &str) -> Option<Self> {
-        let path = wide(&format!(r"\\.\{name}"));
+        Self::at(&format!(r"\\.\{name}"))
+    }
+
+    fn at(path: &str) -> Option<Self> {
+        let path = wide(path);
         // SAFETY: `path` ends with zero and lives during the call.
         let handle = unsafe {
             CreateFileW(
                 PCWSTR(path.as_ptr()),
                 0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                 None,
                 OPEN_EXISTING,
-                FILE_FLAGS_AND_ATTRIBUTES(0),
+                // Only folders need this, for drives it means nothing.
+                FILE_FLAG_BACKUP_SEMANTICS,
                 None,
             )
         };
@@ -221,16 +228,15 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
-fn trim(cx: &Context) -> Option<Card> {
-    let off = reg::number(r"SYSTEM\CurrentControlSet\Control\FileSystem", "DisableDeleteNotification")? == 1;
+fn trim() -> Option<Card> {
+    let off = Key::open(r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem")?.number("DisableDeleteNotification")? == 1;
     let supported =
         |drive: &String| Disk::open(drive).and_then(|disk| disk.flag(StorageDeviceTrimProperty)) == Some(true);
     let drives: Vec<String> = if off { fixed_drives().into_iter().filter(supported).collect() } else { Vec::new() };
     if drives.is_empty() {
         return None;
     }
-    let fsutil = Path::new(&cx.var("SystemRoot")?).join(r"System32\fsutil.exe");
-    let args = ["behavior", "set", "disabledeletenotify", "0"].map(str::to_owned).to_vec();
+    let on = command(system32().join("fsutil.exe"), &["behavior", "set", "disabledeletenotify", "0"]);
     let help = remedy(
         "trim",
         t("TRIM einschalten", "Switch on TRIM"),
@@ -240,7 +246,7 @@ fn trim(cx: &Context) -> Option<Card> {
             "Recovery programs can hardly bring back deleted files any more. This is how Windows comes.",
         ),
         true,
-        Plan::Command(vec![Fixed { program: fsutil, args, interactive: false }]),
+        Plan::Command(vec![on]),
     );
     let list = drives.join(" ");
     Some(trim_off(t(&format!("SSD {list}"), &format!("SSD {list}")), help))
@@ -259,11 +265,60 @@ fn power() -> Option<Card> {
     if status.ACLineStatus != 1 {
         return None;
     }
-    let overlay = Key::open(r"SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes")
-        .and_then(|key| key.text("", "ActiveOverlayAcPowerScheme"));
+    let overlay = Key::open(r"HKLM\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes")
+        .and_then(|key| key.text("ActiveOverlayAcPowerScheme"));
     let (saver_plan, most) = active_plan()?;
     let measured = saving(status.SystemStatusFlag == 1, saver_plan, overlay.as_deref(), most)?;
-    Some(power_saving(measured, Some(Help::Settings("ms-settings:powersleep"))))
+    // The settings only know the saver and the mode. The power plan and what is in it can only be changed in the old
+    // control panel, so that is offered here.
+    let help = match status.SystemStatusFlag != 1 && (saver_plan || most < 100) {
+        true => faster(saver_plan, !users_may_change_plans()),
+        false => Help::Settings("ms-settings:powersleep"),
+    };
+    Some(power_saving(measured, Some(help)))
+}
+
+/// The plan "Balanced", or the full speed of the processor in the plan that is active.
+fn faster(saver_plan: bool, admin: bool) -> Help {
+    const BALANCED: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
+    let powercfg = |args: &[&str]| -> Fixed { command(system32().join("powercfg.exe"), args) };
+    let (title, commands) = if saver_plan {
+        (t("Energiesparplan „Ausbalanciert“", "Power plan “Balanced”"), vec![powercfg(&["/setactive", BALANCED])])
+    } else {
+        let full = ["/setacvalueindex", "SCHEME_CURRENT", "SUB_PROCESSOR", "PROCTHROTTLEMAX", "100"];
+        (
+            t("Den Prozessor nicht mehr begrenzen", "No longer limit the processor"),
+            // A changed plan only counts once it is made the active one again.
+            vec![powercfg(&full), powercfg(&["/setactive", "SCHEME_CURRENT"])],
+        )
+    };
+    remedy(
+        "power",
+        title,
+        t(
+            "Der Prozessor darf am Netzteil wieder schneller laufen",
+            "When plugged in the processor may run faster again",
+        ),
+        t(
+            "Der Computer braucht unter Last mehr Strom. Zurück geht es in der Systemsteuerung unter „Energieoptionen“.",
+            "The computer uses more power under load. “Power Options” in the control panel brings it back.",
+        ),
+        admin,
+        Plan::Command(commands),
+    )
+}
+
+/// On Windows 10 and 11 everybody may, on a server only administrators. The service of Windows goes by this list, the
+/// same one `powercfg /getsecuritydescriptor` shows. When it cannot be read, asking for the rights does no harm.
+fn users_may_change_plans() -> bool {
+    let key = Key::open(r"HKLM\SYSTEM\CurrentControlSet\Control\Power\SecurityDescriptors");
+    key.and_then(|key| key.text("Default")).is_some_and(|rights| users_may_write(&rights))
+}
+
+/// An entry such as `(A;CI;KRKW;;;BU)`: allowed, reading and writing keys, built-in users
+fn users_may_write(rights: &str) -> bool {
+    let entries = rights.split(['(', ')']).map(|entry| entry.split(';').collect::<Vec<_>>());
+    entries.filter(|entry| entry.len() == 6 && entry[0] == "A" && entry[5] == "BU").any(|entry| entry[2].contains("KW"))
 }
 
 fn saving(energy_saver: bool, saver_plan: bool, overlay: Option<&str>, most: u32) -> Option<Text> {
@@ -310,11 +365,12 @@ fn active_plan() -> Option<(bool, u32)> {
 
 #[derive(Debug)]
 struct Memory {
-    free: u64,
     total: u64,
     /// What all programs have asked for. It can be more than there is, the rest then lies on the drive.
     promised: u64,
+    /// What lies in the page files right now, and what was written there since the start
     swapped: u64,
+    moved: u64,
 }
 
 fn memory_now() -> Option<Memory> {
@@ -326,11 +382,25 @@ fn memory_now() -> Option<Memory> {
     let _ = unsafe { EnumPageFilesW(Some(sum), (&raw mut pages).cast()) };
     let size = info.PageSize as u64;
     Some(Memory {
-        free: info.PhysicalAvailable as u64 * size,
         total: info.PhysicalTotal as u64 * size,
         promised: info.CommitTotal as u64 * size,
         swapped: pages as u64 * size,
+        moved: u64::from(pages_moved()?) * size,
     })
+}
+
+/// The pages written to page files since the start, the counter behind "Memory: Pages Output/sec".
+fn pages_moved() -> Option<u32> {
+    let mut answer = [0u8; 1024];
+    let mut len = 0;
+    // SAFETY: the buffer is passed with its length, `len` is valid memory for the result.
+    let asked = unsafe {
+        let (into, size) = (answer.as_mut_ptr().cast(), answer.len() as u32);
+        NtQuerySystemInformation(SystemPerformanceInformation, into, size, &mut len)
+    };
+    // SYSTEM_PERFORMANCE_INFORMATION: four times 8 bytes, then counters of 4 bytes. DirtyPagesWriteCount is the 17th.
+    // The test below compares it with what WMI says.
+    asked.is_ok().then(|| u32_at(answer.get(..len as usize)?, 96))?
 }
 
 /// Called by Windows for every page file.
@@ -343,18 +413,22 @@ unsafe extern "system" fn sum(into: *mut c_void, info: *mut ENUM_PAGE_FILE_INFOR
     true.into()
 }
 
-/// One look is only a moment. What makes it lasting: the programs have asked for more than there is, and Windows has
-/// already moved a part of it to the drive.
+/// One look at the free memory is only a moment, a second later it can be the other way round. What lasts: the programs
+/// have asked for more than there is, and on average Windows has moved the whole memory to the drive once a day.
 fn memory() -> Option<Card> {
-    let now = memory_now()?;
-    let full = now.free < now.total / 10 && now.promised > now.total && now.swapped > now.total / 20;
-    full.then(|| memory_full(now.free, now.total, now.swapped))
+    let (now, uptime) = (memory_now()?, uptime());
+    is_short(&now, uptime).then(|| memory_short(now.moved, now.total, uptime))
+}
+
+fn is_short(now: &Memory, uptime: Duration) -> bool {
+    let days = (uptime.as_secs_f64() / 86_400.0).max(1.0);
+    now.promised > now.total && now.swapped > now.total / 20 && now.moved as f64 > now.total as f64 * days
 }
 
 fn restart() -> Option<Card> {
     // Both keys only exist while a restart is due.
-    let components = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending";
-    let updates = r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired";
+    let components = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending";
+    let updates = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired";
     if Key::open(components).is_none() && Key::open(updates).is_none() {
         return None;
     }
@@ -373,9 +447,18 @@ pub(super) fn project_roots(cx: &Context) -> Vec<PathBuf> {
 }
 
 /// Windows 11 since 22H2, with the updates of 2023
-pub(super) fn has_dev_drive() -> bool {
-    let build = Key::open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion").and_then(|key| key.text("", "CurrentBuild"));
-    build.and_then(|build| build.parse::<u32>().ok()).is_some_and(|build| build >= 22_621)
+pub(super) fn supports_dev_drive() -> bool {
+    let version = Key::open(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    let build = version.and_then(|key| key.text("CurrentBuild")?.parse::<u32>().ok());
+    build.is_some_and(|build| build >= 22_621)
+}
+
+pub(super) fn on_dev_drive(folder: &Path) -> bool {
+    // FILE_FS_PERSISTENT_VOLUME_INFORMATION: flags, which ones are asked for, version 1, unused. NTFS does not know this
+    // flag and refuses the question.
+    let query = [0, PERSISTENT_VOLUME_STATE_DEV_VOLUME, 1, 0].map(u32::to_le_bytes).concat();
+    let ask = || u32_at(&Disk::at(folder.to_str()?)?.ask(FSCTL_QUERY_PERSISTENT_VOLUME_STATE, &query)?, 0);
+    ask().is_some_and(|state| state & PERSISTENT_VOLUME_STATE_DEV_VOLUME != 0)
 }
 
 /// The build folders the search of Windows reads, by its own list of places. Folders whose content is marked as not
@@ -385,19 +468,19 @@ pub(super) fn search_index(cx: &Context, _items: &[Item], folders: &[PathBuf]) -
     if folders.is_empty() || !context::is_running(cx.running(), "SearchIndexer") {
         return None;
     }
-    let rules = r"SOFTWARE\Microsoft\Windows Search\CrawlScopeManager\Windows\SystemIndex\WorkingSetRules";
+    let rules = r"HKLM\SOFTWARE\Microsoft\Windows Search\CrawlScopeManager\Windows\SystemIndex\WorkingSetRules";
     let key = Key::open(rules)?;
     let places: Vec<(Vec<String>, bool)> = key
-        .subkeys()
+        .names()
         .iter()
-        .filter_map(|rule| Some((place(&key.text(rule, "URL")?)?, key.number(rule, "Include")? != 0)))
+        .filter_map(|rule| key.child(rule))
+        .filter_map(|rule| Some((place(&rule.text("URL")?)?, rule.number("Include")? != 0)))
         .collect();
-    let hits: Vec<&PathBuf> = folders
+    let example = folders
         .iter()
         .filter(|folder| in_index(folder, &places))
-        .filter(|folder| folder.metadata().is_ok_and(|meta| meta.file_attributes() & NOT_CONTENT_INDEXED == 0))
-        .collect();
-    let (count, example) = (hits.len(), hits.first()?.display());
+        .find(|folder| folder.metadata().is_ok_and(|meta| meta.file_attributes() & NOT_CONTENT_INDEXED == 0))?
+        .display();
     Some(card(
         "search-index",
         Level::Hint,
@@ -406,7 +489,7 @@ pub(super) fn search_index(cx: &Context, _items: &[Item], folders: &[PathBuf]) -
             "Jeder Bau ändert dort viele Dateien, und die Suche liest sie alle neu. Nehmen Sie den Ordner mit Ihren Projekten in den Einstellungen der Suche aus.",
             "Every build changes many files there, and the search reads them all again. Exclude the folder with your projects in the settings of the search.",
         ),
-        Some(t(&format!("{count} Ordner, zum Beispiel {example}"), &format!("{count} folders, for example {example}"))),
+        Some(t(&format!("Zum Beispiel {example}"), &format!("For example {example}"))),
         Some(Help::Settings("ms-settings:cortana-windowssearch")),
     ))
 }
@@ -454,15 +537,96 @@ mod tests {
         assert_eq!(place("winrt://{S-1-5-21}/"), None);
     }
 
+    #[test]
+    fn memory_is_short_when_it_is_moved_to_the_drive_all_the_time() {
+        const GB: u64 = 1 << 30;
+        let day = Duration::from_secs(86_400);
+        let now =
+            |promised, moved| Memory { total: 16 * GB, promised: promised * GB, swapped: 2 * GB, moved: moved * GB };
+        assert!(is_short(&now(20, 40), day * 2));
+        assert!(!is_short(&now(20, 40), day * 3), "seldom");
+        assert!(!is_short(&now(20, 15), day / 24), "not yet once");
+        assert!(!is_short(&now(15, 400), day), "now there is enough");
+    }
+
+    /// Free memory changes every second. The card must not come and go with it.
+    #[test]
+    fn the_same_question_gets_the_same_answer() {
+        let first = memory().is_some();
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(25));
+            assert_eq!(memory().is_some(), first);
+        }
+    }
+
+    /// The settings have no page where one could choose a power plan.
+    #[test]
+    fn a_power_plan_is_changed_and_not_only_shown() {
+        let commands = |saver_plan| {
+            let Help::Finding(offer) = faster(saver_plan, false) else { panic!("a way that leads nowhere") };
+            let Plan::Command(list) = offer.plan else { panic!("no command") };
+            assert!(!offer.admin && list.iter().all(|fixed| fixed.program == system32().join("powercfg.exe")));
+            list.into_iter().map(|fixed| fixed.args.join(" ")).collect::<Vec<_>>()
+        };
+        assert_eq!(commands(true), ["/setactive 381b4222-f694-41f0-9685-ff5bb260df2e"]);
+        assert_eq!(commands(false).len(), 2);
+        assert!(users_may_write("O:BAG:SYD:P(A;CI;KRKW;;;BU)(A;CI;KA;;;BA)"), "Windows 11");
+        assert!(!users_may_write("O:BAG:SYD:P(A;CI;KR;;;BU)(A;CI;KA;;;BA)"), "a server");
+    }
+
+    /// Slows down a computer that is thrown away, and lets the cards bring it back.
+    #[test]
+    fn system_what_the_cards_offer_helps() {
+        if std::env::var_os("CLEANER_SYSTEM_TESTS").is_none() {
+            return;
+        }
+        let limits = crate::run::Limits { timeout: Duration::from_secs(60), max_output: 1 << 16 };
+        let run = |program: &str, args: &str| {
+            let args: Vec<&str> = args.split(' ').collect();
+            let never = std::sync::atomic::AtomicBool::new(false);
+            let out = crate::run::run(&system32().join(program), &args, limits, &never).unwrap();
+            assert!(out.success(), "{program} {args:?}");
+        };
+        let solve = |id: &str| {
+            let offer = super::super::finding(&Context::new(), id).unwrap_or_else(|| panic!("{id} is not offered"));
+            let folder = tempfile::tempdir().unwrap();
+            let journal = crate::journal::Journal::new(folder.path().to_path_buf(), true);
+            let report = crate::sweep(&[offer], &journal, &crate::Progress::new());
+            assert!(report.open.is_empty(), "{report:?}");
+            assert!(super::super::finding(&Context::new(), id).is_none(), "{id} is still offered");
+        };
+        run("fsutil.exe", "behavior set disabledeletenotify 1");
+        solve("speed:trim");
+        run("powercfg.exe", "/setactive a1841308-3541-4fab-bc81-f71556f20b4a");
+        solve("speed:power");
+        run("powercfg.exe", "/setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 60");
+        run("powercfg.exe", "/setactive SCHEME_CURRENT");
+        solve("speed:power");
+        assert_eq!(active_plan(), Some((false, 100)));
+    }
+
     /// Reads this computer: what every Windows has to answer.
     #[test]
     fn this_computer_answers() {
         assert!(!fixed_drives().is_empty());
         let memory = memory_now().unwrap();
-        assert!(memory.free > 0 && memory.free < memory.total && memory.promised > 0, "{memory:?}");
+        assert!(memory.total > 0 && memory.promised > 0, "{memory:?}");
         assert!(uptime() > Duration::from_secs(1));
         let system = std::env::var("SystemDrive").unwrap();
         assert!(Disk::open(&system).and_then(|disk| disk.number()).is_some());
         assert!(active_plan().is_some_and(|(_, most)| (1..=100).contains(&most)));
+    }
+
+    /// The place of this number is not in the documentation, so WMI is the second source.
+    #[test]
+    fn what_was_moved_to_the_drive_is_what_wmi_says() {
+        let wmi = || {
+            system::in_time(|| system::ask_wmi(r"ROOT\CIMV2", "Win32_PerfRawData_PerfOS_Memory", "PagesOutputPersec"))
+        };
+        // The counters of a computer can be broken or slow at first, that is no error of ours.
+        let Some(before) = wmi().or_else(wmi) else { return };
+        let ours = u64::from(pages_moved().unwrap());
+        let after = wmi().unwrap_or(u64::MAX);
+        assert!((before..=after).contains(&ours), "{before} {ours} {after}");
     }
 }

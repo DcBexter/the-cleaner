@@ -111,8 +111,9 @@ pub(crate) fn wildcard(pattern: &str, name: &str) -> bool {
     p[pi..].iter().all(|&c| c == '*')
 }
 
-/// A fixed command from our code or our own rules. Never from winapp2, never through a shell.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A fixed command from our code or our own rules. Never from winapp2, never through a shell. Once started it is never
+/// ended: half an update or half an uninstall is worse than none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fixed {
     /// An absolute path, `run` refuses anything else.
     pub program: PathBuf,
@@ -120,6 +121,9 @@ pub struct Fixed {
     pub args: Vec<String>,
     /// For uninstallers: they open their own window, there is no time limit, and we wait for the end.
     pub interactive: bool,
+    /// Folders and files that get smaller by it. They are measured before and after, and the difference is what counts
+    /// as freed. Empty: the size of the finding counts.
+    pub frees: Vec<PathBuf>,
 }
 
 /// The data of a registry value: type and bytes as Windows stores them.
@@ -216,7 +220,7 @@ pub struct Finding {
     pub source: Option<String>,
     pub bytes: u64,
     pub count: u64,
-    /// The largest first, at most [`MAX_PARTS`]
+    /// The largest first, of files at most [`MAX_PARTS`]
     pub parts: Vec<Part>,
     /// Chosen beforehand: only what is safe, never traces, projects after 14 quiet days, never when `fresh`
     pub ticked: bool,
@@ -230,7 +234,7 @@ pub struct Finding {
     pub(crate) plan: Plan,
 }
 
-/// At most this many examples per finding, so a finding stays small.
+/// At most this many examples of files per finding, so a finding stays small. `count` has the true number.
 pub const MAX_PARTS: usize = 50;
 
 impl Finding {
@@ -280,12 +284,15 @@ impl Finding {
         Some(finding.measured(found.bytes, found.count, found.parts))
     }
 
-    /// Sets size and examples. The examples are sorted, the largest first, and cut.
+    /// Sets size and parts. They are sorted, the largest first, and those of files are cut.
     pub(crate) fn measured(mut self, bytes: u64, count: u64, mut parts: Vec<Part>) -> Self {
         self.bytes = bytes;
         self.count = count;
         parts.sort_by_key(|part| std::cmp::Reverse(part.bytes));
-        parts.truncate(MAX_PARTS);
+        // Files are examples. What a command removes has to be there in full, one cannot see it anywhere else.
+        if matches!(self.plan, Plan::Files(_)) {
+            parts.truncate(MAX_PARTS);
+        }
         self.parts = parts;
         self
     }

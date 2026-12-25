@@ -24,20 +24,25 @@ mod win {
     use super::Outcome;
     use crate::progress::Progress;
     use crate::sweep::failed;
-    use crate::system::reg::{Key, wide};
-    use crate::text::t;
+    use crate::system::{
+        self,
+        reg::{Key, wide},
+    };
+    use crate::text::{Text, t};
     use windows::Win32::Foundation::E_ABORT;
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, CLSIDFromString, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
         CoTaskMemFree, CoUninitialize,
     };
+    #[cfg(test)]
+    use windows::Win32::UI::LegacyWindowsEnvironmentFeatures::IEmptyVolumeCache_Impl;
     use windows::Win32::UI::LegacyWindowsEnvironmentFeatures::{
         EMPTY_VOLUME_CACHE_FLAGS, IEmptyVolumeCache, IEmptyVolumeCache2, IEmptyVolumeCacheCallBack,
         IEmptyVolumeCacheCallBack_Impl,
     };
     use windows::core::{Interface, PCWSTR, PWSTR, Result, implement};
 
-    const PARTS: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches";
+    const PARTS: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches";
 
     pub(super) fn run(parts: &[&'static str], progress: &Progress) -> Outcome {
         // SAFETY: nothing is passed, the thread is ours and ends after this.
@@ -51,13 +56,10 @@ mod win {
                 break;
             }
             match clean(part, progress) {
-                Ok((before, after)) => {
-                    done.bytes += before.saturating_sub(after);
-                    done.count += u64::from(after < before);
-                    // Some keep the log they are writing, that is no failure.
-                    if after > before / 10 {
-                        done.open = Some(t("Windows hat einen Teil davon behalten", "Windows kept a part of it"));
-                    }
+                Ok(Cleaned { freed, open }) => {
+                    done.bytes += freed;
+                    done.count += u64::from(freed > 0);
+                    done.open = open.or(done.open);
                 }
                 Err(e) => done.open = Some(failed(&e)),
             }
@@ -70,34 +72,65 @@ mod win {
         done
     }
 
-    /// Bytes before and after. A part this Windows does not have holds nothing.
-    fn clean(name: &str, progress: &Progress) -> Result<(u64, u64)> {
-        let Some(key) = Key::open(&format!("{PARTS}\\{name}")) else { return Ok((0, 0)) };
-        let Some(id) = key.text("", "") else { return Ok((0, 0)) };
+    /// What came of one part.
+    #[derive(Debug, Default, PartialEq)]
+    struct Cleaned {
+        freed: u64,
+        open: Option<Text>,
+    }
+
+    /// A part this Windows does not have holds nothing.
+    fn clean(name: &str, progress: &Progress) -> Result<Cleaned> {
+        let Some(key) = Key::open(&format!("{PARTS}\\{name}")) else { return Ok(Cleaned::default()) };
+        let Some(id) = key.text("") else { return Ok(Cleaned::default()) };
+        // A part remembers what it found, so a new one has to look again.
+        empty(&|| open(&key, name, &id), progress)
+    }
+
+    fn empty(open: &dyn Fn() -> Result<Option<IEmptyVolumeCache>>, progress: &Progress) -> Result<Cleaned> {
         let watcher: IEmptyVolumeCacheCallBack = Watcher(progress).into();
-        let Some(part) = open(&key, name, &id)? else { return Ok((0, 0)) };
-        let (mut before, mut after) = (0, 0);
+        let Some(part) = open()? else { return Ok(Cleaned::default()) };
+        let mut before = 0;
         // SAFETY: `before` is valid memory for the result, `watcher` lives until the end.
-        unsafe {
+        let purged = unsafe {
             part.GetSpaceUsed(&mut before, &watcher)?;
             if before == 0 {
-                return Ok((0, 0));
+                return Ok(Cleaned::default());
             }
-            part.Purge(before, &watcher)?;
+            let purged = part.Purge(before, &watcher);
             let _ = part.Deactivate();
-        }
-        // A part remembers what it found, so a new one looks again.
-        if let Some(part) = open(&key, name, &id)? {
+            purged
+        };
+        // Also after a failure or in the middle: what is gone by then is gone, and has to be in the report. Looking
+        // again is not cancelled.
+        let calm = Progress::new();
+        let watcher: IEmptyVolumeCacheCallBack = Watcher(&calm).into();
+        let mut after = 0;
+        let looked = match open() {
             // SAFETY: as above.
-            unsafe { part.GetSpaceUsed(&mut after, &watcher)? };
-        }
-        Ok((before, after))
+            Ok(Some(part)) => unsafe { part.GetSpaceUsed(&mut after, &watcher) },
+            other => other.map(|_| ()),
+        };
+        // Without an answer nothing is claimed.
+        let after = if looked.is_ok() { after } else { before };
+        let freed = before.saturating_sub(after);
+        let open = match purged {
+            // Some keep the log they are writing, that is no failure.
+            _ if after <= before / 10 => None,
+            _ if progress.cancelled() && freed > 0 => {
+                Some(t("Abgebrochen, ein Teil ist schon weg", "Cancelled, a part is already gone"))
+            }
+            _ if progress.cancelled() => Some(t("Abgebrochen", "Cancelled")),
+            Ok(()) => Some(t("Windows hat einen Teil davon behalten", "Windows kept a part of it")),
+            Err(e) => Some(failed(&e)),
+        };
+        Ok(Cleaned { freed, open })
     }
 
     /// `None` when the part says it has nothing to do here.
     fn open(key: &Key, name: &str, id: &str) -> Result<Option<IEmptyVolumeCache>> {
         let (id, name) = (wide(id), wide(name));
-        let drive = wide(&format!("{}\\", std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_owned())));
+        let drive = wide(&format!("{}\\", system::drive()));
         let mut texts = [PWSTR::null(); 3];
         let mut flags = EMPTY_VOLUME_CACHE_FLAGS(0);
         // SAFETY: all texts end with zero and live during the calls, `texts` and `flags` are valid memory for the
@@ -151,6 +184,83 @@ mod win {
         }
     }
 
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::System::Registry::HKEY;
+        use windows::core::Ref;
+
+        /// A part that deletes in four steps and asks in between, as those of Windows do.
+        #[implement(IEmptyVolumeCache)]
+        struct Fake {
+            left: *const AtomicU64,
+            user: *const Progress,
+        }
+
+        impl IEmptyVolumeCache_Impl for Fake_Impl {
+            fn Initialize(
+                &self,
+                _: HKEY,
+                _: &PCWSTR,
+                _: *mut PWSTR,
+                _: *mut PWSTR,
+                _: *mut EMPTY_VOLUME_CACHE_FLAGS,
+            ) -> Result<()> {
+                Ok(())
+            }
+
+            fn GetSpaceUsed(&self, used: *mut u64, watcher: Ref<IEmptyVolumeCacheCallBack>) -> Result<()> {
+                // SAFETY: the test holds the number longer than the part, `used` is valid memory for the result.
+                unsafe {
+                    watcher.unwrap().ScanProgress(0, 0, PCWSTR::null())?;
+                    *used = (*self.left).load(Ordering::Relaxed);
+                }
+                Ok(())
+            }
+
+            fn Purge(&self, bytes: u64, watcher: Ref<IEmptyVolumeCacheCallBack>) -> Result<()> {
+                for _ in 0..4 {
+                    // SAFETY: the test holds both longer than the part.
+                    unsafe {
+                        watcher.unwrap().PurgeProgress(0, bytes, 0, PCWSTR::null())?;
+                        (*self.left).fetch_sub(bytes / 4, Ordering::Relaxed);
+                        self.user.as_ref().inspect(|user| user.cancel());
+                    }
+                }
+                Ok(())
+            }
+
+            fn ShowProperties(&self, _: HWND) -> Result<()> {
+                Ok(())
+            }
+
+            fn Deactivate(&self) -> Result<EMPTY_VOLUME_CACHE_FLAGS> {
+                Ok(EMPTY_VOLUME_CACHE_FLAGS(0))
+            }
+        }
+
+        /// The way back to the old Windows is gone with the first files, so nobody may read that nothing happened.
+        #[test]
+        fn what_is_gone_before_cancelling_is_in_the_report() {
+            let (left, progress) = (AtomicU64::new(400), Progress::new());
+            let run = |user: *const Progress| {
+                empty(&|| Ok((left.load(Ordering::Relaxed) > 0).then(|| Fake { left: &left, user }.into())), &progress)
+            };
+            let cancelled = run(&progress).unwrap();
+            assert_eq!(
+                (cancelled.freed, cancelled.open.unwrap().en.as_str()),
+                (100, "Cancelled, a part is already gone")
+            );
+            let progress = Progress::new();
+            let part = Fake { left: &left, user: std::ptr::null() };
+            let part: IEmptyVolumeCache = part.into();
+            let all = empty(&|| Ok((left.load(Ordering::Relaxed) > 0).then(|| part.clone())), &progress).unwrap();
+            assert_eq!(all, Cleaned { freed: 300, open: None });
+        }
+    }
+
     /// What each part says it would free, on a computer that is thrown away.
     #[cfg(test)]
     #[test]
@@ -160,9 +270,9 @@ mod win {
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.unwrap();
         let progress = Progress::new();
         let watcher: IEmptyVolumeCacheCallBack = Watcher(&progress).into();
-        for name in Key::open(PARTS).unwrap().subkeys() {
+        for name in Key::open(PARTS).unwrap().names() {
             let key = Key::open(&format!("{PARTS}\\{name}")).unwrap();
-            let id = key.text("", "").unwrap_or_default();
+            let id = key.text("").unwrap_or_default();
             let mut bytes = 0;
             let asked = open(&key, &name, &id).map(|part| {
                 // SAFETY: `bytes` is valid memory for the result, `watcher` lives until the end.

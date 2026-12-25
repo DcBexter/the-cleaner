@@ -29,6 +29,7 @@ libc = "0.2"
 # `implement` for the one COM object of our own names this crate. It is part of `windows` anyway.
 windows-core = "0.62"
 windows = { version = "0.62", features = [
+    "Wdk_System_SystemInformation",
     "Win32_Foundation",
     "Win32_NetworkManagement_WindowsFirewall",
     "Win32_Security",

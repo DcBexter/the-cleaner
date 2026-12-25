@@ -4,17 +4,19 @@ use super::reg::Key;
 use super::{Words, command, large};
 use crate::context::Context;
 use crate::finding::{Area, FileSet, Finding, Part, Plan, Risk, Way};
-use crate::text::t;
+use crate::text::{Text, t};
 use rust_bausteine::files;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::sync::{OnceLock, mpsc};
 use std::thread;
+use std::time::Duration;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoSetProxyBlanket, CoUninitialize,
     EOLE_AUTHENTICATION_CAPABILITIES, RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
 };
-use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::System::Wmi::{
     IWbemLocator, WBEM_FLAG_CONNECT_USE_MAX_WAIT, WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WbemLocator,
@@ -27,10 +29,27 @@ const POWERCFG_SOURCE: &str =
     "https://learn.microsoft.com/windows-hardware/design/device-experiences/powercfg-command-line-options";
 const DELIVERY_SOURCE: &str = "https://learn.microsoft.com/windows/deployment/do/waas-delivery-optimization-monitor";
 
-pub(super) fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
-    let (Some(windows), Some(drive)) = (cx.var("SystemRoot"), cx.var("SystemDrive")) else { return };
-    let system = &Path::new(&windows).join("System32");
-    let drive = &PathBuf::from(format!("{drive}\\"));
+/// `C:\Windows\System32`, from Windows itself: whoever starts us can set the variables, and the programs in this folder
+/// run with administrator rights.
+pub(crate) fn system32() -> &'static Path {
+    static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+    FOLDER.get_or_init(|| {
+        let mut buffer = [0; 260];
+        // SAFETY: the buffer is passed with its length. Windows says how much of it is filled, or 0.
+        let len = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
+        let text = buffer.get(..len).filter(|text| !text.is_empty());
+        text.map_or_else(|| r"C:\Windows\System32".to_owned(), String::from_utf16_lossy).into()
+    })
+}
+
+/// The drive with Windows: `C:`
+pub(crate) fn drive() -> &'static str {
+    system32().to_str().and_then(|folder| folder.get(..2)).unwrap_or("C:")
+}
+
+pub(super) fn find(_cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
+    let system = system32();
+    let drive = &PathBuf::from(format!("{}\\", drive()));
     thread::scope(|scope| {
         scope.spawn(|| replaced_updates(system).map(found));
         scope.spawn(|| previous_windows(drive).map(found));
@@ -45,13 +64,13 @@ pub(super) fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
 fn replaced_updates(system: &Path) -> Option<Finding> {
     /// `CBS_INSTALL_STATE`: replaced by a newer package
     const SUPERSEDED: u32 = 80;
-    let packages = Key::open(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages")?;
+    let packages = Key::open(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\Packages")?;
     let old: Vec<Part> = packages
-        .subkeys()
+        .names()
         .into_iter()
         // Parts of updates and of features that were never switched on are replaced as well, but only whole updates go.
         .filter(|name| name.starts_with("Package_for_"))
-        .filter(|name| packages.number(name, "CurrentState") == Some(SUPERSEDED))
+        .filter(|name| packages.child(name).and_then(|key| key.number("CurrentState")) == Some(SUPERSEDED))
         .map(|name| Part { name, bytes: 0 })
         .collect();
     if old.is_empty() {
@@ -60,8 +79,8 @@ fn replaced_updates(system: &Path) -> Option<Finding> {
     let words = Words {
         title: t("Ersetzte Windows-Updates", "Replaced Windows updates"),
         what: t(
-            "Alte Fassungen von Teilen, die neuere Updates ersetzt haben. Wie viel Platz sie belegen, sagt Windows erst beim Aufräumen, es dauert einige Minuten",
-            "Old versions of parts that newer updates have replaced. Windows only tells their size while cleaning, which takes some minutes",
+            "Alte Fassungen von Teilen, die neuere Updates ersetzt haben. Wie viel Platz sie belegen, sagt Windows nur Administratoren. Danach steht im Verlauf, was frei wurde. Es dauert einige Minuten",
+            "Old versions of parts that newer updates have replaced. Windows only tells administrators their size. Afterwards the history says what was freed. It takes some minutes",
         ),
         after: t(
             "Zu diesen alten Fassungen geht es nicht mehr zurück. Die neuesten Updates lassen sich weiter deinstallieren.",
@@ -70,7 +89,8 @@ fn replaced_updates(system: &Path) -> Option<Finding> {
         source: DISM_SOURCE,
     };
     let args = ["/Online", "/Cleanup-Image", "/StartComponentCleanup", "/NoRestart", "/Quiet"];
-    let clean = command(system.join("Dism.exe"), &args);
+    let mut clean = command(system.join("Dism.exe"), &args);
+    clean.frees = system.parent().map(|windows| windows.join("WinSxS")).into_iter().collect();
     Some(large("component-store", Risk::Costs, words, 0, old, Plan::Command(vec![clean])))
 }
 
@@ -78,20 +98,54 @@ fn is_folder(folder: &Path) -> bool {
     fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir())
 }
 
-/// What a folder holds, as far as this user may look: the real size can be larger, never smaller.
-fn measure(folder: &Path) -> Option<Part> {
-    let bytes = || files::measure(folder, &AtomicBool::new(false)).bytes;
-    is_folder(folder).then(|| Part { bytes: bytes(), name: folder.display().to_string() })
+/// Some of these folders are closed to users. Then the size is only the least it can be, and that has to be said.
+struct Measured {
+    parts: Vec<Part>,
+    whole: bool,
+}
+
+impl Measured {
+    fn bytes(&self) -> u64 {
+        self.parts.iter().map(|part| part.bytes).sum()
+    }
+
+    fn say(&self, what: Text) -> Text {
+        let more = match (self.whole, self.bytes()) {
+            (true, _) => return what,
+            (false, 0) => t(
+                "Wie groß sie sind, sagt Windows nur Administratoren",
+                "Windows only tells administrators how large they are",
+            ),
+            _ => t(
+                "Ein Teil davon ist nur für Administratoren lesbar, es kann also mehr sein",
+                "Only administrators can read a part of it, so it may be more",
+            ),
+        };
+        Text { de: format!("{}. {}", what.de, more.de), en: format!("{}. {}", what.en, more.en) }
+    }
+}
+
+/// The folders that are there. `None` when all of them are known to be empty.
+fn measure(folders: &[PathBuf]) -> Option<Measured> {
+    let (mut parts, mut whole) = (Vec::new(), true);
+    for folder in folders.iter().filter(|folder| is_folder(folder)) {
+        let sum = files::measure(folder, &AtomicBool::new(false));
+        if sum.bytes > 0 || sum.denied > 0 {
+            parts.push(Part { bytes: sum.bytes, name: folder.display().to_string() });
+            whole &= sum.denied == 0;
+        }
+    }
+    (!parts.is_empty()).then_some(Measured { parts, whole })
 }
 
 fn previous_windows(drive: &Path) -> Option<Finding> {
-    let part = measure(&drive.join("Windows.old"))?;
+    let old = measure(&[drive.join("Windows.old")])?;
     let words = Words {
         title: t("Vorherige Windows-Fassung", "Previous version of Windows"),
-        what: t(
+        what: old.say(t(
             "Windows.old: das alte Windows mit seinen Programmen und Dateien, aufgehoben beim letzten großen Update",
             "Windows.old: the old Windows with its programs and files, kept by the last large update",
-        ),
+        )),
         after: t(
             "Der Weg zurück zur vorherigen Fassung ist weg, und mit ihm eigene Dateien, die nur dort noch liegen.",
             "The way back to the previous version is gone, and with it files of your own that are only left there.",
@@ -102,39 +156,35 @@ fn previous_windows(drive: &Path) -> Option<Finding> {
         "windows-old",
         Risk::Touchy,
         words,
-        part.bytes,
-        vec![part],
+        old.bytes(),
+        old.parts,
         Plan::DiskCleanup(vec!["Previous Installations"]),
     ))
 }
 
 /// What large updates unpack. The disk cleanup of Windows leaves it alone while Setup is running.
 fn setup_files(drive: &Path) -> Option<Finding> {
-    let mut parts = vec![measure(&drive.join("$Windows.~BT"))];
+    let mut folders = vec![drive.join("$Windows.~BT")];
     let mut handlers = vec!["Temporary Setup Files"];
     let images = IMAGES.map(|folder| drive.join(folder));
     if images.iter().all(|folder| is_folder(folder)) {
-        parts.extend(images.iter().map(|folder| measure(folder)));
+        folders.extend(images);
         handlers.push("Windows ESD installation files");
     }
-    let parts: Vec<Part> = parts.into_iter().flatten().filter(|part| part.bytes > 0).collect();
-    if parts.is_empty() {
-        return None;
-    }
+    let setup = measure(&folders)?;
     let words = Words {
         title: t("Installationsdateien von Windows", "Setup files of Windows"),
-        what: t(
+        what: setup.say(t(
             "Entpackte Dateien eines großen Windows-Updates, das fertig ist oder noch bevorsteht",
             "Unpacked files of a large Windows update that is finished or still to come",
-        ),
+        )),
         after: t(
             "Ein bevorstehendes Update lädt Windows neu herunter. Nach einem fertigen geht es nicht mehr zurück zur vorherigen Fassung.",
             "Windows downloads an update that is still to come again. After a finished one there is no way back to the previous version.",
         ),
         source: DELETE_SOURCE,
     };
-    let bytes = parts.iter().map(|part| part.bytes).sum();
-    Some(large("setup-files", Risk::Costs, words, bytes, parts, Plan::DiskCleanup(handlers)))
+    Some(large("setup-files", Risk::Costs, words, setup.bytes(), setup.parts, Plan::DiskCleanup(handlers)))
 }
 
 /// Where the Media Creation Tool and the web setup put the images of Windows.
@@ -190,10 +240,10 @@ fn shrink_hibernation(system: &Path, drive: &Path, bytes: u64, memory: u64) -> O
     let small = memory / 5;
     if bytes > memory / 10 * 3 {
         let words = Words {
-            title: t("Ruhezustand verkleinern", "Shrink hibernation"),
+            title: t("Ruhezustand aufgeben, Schnellstart behalten", "Give up hibernation, keep the fast start"),
             what: t(
-                "Hier legt Windows den Arbeitsspeicher ab, wenn der Computer in den Ruhezustand geht. Für den Schnellstart genügt die Hälfte",
-                "Here Windows stores the memory when the computer hibernates. Half of it is enough for the fast start",
+                "Hier legt Windows den Arbeitsspeicher ab, wenn der Computer in den Ruhezustand geht. Für den Schnellstart genügt die Hälfte. Wer auch den nicht braucht, bekommt nach einer neuen Suche den Rest angeboten",
+                "Here Windows stores the memory when the computer hibernates. Half of it is enough for the fast start. Whoever does not need that either is offered the rest after a new search",
             ),
             after: t(
                 "Den Ruhezustand gibt es nicht mehr, auch nicht bei leerem Akku: Dann geht verloren, was nicht gespeichert ist. Der Schnellstart bleibt. Zurück geht es mit „powercfg /h /type full“.",
@@ -256,17 +306,31 @@ fn delivery() -> Option<Finding> {
 /// The folder is closed to everyone but administrators, the service itself tells its size to everybody. This is what
 /// `Get-DeliveryOptimizationPerfSnap` asks, without starting PowerShell.
 fn delivery_size() -> Option<u64> {
-    // SAFETY: nothing is passed. This thread is only used for this question, and it is ended below.
-    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().ok()?;
-    let size = ask_wmi(r"ROOT\Microsoft\Windows\DeliveryOptimization", "MSFT_DOCurrentStatus", "CacheSizeBytes");
-    // SAFETY: belongs to the start above. Everything created with it is gone, `ask_wmi` has returned.
-    unsafe { CoUninitialize() };
-    size.ok()?
+    in_time(|| ask_wmi(r"ROOT\Microsoft\Windows\DeliveryOptimization", "MSFT_DOCurrentStatus", "CacheSizeBytes"))
 }
 
-fn ask_wmi(namespace: &str, class: &str, property: &str) -> windows::core::Result<Option<u64>> {
+/// WMI may take minutes when its service hangs, and nothing can interrupt it. Then the search goes on without the
+/// answer, and the thread ends whenever it comes.
+pub(crate) fn in_time<T: Send + 'static>(ask: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || send.send(ask()));
+    receive.recv_timeout(Duration::from_millis(PATIENCE_MS as u64)).ok()?
+}
+
+const PATIENCE_MS: i32 = 1500;
+
+/// Only for a thread that has not used COM before.
+pub(crate) fn ask_wmi(namespace: &str, class: &str, property: &str) -> Option<u64> {
+    // SAFETY: nothing is passed. It is ended below.
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().ok()?;
+    let answer = query_wmi(namespace, class, property);
+    // SAFETY: belongs to the start above. Everything created with it is gone, `query_wmi` has returned.
+    unsafe { CoUninitialize() };
+    answer.ok()?
+}
+
+fn query_wmi(namespace: &str, class: &str, property: &str) -> windows::core::Result<Option<u64>> {
     const WIN_NT: u32 = 10;
-    const PATIENCE_MS: i32 = 1500;
     let query = BSTR::from(format!("SELECT {property} FROM {class}"));
     let property: Vec<u16> = property.encode_utf16().chain([0]).collect();
     // SAFETY: COM runs on this thread, see the caller. All texts live during their call, `rows`, `got` and `value` are
@@ -326,16 +390,60 @@ mod tests {
         assert!(find(0).is_none());
     }
 
+    /// Whoever starts us can set the variables, and these programs run with administrator rights.
+    #[test]
+    fn the_programs_do_not_come_from_the_environment() {
+        let fake = Context::fake(&[("SystemRoot", r"F:\else"), ("SystemDrive", "F:"), ("windir", r"F:\else")], &[]);
+        find(&fake, &|finding| {
+            if let Plan::Command(list) = &finding.plan {
+                assert!(list.iter().all(|fixed| fixed.program.starts_with(system32())), "{}", finding.id);
+            }
+        });
+        assert!(system32().join("Dism.exe").is_file() && system32().starts_with(format!("{}\\", drive())));
+    }
+
+    /// Setup closes some of these folders to users.
+    #[test]
+    fn a_folder_that_cannot_be_read_is_still_offered() {
+        let dir = tempfile::tempdir().unwrap();
+        let [locked, empty] = [r"$Windows.~BT", "Windows.old"].map(|name| dir.path().join(name));
+        for folder in [&locked, &empty] {
+            fs::create_dir(folder).unwrap();
+        }
+        assert!(previous_windows(dir.path()).is_none(), "known to be empty");
+        let icacls = |right: &str| {
+            let limits = crate::run::Limits { timeout: Duration::from_secs(20), max_output: 0 };
+            let args = [locked.to_str().unwrap(), right, "*S-1-1-0:(RD)"];
+            let args = if right == "/remove:d" { [args[0], right, "*S-1-1-0"] } else { args };
+            let out = crate::run::run(&system32().join("icacls.exe"), &args, limits, &AtomicBool::new(false));
+            assert!(out.unwrap().success());
+        };
+        icacls("/deny");
+        let found = setup_files(dir.path());
+        icacls("/remove:d");
+        let found = found.expect("the folder is there");
+        assert_eq!(found.bytes, 0);
+        assert!(found.what.en.ends_with("Windows only tells administrators how large they are"));
+    }
+
     #[test]
     fn wmi_answers_with_large_numbers() {
-        // SAFETY: nothing is passed. This thread belongs to the test alone and ends with it.
-        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        let kb = ask_wmi(r"ROOT\CIMV2", "Win32_OperatingSystem", "TotalVisibleMemorySize").unwrap().unwrap();
+        let kb = in_time(|| ask_wmi(r"ROOT\CIMV2", "Win32_OperatingSystem", "TotalVisibleMemorySize"));
         let mut memory = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
         // SAFETY: `memory` is valid memory and `dwLength` holds its size.
         unsafe { GlobalMemoryStatusEx(&mut memory) }.unwrap();
-        assert_eq!(kb, memory.ullTotalPhys / 1024);
-        assert!(ask_wmi(r"ROOT\CIMV2", "Win32_SurelyNotHere", "X").is_err());
+        assert_eq!(kb, Some(memory.ullTotalPhys / 1024));
+        assert_eq!(in_time(|| ask_wmi(r"ROOT\CIMV2", "Win32_SurelyNotHere", "X")), None);
         println!("delivery optimisation: {:?} bytes", delivery_size());
+    }
+
+    #[test]
+    fn an_answer_that_does_not_come_holds_up_nothing() {
+        let start = std::time::Instant::now();
+        let never = in_time(|| {
+            thread::sleep(Duration::from_secs(30));
+            Some(1)
+        });
+        assert!(never.is_none() && start.elapsed() < Duration::from_secs(10));
     }
 }

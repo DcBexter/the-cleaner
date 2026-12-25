@@ -3,12 +3,12 @@
 
 use super::{Words, command, large};
 use crate::context::Context;
-use crate::finding::{FileSet, Finding, Part, Plan, Risk, Way, wildcard};
+use crate::finding::{FileSet, Finding, Fixed, Part, Plan, Risk, Way, wildcard};
 use crate::run::{self, Limits};
 use crate::text::t;
 use rust_bausteine::files::{self, Entry, Go};
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -35,20 +35,23 @@ pub(super) fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
     });
 }
 
-/// The answer of a program, in English. `codes` are the exit codes with a good answer. `None` when the program is
-/// missing or takes too long.
-fn ask_with(codes: &[i32], program: &str, args: &[&str]) -> Option<String> {
+/// The answer of a program, in English, so words and numbers can be read. `codes` are the exit codes with a good answer.
+/// `None` when the program is missing or takes too long.
+pub(crate) fn ask_with(codes: &[i32], patience: Duration, program: &str, args: &[&str]) -> Option<String> {
     if !Path::new(program).exists() {
         return None;
     }
     let args: Vec<&str> = ["LC_ALL=C", program].iter().chain(args).copied().collect();
-    let limits = Limits { timeout: Duration::from_secs(20), max_output: 8 << 20 };
+    let limits = Limits { timeout: patience, max_output: 8 << 20 };
     let out = run::run(Path::new("/usr/bin/env"), &args, limits, &AtomicBool::new(false)).ok()?;
     codes.contains(&out.code?).then_some(out.stdout)
 }
 
+/// Package managers read large lists, on a slow drive that takes a while.
+const PATIENCE: Duration = Duration::from_secs(20);
+
 fn ask(program: &str, args: &[&str]) -> Option<String> {
-    ask_with(&[0], program, args)
+    ask_with(&[0], PATIENCE, program, args)
 }
 
 /// Lines of `name<tab>number`.
@@ -123,19 +126,29 @@ impl Manager {
         }
     }
 
-    /// Removes exactly these packages and nothing else. Names come from the package manager itself.
-    fn remove(self, names: &[String]) -> crate::finding::Fixed {
-        let start: &[&str] = match self {
-            // Waits a minute when the daily update holds the lock.
-            Self::Apt => &["-y", "-o", "DPkg::Lock::Timeout=60", "--no-auto-remove", "remove"],
-            Self::Dnf => &["-y", "--setopt=clean_requirements_on_remove=False", "remove"],
-            Self::Zypper => &["--non-interactive", "remove", "--no-clean-deps"],
-            Self::Pacman => &["-R", "--noconfirm"],
-            Self::Xbps => &["-y"],
-            Self::Portage => &["--ask=n", "--depclean"],
+    /// Removes exactly these packages. Names come from the package manager itself. Since the search the user may have
+    /// installed something that needs one of them. pacman, xbps and Portage refuse then, the others would remove that as
+    /// well without a word, so there the tool below them is asked first. When it says no, nothing happens.
+    fn remove(self, names: &[String], settings_too: bool) -> Vec<Fixed> {
+        const RPM_ASKS: &[&str] = &["-e", "--test", "--allmatches"];
+        let word = if settings_too { "purge" } else { "remove" };
+        let dpkg_asks: &[&str] = &["--no-act", &format!("--{word}")];
+        // Waits a minute when the daily update holds the lock.
+        let apt: &[&str] = &["-y", "-o", "DPkg::Lock::Timeout=60", "--no-auto-remove", word];
+        let (first, start): (Option<(&str, &[&str])>, &[&str]) = match self {
+            Self::Apt => (Some(("/usr/bin/dpkg", dpkg_asks)), apt),
+            Self::Dnf => {
+                (Some(("/usr/bin/rpm", RPM_ASKS)), &["-y", "--setopt=clean_requirements_on_remove=False", "remove"])
+            }
+            Self::Zypper => (Some(("/usr/bin/rpm", RPM_ASKS)), &["--non-interactive", "remove", "--no-clean-deps"]),
+            Self::Pacman => (None, &["-R", "--noconfirm"]),
+            Self::Xbps => (None, &["-y"]),
+            Self::Portage => (None, &["--ask=n", "--depclean"]),
         };
-        let args: Vec<&str> = start.iter().copied().chain(names.iter().map(String::as_str)).collect();
-        command(self.program(), &args)
+        let with_names = |(program, start): (&str, &[&str])| {
+            command(program, &start.iter().copied().chain(names.iter().map(String::as_str)).collect::<Vec<_>>())
+        };
+        first.into_iter().chain([(self.program(), start)]).map(with_names).collect()
     }
 }
 
@@ -154,7 +167,8 @@ fn package_cache(manager: Manager) -> Option<Finding> {
         Manager::Zypper => (&["/var/cache/zypp/packages"], &["*.rpm"]),
         Manager::Pacman => (&["/var/cache/pacman/pkg"], &["*.pkg.tar*"]),
         Manager::Xbps => (&["/var/cache/xbps"], &["*.xbps", "*.xbps.sig", "*.xbps.sig2"]),
-        Manager::Portage => (&["/var/cache/distfiles", "/var/cache/binpkgs"], &["*"]),
+        // Not /var/cache/binpkgs: those were built or saved on this computer, nobody can download them again.
+        Manager::Portage => (&["/var/cache/distfiles"], &["*"]),
     };
     // pacman and xbps only throw away what is not installed any more.
     let installed: Option<Vec<String>> = match manager {
@@ -181,18 +195,28 @@ fn package_cache(manager: Manager) -> Option<Finding> {
             "Ältere Fassungen lassen sich nicht mehr ohne Internet zurückholen. Pakete der installierten Fassungen bleiben.",
             "Older versions can no longer be brought back without the internet. Packages of the installed versions stay.",
         )
+    } else if manager == Manager::Portage {
+        t(
+            "Wer ein Paket noch einmal übersetzt, lädt seine Quellen neu. Auch von Hand hierher gelegte Dateien sind weg.",
+            "Building a package again downloads its sources again. Files you put here by hand are gone as well.",
+        )
     } else {
         t(
             "Installiertes bleibt. Wer ein Paket noch einmal installiert, lädt es neu.",
             "What is installed stays. Installing a package again downloads it again.",
         )
     };
-    let words = Words {
-        title: t("Heruntergeladene Pakete des Systems", "Downloaded packages of the system"),
-        what: t(
+    let what = if manager == Manager::Portage {
+        t("Quelltexte, die nach dem Übersetzen liegen geblieben sind", "Sources that were left behind after building")
+    } else {
+        t(
             "Installationspakete, die nach dem Installieren liegen geblieben sind",
             "Installation packages that were left behind after installing",
-        ),
+        )
+    };
+    let words = Words {
+        title: t("Heruntergeladene Pakete des Systems", "Downloaded packages of the system"),
+        what,
         after,
         source: manager.manual(),
     };
@@ -207,7 +231,7 @@ fn package_cache(manager: Manager) -> Option<Finding> {
     let clean = vec![command(manager.program(), args)];
     let mut finding = large("package-cache", Risk::Costs, words, bytes, parts, Plan::Command(clean));
     if manager == Manager::Portage {
-        // There is no command for it, the handbook says to empty the folders.
+        // `eclean` is not part of the system, and the handbook says that the folder may be emptied.
         let sets = folders.iter().filter(|folder| Path::new(folder).is_dir());
         finding.plan = Plan::Files(sets.map(|folder| FileSet::all(PathBuf::from(folder), Way::ForGood)).collect());
     }
@@ -247,7 +271,7 @@ fn unneeded(manager: Manager) -> Vec<Finding> {
             }
             let format = "-f=${Package}\\t${Installed-Size}\\n${Package}:${Architecture}\\t${Installed-Size}\\n";
             let args: Vec<&str> = ["-W", format].into_iter().chain(names.iter().map(String::as_str)).collect();
-            named(names.clone(), &ask_with(&[0, 1], "/usr/bin/dpkg-query", &args).unwrap_or_default(), 1024)
+            named(names.clone(), &ask_with(&[0, 1], PATIENCE, "/usr/bin/dpkg-query", &args).unwrap_or_default(), 1024)
         }
         Manager::Dnf => {
             // -C: the answer lies on this computer, nothing has to be downloaded for it. A real tab, because dnf5
@@ -264,7 +288,11 @@ fn unneeded(manager: Manager) -> Vec<Finding> {
                 return Vec::new();
             }
             let args = ["-q", "--qf=%{NAME}\\t%{SIZE}\\n"].into_iter().chain(names.iter().map(String::as_str));
-            named(names.clone(), &ask_with(&[0, 1], "/usr/bin/rpm", &args.collect::<Vec<_>>()).unwrap_or_default(), 1)
+            named(
+                names.clone(),
+                &ask_with(&[0, 1], PATIENCE, "/usr/bin/rpm", &args.collect::<Vec<_>>()).unwrap_or_default(),
+                1,
+            )
         }
         Manager::Pacman => {
             // It names only the topmost ones, and 1 means there are none.
@@ -321,7 +349,7 @@ fn unneeded(manager: Manager) -> Vec<Finding> {
             words,
             total(&parts),
             parts,
-            Plan::Command(vec![manager.remove(&names)]),
+            Plan::Command(manager.remove(&names, false)),
         ));
     }
     all
@@ -398,10 +426,24 @@ fn running_kernel() -> String {
     fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default().trim().to_owned()
 }
 
-/// Compares versions like people do: 6.9 comes before 6.10.
-fn compare(a: &str, b: &str) -> Ordering {
-    let parts = |text: &str| -> Vec<u64> {
-        text.split(|c: char| !c.is_ascii_digit()).filter_map(|part| part.parse().ok()).collect()
+/// Compares versions like rpm: the version first, then the release, number by number. 6.9 comes before 6.10, and a number
+/// is newer than a word, so `55.el10` comes before `55.9.1.el10_0`.
+pub(crate) fn compare(a: &str, b: &str) -> Ordering {
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum Piece<'a> {
+        Word(&'a str),
+        Number(u64),
+    }
+    fn pieces(text: &str) -> Vec<Piece<'_>> {
+        text.split(|c: char| !c.is_ascii_alphanumeric())
+            .flat_map(|part| part.as_bytes().chunk_by(|a, b| a.is_ascii_digit() == b.is_ascii_digit()))
+            .filter_map(|piece| str::from_utf8(piece).ok())
+            .map(|piece| piece.parse().map_or(Piece::Word(piece), Piece::Number))
+            .collect()
+    }
+    let parts = |text| {
+        let (version, release) = str::split_once(text, '-').unwrap_or((text, ""));
+        (pieces(version), pieces(release))
     };
     parts(a).cmp(&parts(b))
 }
@@ -419,12 +461,7 @@ fn old_versions(mut versions: Vec<String>, is_running: impl Fn(&str) -> bool) ->
     versions
 }
 
-fn kernel_finding(
-    manager: Manager,
-    versions: usize,
-    parts: Vec<Part>,
-    commands: Vec<crate::finding::Fixed>,
-) -> Finding {
+fn kernel_finding(manager: Manager, versions: usize, parts: Vec<Part>, commands: Vec<Fixed>) -> Finding {
     let words = Words {
         title: t("Alte Kernel", "Old kernels"),
         what: if versions == 1 {
@@ -464,8 +501,12 @@ fn version_in(name: &str) -> Option<&str> {
 /// apt keeps the running and the newest kernel itself. They are checked once more here, a mistake would leave a
 /// computer that does not start.
 fn kernels_of_apt(mut parts: Vec<Part>) -> Option<Finding> {
-    let list =
-        ask_with(&[0, 1], "/usr/bin/dpkg-query", &["-W", "-f=${db:Status-Abbrev}${Package}\\n", "linux-image-*"])?;
+    let list = ask_with(
+        &[0, 1],
+        PATIENCE,
+        "/usr/bin/dpkg-query",
+        &["-W", "-f=${db:Status-Abbrev}${Package}\\n", "linux-image-*"],
+    )?;
     let installed = list.lines().filter_map(|line| version_in(line.strip_prefix("ii ")?)).map(str::to_owned);
     let running = running_kernel();
     let old = old_versions(installed.collect(), |version| version_in(&format!("-{running}")) == Some(version));
@@ -474,14 +515,13 @@ fn kernels_of_apt(mut parts: Vec<Part>) -> Option<Finding> {
         return None;
     }
     let names: Vec<String> = parts.iter().map(|part| part.name.clone()).collect();
-    let mut remove = Manager::Apt.remove(&names);
     // With their settings, otherwise they stay in the list of packages for ever.
-    remove.args.iter_mut().filter(|arg| *arg == "remove").for_each(|arg| "purge".clone_into(arg));
+    let remove = Manager::Apt.remove(&names, true);
     let mut versions: Vec<&str> = parts.iter().filter_map(|part| version_in(&part.name)).collect();
     versions.sort_unstable();
     versions.dedup();
     let count = versions.len();
-    Some(kernel_finding(Manager::Apt, count, parts, vec![remove]))
+    Some(kernel_finding(Manager::Apt, count, parts, remove))
 }
 
 fn old_kernels(manager: Manager) -> Option<Finding> {
@@ -491,7 +531,7 @@ fn old_kernels(manager: Manager) -> Option<Finding> {
             let (versions, parts) =
                 old_rpm_kernels(&ask("/usr/bin/rpm", &["-qa", format, "kernel*"])?, &running_kernel());
             let names: Vec<String> = parts.iter().map(|part| part.name.clone()).collect();
-            (!names.is_empty()).then(|| kernel_finding(manager, versions, parts, vec![manager.remove(&names)]))
+            (!names.is_empty()).then(|| kernel_finding(manager, versions, parts, manager.remove(&names, false)))
         }
         Manager::Xbps => {
             // It leaves out the running kernel and everything that still belongs to a package.
@@ -565,7 +605,7 @@ fn flatpak(folder: &Path, system: bool) -> Option<Finding> {
     }
     let place = if system { "--system" } else { "--user" };
     // Without a terminal and without -y it lists what would go, answers its own question with no, and ends with 1.
-    let text = ask_with(&[0, 1], "/usr/bin/flatpak", &["uninstall", place, "--unused"])?;
+    let text = ask_with(&[0, 1], PATIENCE, "/usr/bin/flatpak", &["uninstall", place, "--unused"])?;
     let parts: Vec<Part> = unused_runtimes(&text)
         .into_iter()
         .map(|(id, branch)| {
@@ -643,15 +683,20 @@ fn snaps() -> Option<Finding> {
     Some(large("snap-old", Risk::Costs, words, total(&parts), parts, Plan::Command(commands)))
 }
 
-/// Name and revision of the lines that say `disabled`
+/// Name and revision of the lines that say `disabled`, but only where another revision is in use. Without one the user
+/// has switched the snap off, and removing its last revision would uninstall it together with its data.
 fn disabled_snaps(text: &str) -> Vec<(String, String)> {
-    let line = |line: &str| {
-        let columns: Vec<&str> = line.split_whitespace().collect();
+    let line = |line| {
+        let columns: Vec<&str> = str::split_whitespace(line).collect();
         let (name, revision, notes) = (*columns.first()?, *columns.get(2)?, *columns.last()?);
-        let fine = notes.split(',').any(|note| note == "disabled") && is_name(name) && is_name(revision);
-        fine.then(|| (name.to_owned(), revision.to_owned()))
+        Some((name, revision, notes.split(',').any(|note| note == "disabled")))
     };
-    text.lines().skip(1).filter_map(line).collect()
+    let all: Vec<(&str, &str, bool)> = text.lines().skip(1).filter_map(line).collect();
+    let in_use: HashSet<&str> = all.iter().filter(|(.., off)| !off).map(|(name, ..)| *name).collect();
+    all.iter()
+        .filter(|(name, revision, off)| *off && in_use.contains(name) && is_name(name) && is_name(revision))
+        .map(|(name, revision, _)| ((*name).to_owned(), (*revision).to_owned()))
+        .collect()
 }
 
 /// So much of the journal stays. That is several weeks on most computers.
@@ -720,7 +765,12 @@ mod tests {
         let snap = "Name  Version  Rev  Tracking     Publisher  Notes\n\
                     jq    1.8.2    26   latest/edge  xypron     disabled\n\
                     jq    1.8.2    32   latest/edge  xypron     -\n\
-                    code  1.9      7    latest       x          disabled,classic\n";
+                    code  1.9      7    latest       x          disabled,classic\n\
+                    code  1.10     8    latest       x          classic\n\
+                    vlc   3.0.20   3777 latest       videolan   disabled\n\
+                    gimp  2.10     1    latest       x          disabled\n\
+                    gimp  2.10.1   2    latest       x          disabled\n";
+        // vlc and gimp were switched off by the user. Their last revision is the snap itself.
         assert_eq!(disabled_snaps(snap), owned(&[("jq", "26"), ("code", "7")]));
     }
 
@@ -742,6 +792,16 @@ mod tests {
         assert_eq!(old_versions(all.clone(), |v| v == "6.8.0-101"), ["6.8.0-9", "6.8.0-45"]);
         assert!(old_versions(all, |v| v == "5.0").is_empty(), "the running one is unknown");
         assert!(old_versions(have(&["6.1"]), |v| v == "6.1").is_empty());
+        // The first one runs, the second one is the update that waits for the restart.
+        for (runs, new) in [
+            ("6.12.0-55.el10.x86_64", "6.12.0-55.9.1.el10_0.x86_64"),
+            ("5.14.0-611.el9.x86_64", "5.14.0-611.5.1.el9_7.x86_64"),
+            ("6.12-5", "6.12.1-1"),
+            ("6.6.9_1", "6.6.54_1"),
+        ] {
+            assert_eq!((compare(runs, new), compare(new, runs)), (Ordering::Less, Ordering::Greater), "{new}");
+            assert!(old_versions(have(&[runs, new]), |v| v == runs).is_empty(), "{new}");
+        }
     }
 
     #[test]
@@ -783,5 +843,22 @@ mod tests {
         assert!(!is_installed("lua54-5.4.8-1-x86_64.pkg.tar.zst", &pacman, Manager::Pacman));
         assert!(!is_installed("lua54-5.4.9-12-x86_64.pkg.tar.zst", &pacman, Manager::Pacman));
         assert!(is_installed("lua54-5.4.9_1.x86_64.xbps", &["lua54-5.4.9_1".to_owned()], Manager::Xbps));
+    }
+
+    /// A tool that would take along what depends on them is not started before the one below it agrees.
+    #[test]
+    fn nothing_that_depends_on_them_goes_along() {
+        let names = ["libfoo".to_owned()];
+        let line = |manager: Manager, settings_too| -> Vec<String> {
+            let commands = manager.remove(&names, settings_too).into_iter();
+            commands.map(|fixed| format!("{} {}", fixed.program.display(), fixed.args.join(" "))).collect()
+        };
+        assert_eq!(line(Manager::Apt, true)[0], "/usr/bin/dpkg --no-act --purge libfoo");
+        assert!(line(Manager::Apt, true)[1].ends_with("--no-auto-remove purge libfoo"));
+        for manager in [Manager::Dnf, Manager::Zypper] {
+            assert_eq!(line(manager, false)[0], "/usr/bin/rpm -e --test --allmatches libfoo");
+            assert_eq!(line(manager, false).len(), 2);
+        }
+        assert_eq!(line(Manager::Pacman, false), ["/usr/bin/pacman -R --noconfirm libfoo"]);
     }
 }
