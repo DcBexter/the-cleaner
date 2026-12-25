@@ -39,6 +39,8 @@ fn system_the_window_gets_administrator_rights_for_one_job() {
     std::fs::copy(&own, dir.path().join("the-cleaner")).unwrap();
     std::fs::copy(CLI, dir.path().join("the-cleaner-cli")).unwrap();
     // A folder for history and backups that somebody else could write to is not used.
+    // The tests of the core leave something there too.
+    sudo(&["rm", "-rf", "/var/lib/the-cleaner"]);
     sudo(&["install", "-d", "-o", "nobody", "/var/lib/the-cleaner"]);
     window(dir.path(), "", "refused");
     assert_eq!(sudo(&["find", "/var/lib/the-cleaner", "-mindepth", "1"]).stdout, b"");
