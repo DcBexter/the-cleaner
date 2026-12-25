@@ -1,18 +1,37 @@
-[package]
-name = "the-cleaner"
+[workspace]
+resolver = "3"
+members = [".", "crates/core"]
+# cargo clippy, cargo test und die Prüfung im Ablauf ohne Zusatz gehen über alles
+default-members = [".", "crates/core"]
+
+[workspace.package]
 # Platzhalter: Die Nummer vergibt der Ablauf beim Release, siehe AGENTS.md
 version = "0.0.0"
 edition = "2024"
-description = "Cleans up your computer and explains first what can go and why"
 license = "MIT"
 repository = "https://github.com/DcBexter/the-cleaner"
 
+[package]
+name = "the-cleaner"
+version.workspace = true
+edition.workspace = true
+description = "Cleans up your computer and explains first what can go and why"
+license.workspace = true
+repository.workspace = true
+
+# Terminal-Fassung, Befehle siehe src/cli.rs
+[[bin]]
+name = "the-cleaner-cli"
+path = "src/cli.rs"
+
 [dependencies]
+cleaner-core = { path = "crates/core" }
 eframe = { version = "0.38.1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Aussehen, Einstellungen und Updates, für alle Programme gleich
-rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.8", features = ["look", "settings", "update", "window"] }
+rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", branch = "dateikern", features = ["look", "settings", "update", "window", "files"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 rfd = "0.18"
 
 [target.'cfg(windows)'.build-dependencies]
