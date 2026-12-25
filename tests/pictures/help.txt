@@ -1,0 +1,40 @@
+┌ The Cleaner  1 Aufräumen  2 Programme  3 Hintergrund  4 Tempo [5 Verlauf]────┐
+│ Hilfe                                                                        │
+│                                                                              │
+│ Angehakt ist nur, was sicher weg kann. Vor jeder Änderung kommt eine         │
+│ Rückfrage.                                                                   │
+│                                                                              │
+│ Überall                                                                      │
+│ 1 – 5, Tab      den Teil wechseln                                            │
+│ ↑ ↓ PgUp PgDn   bewegen, auch mit j und k                                    │
+│ /               suchen, Esc verwirft die Suche                               │
+│ d               Einzelheiten zum gewählten Eintrag                           │
+│ r               neu suchen                                                   │
+│ s               Einstellungen, Zeitplan und Regeln                           │
+│ q               beenden                                                      │
+│                                                                              │
+│ Aufräumen                                                                    │
+│ Leertaste       Haken setzen oder nehmen, Gruppe auf- oder zuklappen         │
+│ a               alle Haken weg, noch einmal: unsere Empfehlung               │
+│ f               nur ein Bereich                                              │
+│ n               nicht mehr vorschlagen                                       │
+│ Enter           alles Angehakte aufräumen                                    │
+│                                                                              │
+│ Programme, Hintergrund, Verlauf                                              │
+│ Enter           entfernen, umschalten oder zurückholen                       │
+│ o               Programme anders sortieren                                   │
+│ f               nur mitgelieferte Programme, nur eine Art                    │
+│ x               den Verlauf leeren                                           │
+│                                                                              │
+│ The Cleaner                                                                  │
+│ Räumt den Computer auf und erklärt vorher, was weg kann und warum            │
+│ Version 0.0.0                                                                │
+│ Entwickelt von  DcBexter                                                     │
+│ Quelltext       https://github.com/DcBexter/the-cleaner                      │
+│ Fehler melden   https://github.com/DcBexter/the-cleaner/issues               │
+│ Bibliotheken    https://github.com/DcBexter/the-cleaner/releases,            │
+│ LIZENZEN.txt                                                                 │
+│ Regeln          Winapp2, CC BY-SA 4.0, github.com/MoscaDotTo/Winapp2         │
+│ Lizenz          MIT                                                          │
+│                                                                              │
+└ ↑↓ blättern  u nach Updates suchen  Esc zurück ──────────────────────────────┘

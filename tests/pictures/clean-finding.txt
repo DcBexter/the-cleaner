@@ -1,0 +1,24 @@
+┌ The Cleaner [1 Aufräumen] 2 Programme  3 Hintergrund  4 Tempo  5 Verlauf ────┐
+│ Gewählt: 25,6 GB · 22 von 59 Funde, 162,3 GB                                 │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│   [-] Sicher  22 von 26 gewählt                                      29,4 GB │
+│   [x] wetterstation (Rust)  Ergebnisse vom Bauen, seit Woc            6,5 GB │
+│ ► [ ] schachuhr (Rust)  Ergebnisse vom Bauen, seit Wochen             3,7 GB │
+│   [x] Temporäre Dateien  Reste von Installationen und Upda            3,2 GB │
+│   [x] npm  Heruntergeladene Pakete                                    2,6 GB │
+│   [x] Chrome: Zwischenspeicher  Zwischenspeicher von Chrom            2,1 GB │
+│   [x] Cargo  Heruntergeladene Pakete                                  1,9 GB │
+│   [x] vereinsseite (Node)  Ergebnisse vom Bauen, seit Woch            1,4 GB │
+│   [x] Firefox: Zwischenspeicher  firefox läuft noch  Zwisc            1,4 GB │
+│   [x] pip  Heruntergeladene Pakete                                    1,1 GB │
+│   [x] Musikbox  Zwischenspeicher von Musikbox                         1,1 GB │
+│   [x] Teams  Zwischenspeicher von Teams                             869,1 MB │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ schachuhr (Rust)                                                             │
+│ Ergebnisse vom Bauen, seit Wochen unberührt                                  │
+│ Danach: Der nächste Bau dauert einmal länger.                                │
+│ C:\Users\Alex\Projekte\schachuhr\target\data_1                               │
+│ Kommt in den Papierkorb.                                                     │
+│                                                                              │
+│                                                                              │
+└ Leer Haken  Enter aufräumen  d mehr  f Bereich  / suchen  ? Hilfe  q Ende ───┘

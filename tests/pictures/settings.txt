@@ -1,0 +1,24 @@
+┌ The Cleaner  1 Aufräumen  2 Programme  3 Hintergrund  4 Tempo [5 Verlauf]────┐
+│ Einstellungen                                                                │
+│                                                                              │
+│ ► [x] Protokoll führen, 90 Tage lang                                         │
+│   [x] Regeln selbst aktualisieren, höchstens einmal am Tag                   │
+│       Winapp2, Stand 21. November 2026: 9 von 4.068 Regeln passen zu diesem  │
+│   [x] Beim Start nach Updates suchen, höchstens alle 6 Stunden               │
+│   Zeitplan:  Räumt jeden Monat auf, nur Sicheres                             │
+│   Sprache:   wie das System                                                  │
+│                                                                              │
+│ Cookies dieser Seiten bleiben                                                │
+│   + eine Seite hinzufügen                                                    │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└ ↑↓ wählen  Leer ändern  u Regeln aktualisieren  Esc zurück ──────────────────┘

@@ -60,6 +60,19 @@ impl Settings {
         settings::save(file, self)
     }
 
+    /// Changes the file: read, change, write. Window, terminal and schedule may run at the same time, and whoever saved
+    /// a copy from some minutes ago would take back what the others have set. A damaged file was put aside by
+    /// [`Settings::load`], this starts a new one.
+    pub fn change(file: &Path, work: impl FnOnce(&mut Self)) -> io::Result<Self> {
+        let mut settings = match Self::load(file) {
+            Err(Problem::Unreadable(e)) => return Err(e),
+            other => other.unwrap_or_default(),
+        };
+        work(&mut settings);
+        settings.save(file)?;
+        Ok(settings)
+    }
+
     /// The fields of an interface, such as `rust_bausteine::update::Settings`.
     pub fn extra<T: DeserializeOwned + Default>(&self) -> T {
         serde_json::from_value(Value::Object(self.rest.clone())).unwrap_or_default()

@@ -50,6 +50,8 @@ pub struct Run {
     pub undoable: usize,
     /// Everything that could be undone was
     pub undone: bool,
+    /// Undoing needs administrator rights, that is `elevate::undo`
+    pub admin: bool,
 }
 
 /// A change with the state from before it, one file each.
@@ -159,6 +161,7 @@ impl Journal {
             entries: Vec::new(),
             undoable: 0,
             undone: false,
+            admin: false,
         };
         for entry in self.entries() {
             let run = runs.entry(entry.run).or_insert_with(|| empty(entry.run));

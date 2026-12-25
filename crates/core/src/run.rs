@@ -195,6 +195,63 @@ pub fn run(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> 
     Ok(Output { code, stdout: String::from_utf8_lossy(&kept).into_owned(), timed_out, stopped })
 }
 
+/// What [`show`] opens in another program of the desktop.
+#[derive(Clone, Copy, Debug)]
+pub enum Shown<'a> {
+    /// In the file manager. The folder of a file when it is one: a file itself would be started.
+    Folder(&'a Path),
+    /// In the editor of the system
+    Text(&'a Path),
+    /// A page of the Windows settings, `ms-settings:…`
+    Settings(&'a str),
+}
+
+/// Opens something for the person and does not wait for it.
+pub fn show(what: Shown) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let folder;
+    let target = match what {
+        Shown::Folder(path) => {
+            folder = path.ancestors().find(|path| path.is_dir()).filter(|path| path.parent().is_some());
+            folder.ok_or(ErrorKind::NotFound)?.as_os_str()
+        }
+        Shown::Text(path) if path.is_absolute() && path.is_file() => path.as_os_str(),
+        Shown::Text(_) => return Err(ErrorKind::NotFound.into()),
+        Shown::Settings(page) if cfg!(windows) && page.starts_with("ms-settings:") => page.as_ref(),
+        Shown::Settings(_) => return Err(ErrorKind::Unsupported.into()),
+    };
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let system = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).filter(|root| root.is_absolute());
+        let system = system.ok_or_else(|| Error::other("SystemRoot is missing"))?;
+        let program = if matches!(what, Shown::Text(_)) { "System32\\notepad.exe" } else { "explorer.exe" };
+        let mut command = Command::new(system.join(program));
+        // Explorer reads its command line itself and would take a comma for the start of the next argument.
+        // Nothing here can contain a quote, Windows allows none in names.
+        let mut quoted = std::ffi::OsString::from("\"");
+        quoted.push(target);
+        quoted.push("\"");
+        command.raw_arg(quoted);
+        command
+    };
+    #[cfg(unix)]
+    let mut command = {
+        let mut command = Command::new("/usr/bin/xdg-open");
+        command.arg(target);
+        command
+    };
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| Error::new(e.kind(), format!("{}: {e}", command.get_program().display())))?;
+    // Somebody must take note of its end, otherwise it stays in the list of processes on Linux.
+    thread::spawn(move || child.wait());
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +325,16 @@ mod tests {
         assert!(out.timed_out);
         std::thread::sleep(Duration::from_millis(5000));
         assert!(!mark.exists(), "the grandchild lived on");
+    }
+
+    /// Only what is refused: the rest would open a window here.
+    #[test]
+    fn only_folders_texts_and_settings_can_be_shown() {
+        let missing = std::env::temp_dir().join("surely-not-here.txt");
+        assert!(show(Shown::Text(&missing)).is_err());
+        assert!(show(Shown::Text(Path::new("Cargo.toml"))).is_err(), "not absolute");
+        assert!(show(Shown::Folder(Path::new("relative/and/missing"))).is_err());
+        assert!(show(Shown::Settings("https://example.com")).is_err());
+        assert!(show(Shown::Settings("cmd.exe")).is_err());
     }
 }

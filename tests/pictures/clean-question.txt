@@ -1,0 +1,24 @@
+┌ The Cleaner [1 Aufräumen] 2 Programme  3 Hintergrund  4 Tempo  5 Verlauf ────┐
+│ Gewählt: 25,6 GB · 22 von 59 Funde, 162,3 GB                                 │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│   [-] Sicher  22 von 26 gewählt                                      29,4 GB │
+│   [x] wetterstation (Rust)  Ergebnisse vom Bauen, seit Woc            6,5 GB │
+│ ► [ ] schachuhr (Rust)  Ergebnisse vom Bauen, seit Wochen             3,7 GB │
+│   [x] Temporäre Dateien  Reste von Installationen und Upda            3,2 GB │
+│   [x] npm  Heruntergeladene Pakete                                    2,6 GB │
+│  ┌ Aufräumen? ────────────────────────────────────────────────────────────┐B │
+│  │ 22 Funde, 25,6 GB                                                      │B │
+│  │ 3 Funde brauchen Adminrechte. Das System fragt gleich danach.          │B │
+│  │ Läuft noch, das bleibt liegen, bis es geschlossen ist: firefox         │B │
+│  │                                                                        │B │
+│  │ Enter ja    Esc nein                                                   │B │
+│  └────────────────────────────────────────────────────────────────────────┘B │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ schachuhr (Rust)                                                             │
+│ Ergebnisse vom Bauen, seit Wochen unberührt                                  │
+│ Danach: Der nächste Bau dauert einmal länger.                                │
+│ C:\Users\Alex\Projekte\schachuhr\target\data_1                               │
+│ Kommt in den Papierkorb.                                                     │
+│                                                                              │
+│                                                                              │
+└──────────────────────────────────────────────────────────────────────── 3/29 ┘

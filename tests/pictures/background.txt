@@ -1,0 +1,24 @@
+┌ The Cleaner  1 Aufräumen  2 Programme [3 Hintergrund] 4 Tempo  5 Verlauf ────┐
+│ 31 starten von selbst · nach Verbrauch seit dem Start                        │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ ►     Chrome                    Prozess   unbekannt     2 h 32 min    3,1 GB │
+│       Firefox                   Prozess   unbekannt     1 h 40 min    2,2 GB │
+│   an  Virenschutz               Dienst    behalten      1 h 26 min  318,0 MB │
+│       java                      Prozess   unbekannt    56 min 17 s    1,8 GB │
+│   an  Teams                     Autostart nach Bedarf  45 min 30 s  940,0 MB │
+│       System                    Prozess   behalten     34 min 10 s    4,0 MB │
+│   an  Musikbox                  Autostart nach Bedarf  31 min 44 s  512,0 MB │
+│   an  Suchindex                 Dienst    nach Bedarf  24 min 40 s  164,0 MB │
+│       Desktop                   Prozess   behalten     21 min 30 s  280,0 MB │
+│   an  Vorausladen (SysMain)     Dienst    behalten     13 min 10 s  130,0 MB │
+│       Kastanie Foto             Prozess   unbekannt    12 min 24 s    1,1 GB │
+│   an  Wolkenordner              Autostart behalten     10 min 55 s  210,0 MB │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ Chrome                                                                       │
+│ Hersteller      Google                                                       │
+│ Programm        C:\Users\Alex\Programs\Chrome.exe                            │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└ Leer an/aus  f Art  / suchen  d mehr  s Einstellungen  ? Hilfe  q Ende  1/40 ┘

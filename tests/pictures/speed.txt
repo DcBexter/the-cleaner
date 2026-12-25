@@ -1,0 +1,24 @@
+┌ The Cleaner  1 Aufräumen  2 Programme  3 Hintergrund [4 Tempo] 5 Verlauf ────┐
+│ 6 Hinweise                                                                   │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ ► bremst   Das Laufwerk ist fast voll                  11 von 476 GB frei    │
+│   bremst   Der Arbeitsspeicher ist dauerhaft voll      15,1 von 16 GB belegt │
+│   Hinweis  Vieles startet mit                          9 Programme           │
+│   Hinweis  Der Ruhezustand belegt viel Platz           6,2 GB                │
+│   Hinweis  Energiesparen ist an                                              │
+│   Hinweis  Ein Neustart ist fällig                     Läuft seit 23 Tagen   │
+│   gut      Das Laufwerk ist gesund                     4 Prozent abgenutzt   │
+│   gut      TRIM ist an                                                       │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ Das Laufwerk ist fast voll                                                   │
+│ Unter zehn Prozent freiem Platz werden Updates und Programme langsamer.      │
+│ 11 von 476 GB frei                                                           │
+│ Enter öffnet den Teil, der hilft.                                            │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+└ Enter Abhilfe  r neu  s Einstellungen  ? Hilfe  q Ende ───────────────── 1/8 ┘
