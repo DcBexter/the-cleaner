@@ -25,6 +25,8 @@ const FORBIDDEN: &[&str] = &[
     "CopyFileEx",
     "CopyFileW",
     "ReplaceFile",
+    "CreateDirectoryW",
+    "renameat2",
     "files::remove",
     "trash::delete",
     "trash::",
@@ -33,10 +35,17 @@ const FORBIDDEN: &[&str] = &[
     "RegSetValue",
     "RegCreateKey",
     "RegSetKeyValue",
+    "RegSetKeySecurity",
+    "NtDeleteKey",
     // Services
     "DeleteService",
     "ChangeServiceConfig",
     "CreateService",
+    "SetServiceObjectSecurity",
+    // Scheduled tasks
+    "RegisterTask",
+    "DeleteTask",
+    "SetEnabled",
     // Start programs, also through aliases, raw functions and the shell
     "process::Command",
     "Command::new",
@@ -51,6 +60,9 @@ const FORBIDDEN: &[&str] = &[
     "use std::fs::{",
     "use std::fs::*",
 ];
+
+/// `schedule` keeps the one task of our own, so there these are fine.
+const FOR_SCHEDULE: &[&str] = &["RegisterTask", "DeleteTask", "SetEnabled"];
 
 /// The only places that may: `sweep/` as a whole, `run.rs`, `journal.rs` and `launcher.rs`, which only hands the command
 /// line on to the terminal program beside it. Whole parts of the path are compared, so `foo_sweep/` does not pass.
@@ -96,7 +108,10 @@ fn deleting_and_starting_happen_only_in_the_allowed_files() {
         let name = file.display().to_string();
         let text = fs::read_to_string(file).expect("file");
         for (number, line) in text.lines().enumerate() {
-            if FORBIDDEN.iter().any(|word| line.contains(word)) {
+            let scheduled =
+                file.components().any(|part| part.as_os_str() == "schedule" || part.as_os_str() == "schedule.rs");
+            let fine = |word: &&&str| scheduled && FOR_SCHEDULE.contains(*word);
+            if FORBIDDEN.iter().filter(|word| !fine(word)).any(|word| line.contains(word)) {
                 bad.push(format!("{name}:{}: {}", number + 1, line.trim()));
             }
         }
