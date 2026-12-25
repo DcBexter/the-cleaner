@@ -50,6 +50,8 @@ jobs:
     timeout-minutes: 30
     env:
       CLEANER_SYSTEM_TESTS: "1"
+      # Hat der Lauf keine Adminrechte, obwohl er sie haben soll, ist er rot statt still auf dem falschen Weg
+      CLEANER_ADMIN_TESTS: ${{ matrix.os == 'windows-2025' && '1' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,3 +60,12 @@ jobs:
       - name: Systemtests
         shell: bash
         run: cargo test --workspace --locked system_
+      # Unter Linux läuft der Schritt davor als Benutzer. Auf Servern ist root der übliche Weg, deshalb laufen die Tests
+      # für Orte, Rechte und Löschen noch einmal so. Gebaut wird als Benutzer, nur die Tests startet sudo.
+      - name: Systemtests als root
+        if: runner.os == 'Linux'
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: >-
+            sudo -n env CLEANER_SYSTEM_TESTS=1 CLEANER_ADMIN_TESTS=1 XDG_CONFIG_HOME=/nowhere
+        run: |
+          cargo test -p cleaner-core --lib --locked -- context:: places:: sweep::files:: sweep::rights::

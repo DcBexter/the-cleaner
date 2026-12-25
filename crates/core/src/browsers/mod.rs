@@ -384,7 +384,7 @@ fn is_dir(path: &Path) -> bool {
 /// Alle Funde eines Profils, nur die mit etwas darin.
 fn findings(cx: &Context, install: &Install, profile: &Profile, keep: &Keep) -> Vec<Finding> {
     let mut list = Vec::new();
-    list.extend(cache(install, profile));
+    list.extend(cache(cx, install, profile));
     if install.cache_only {
         return list;
     }
@@ -394,7 +394,7 @@ fn findings(cx: &Context, install: &Install, profile: &Profile, keep: &Keep) -> 
 }
 
 /// Der Zwischenspeicher: wird beim nächsten Laden neu aufgebaut, deshalb sicher.
-fn cache(install: &Install, profile: &Profile) -> Option<Finding> {
+fn cache(cx: &Context, install: &Install, profile: &Profile) -> Option<Finding> {
     let folders: Vec<PathBuf> = match install.engine {
         Engine::Chromium => vec![
             profile.cache.join("Cache"),
@@ -408,7 +408,7 @@ fn cache(install: &Install, profile: &Profile) -> Option<Finding> {
     };
     let sets: Vec<FileSet> =
         folders.into_iter().filter(|folder| is_dir(folder)).map(|folder| FileSet::all(folder, Way::ForGood)).collect();
-    let (bytes, count) = measure_sets(&sets);
+    let (bytes, count) = measure_sets(cx, &sets);
     if bytes == 0 && count == 0 {
         return None;
     }
@@ -434,7 +434,7 @@ fn sessions(cx: &Context, install: &Install, profile: &Profile) -> Option<Findin
             }
             let folder = profile.data.join("Sessions");
             let set = FileSet::all(folder, Way::ForGood);
-            let (bytes, count) = measure_sets(std::slice::from_ref(&set));
+            let (bytes, count) = measure_sets(cx, std::slice::from_ref(&set));
             (vec![set], bytes, count)
         }
         Engine::Firefox => {
@@ -443,7 +443,7 @@ fn sessions(cx: &Context, install: &Install, profile: &Profile) -> Option<Findin
             let backups = profile.data.join("sessionstore-backups");
             if is_dir(&backups) {
                 let set = FileSet::all(backups, Way::ForGood);
-                let (b, c) = measure_sets(std::slice::from_ref(&set));
+                let (b, c) = measure_sets(cx, std::slice::from_ref(&set));
                 (bytes, count) = (bytes + b, count + c);
                 sets.push(set);
             }
@@ -656,8 +656,8 @@ fn kind_label(kind: &str) -> Text {
 }
 
 /// Größe und Anzahl der Dateien, die `sweep` löschen würde.
-fn measure_sets(sets: &[FileSet]) -> (u64, u64) {
-    let found = crate::sweep::files::measure_all(sets.to_vec());
+fn measure_sets(cx: &Context, sets: &[FileSet]) -> (u64, u64) {
+    let found = crate::sweep::files::measure_all(cx, sets.to_vec());
     (found.bytes, found.count)
 }
 

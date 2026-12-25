@@ -435,7 +435,7 @@ mod win {
                 unsafe { SetServiceObjectSecurity(service.0, DACL_SECURITY_INFORMATION, descriptor) }
                     .map_err(|e| failed(&e))?;
             }
-            registry::restore(&tree)
+            registry::restore_into(&tree)
         };
         rest().inspect_err(|_| {
             // All or nothing: the backup stays, so it can be tried again.

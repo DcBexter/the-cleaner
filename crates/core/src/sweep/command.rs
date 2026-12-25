@@ -1,6 +1,6 @@
 //! Runs the fixed commands of a finding through `run`. Once started, none of them is ever ended.
 
-use super::{Outcome, failed, missing, registry, rights};
+use super::{Outcome, missing, registry, rights};
 use crate::context;
 use crate::finding::{Fixed, Gone};
 use crate::progress::Progress;
@@ -58,7 +58,7 @@ fn is_gone(gone: &Gone) -> bool {
 
 fn run_one(fixed: &Fixed, progress: &Progress) -> Result<(), Text> {
     // A program that others can swap must not get our rights.
-    if context::is_elevated() && !rights::only_admins(&fixed.program).map_err(|e| failed(&e))? {
+    if context::is_elevated() && !rights::only_admins(&fixed.program).map_err(|e| RunError::Spawn(e).text())? {
         return Err(if fixed.interactive {
             t(
                 "Dieses Programm können auch andere ändern. Bitte The Cleaner dafür ohne Adminrechte starten",
@@ -85,7 +85,7 @@ fn run_one(fixed: &Fixed, progress: &Progress) -> Result<(), Text> {
     };
     let out = out.map_err(|e| match e {
         RunError::Spawn(e) if cfg!(windows) && e.raw_os_error() == Some(DECLINED) => t("Abgebrochen", "Cancelled"),
-        e => failed(&e),
+        e => e.text(),
     })?;
     let ended_well = out.code.is_some_and(|code| DONE.contains(&code));
     // For an uninstaller only the proof counts, its first process may have ended long before the user said no.
@@ -185,6 +185,17 @@ mod tests {
         let frees = vec![dir.path().to_path_buf(), old.clone()];
         let fixed = Fixed { frees, ..shell(&format!("{delete} {}", old.display()), false) };
         assert_eq!(run_all(&[fixed], 1_000_000, &Progress::new()).bytes, 5_000);
+    }
+
+    /// The uninstaller itself may be gone already.
+    #[test]
+    fn a_program_that_is_missing_is_named_in_both_languages() {
+        for interactive in [false, true] {
+            let mut fixed = shell("exit 0", interactive);
+            fixed.program = tempfile::tempdir().unwrap().path().join("gone.exe");
+            let why = run_one(&fixed, &Progress::new()).unwrap_err();
+            assert!(why.de.starts_with("Das Programm") && why.en.starts_with("The program"), "{why:?}");
+        }
     }
 
     #[cfg(windows)]

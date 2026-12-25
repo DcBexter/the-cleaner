@@ -41,15 +41,17 @@ impl Wanted {
     }
 }
 
-/// Searches for everything that is wanted. Returns when all sources are done or cancelled. A source that crashes keeps
+/// Searches for everything that is wanted. Returns when all sources are done; when cancelled they stop measuring and
+/// have nothing more to report. A source that crashes keeps
 /// what it has reported, and the others go on.
 pub fn scan(cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(Finding) + Sync)) {
+    cx.watch(progress);
     let claims = Mutex::new(Claims::default());
     let emit = |finding: Finding| {
         if !wanted.has(finding.area) || progress.cancelled() {
             return;
         }
-        let Some(finding) = finding.without(&wanted.ignored) else { return };
+        let Some(finding) = finding.without(cx, &wanted.ignored) else { return };
         let fresh = claims.lock().unwrap_or_else(|e| e.into_inner()).take(&finding);
         if fresh {
             found(finding);
@@ -74,6 +76,14 @@ pub fn scan(cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whoever_cancels_the_search_reaches_the_sources() {
+        let (cx, progress) = (Context::default(), Progress::new());
+        progress.cancel();
+        scan(&cx, &Wanted::all(), &progress, &|_| panic!("it was cancelled"));
+        assert!(cx.stop().load(std::sync::atomic::Ordering::Relaxed));
+    }
 
     #[test]
     fn wanted_all_or_listed() {

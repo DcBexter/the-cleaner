@@ -1,12 +1,13 @@
 //! The contract between the sources (they search) and `sweep` (it deletes). Sources build findings, only `sweep`
 //! carries them out.
 
+use crate::context::Context;
 use crate::places;
 use crate::sweep;
 use crate::text::Text;
 use rust_bausteine::files;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -34,7 +35,8 @@ pub enum Risk {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Part {
     /// The same in every run and unique, for "Do not suggest again". [`Finding::measured`] makes it from the ID of the
-    /// finding and the name, unless the source has a better one.
+    /// finding and the name, unless the source has a better one. Empty when this part cannot be left out on its own: a
+    /// command does all or nothing.
     pub id: String,
     pub name: String,
     pub bytes: u64,
@@ -104,6 +106,23 @@ impl FileSet {
     /// One single file.
     pub(crate) fn file(folder: PathBuf, name: &str, way: Way) -> Self {
         Self { only: vec![name.to_owned()], deep: false, ..Self::all(folder, way) }
+    }
+
+    /// How the examples name it: the folder, and its pattern when there is only one.
+    pub(crate) fn name(&self) -> String {
+        match self.only.as_slice() {
+            [one] => self.folder.join(one),
+            _ => self.folder.clone(),
+        }
+        .display()
+        .to_string()
+    }
+
+    /// Is one of them in the folder of the other, so that both may take the same file?
+    fn meets(&self, other: &Self) -> bool {
+        let (below, above) =
+            (places::is_below(&self.folder, &other.folder), places::is_below(&other.folder, &self.folder));
+        (below && above) || (below && other.deep) || (above && self.deep)
     }
 
     /// Does this file belong to the set? `folder` must be written like the one that is walked, `sweep::files` sees to
@@ -279,7 +298,8 @@ pub enum Start {
 /// state is no longer the one from the search (`before`), nothing happens and the finding stays open.
 ///
 /// Keys are written with a short hive: `HKCU\Software\…`, `HKLM\…`. What may be changed at all is a fixed list in `sweep`,
-/// not a matter of the caller: ask `sweep::possible` before you offer something.
+/// not a matter of the caller: ask `sweep::possible` before you offer something, among the traces
+/// `sweep::possible_trace`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
     /// Moves a file, or a link itself. Never replaces a file that is already there, and stays on the same drive.
@@ -301,7 +321,8 @@ pub enum Change {
     Task { path: String, on: bool },
     /// Removes a scheduled task whose program is gone, with the same two checks.
     TaskGone { path: String },
-    /// Switches a systemd unit on or off, of the user or of the system.
+    /// Switches a systemd unit on or off, of the user or of the system. One of the user that is on for everybody gets a
+    /// mask of his own, so afterwards systemd calls it `masked`. Such a one goes on again the same way.
     Unit { name: String, user: bool, on: bool },
     /// One of the others, but only when everything is still as the search saw it, and `missing` is still missing. Made
     /// by `sweep::if_still`. For everything that depends on what was found: a program may be installed again between
@@ -414,7 +435,9 @@ impl Finding {
 
     /// The usual way for files: asks `places` for every set, measures what `sweep` would delete, and fills size,
     /// examples and `admin`. `None` when nothing is left.
+    #[allow(clippy::too_many_arguments, reason = "all of them are different, and every source has them at hand")]
     pub(crate) fn of_files(
+        cx: &Context,
         id: &str,
         area: Area,
         risk: Risk,
@@ -424,7 +447,7 @@ impl Finding {
         mut sets: Vec<FileSet>,
     ) -> Option<Self> {
         let careful = choose_way(id, area, &mut sets, &places::in_library);
-        let found = sweep::files::measure_all(sets);
+        let found = sweep::files::measure_all(cx, sets);
         if found.count == 0 {
             return None;
         }
@@ -432,6 +455,7 @@ impl Finding {
         let mut finding = Self::new(id, area, risk, title, what, after, Plan::Files(found.sets));
         finding.admin = admin;
         finding.ticked &= !careful;
+        finding.locks = found.locks;
         Some(finding.measured(found.bytes, found.count, found.parts))
     }
 
@@ -443,18 +467,47 @@ impl Finding {
             parts.sort_by_key(|part| std::cmp::Reverse(part.bytes));
             parts.truncate(MAX_PARTS);
         }
+        let sets: HashSet<String> = self.plan_files().into_iter().flatten().map(FileSet::name).collect();
+        let mut given = HashSet::new();
         for part in parts.iter_mut().filter(|part| part.id.is_empty()) {
-            part.id = format!("{}#{}", self.id, part.name);
+            let id = self.part_id(&part.name);
+            match &self.plan {
+                Plan::Files(_) if sets.contains(&part.name) => part.id = id,
+                // Two entries may have the same name, but nobody shall lose both for one of them.
+                Plan::Changes(_) => {
+                    let numbered = (2..).map(|nr| format!("{id}#{nr}"));
+                    let free = std::iter::once(id.clone()).chain(numbered).find(|id| given.insert(id.clone()));
+                    part.id = free.unwrap_or(id);
+                }
+                _ => {}
+            }
         }
         self.parts = parts;
         self
     }
 
+    fn part_id(&self, name: &str) -> String {
+        format!("{}#{name}", self.id)
+    }
+
     /// Takes out what the user does not want to be suggested again, by the ID of the finding or of single parts. A part
-    /// goes together with its change. `None` when nothing is left.
-    pub(crate) fn without(mut self, ignored: &BTreeSet<String>) -> Option<Self> {
+    /// goes together with its change or its folder. `None` when nothing is left.
+    pub(crate) fn without(mut self, cx: &Context, ignored: &BTreeSet<String>) -> Option<Self> {
         if ignored.contains(&self.id) {
             return None;
+        }
+        if let Plan::Files(sets) = &self.plan {
+            // Not by the parts: there are at most `MAX_PARTS` of them.
+            let is_out = |set: &&FileSet| ignored.contains(&self.part_id(&set.name()));
+            let out: Vec<&FileSet> = sets.iter().filter(is_out).collect();
+            if out.is_empty() {
+                return Some(self);
+            }
+            // What comes through the same folder for another reason would take the files after all.
+            let left = sets.iter().filter(|set| !out.iter().any(|out| out.meets(set))).cloned().collect();
+            let found = sweep::files::measure_all(cx, left);
+            self.plan = Plan::Files(found.sets);
+            return (found.count > 0).then(|| self.measured(found.bytes, found.count, found.parts));
         }
         let Plan::Changes(changes) = &mut self.plan else { return Some(self) };
         // Only where every change has its part. Otherwise nobody knows which one is meant.
@@ -568,15 +621,61 @@ mod tests {
         assert_eq!((finding.parts.len(), finding.parts[1].id.as_str()), (60, "orphan:x#1"), "all of them, in order");
 
         let ignored = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<BTreeSet<_>>();
-        let left = finding.clone().without(&ignored(&["orphan:x#1", "orphan:x#5", "other"])).unwrap();
+        let cx = Context::default();
+        let left = finding.clone().without(&cx, &ignored(&["orphan:x#1", "orphan:x#5", "other"])).unwrap();
         assert_eq!((left.parts.len(), left.count, left.bytes), (58, 58, 57));
         let Plan::Changes(changes) = &left.plan else { panic!("another plan") };
         assert!(changes.len() == 58 && !changes.contains(&change("1")) && !changes.contains(&change("5")));
         assert!(changes.iter().zip(&left.parts).all(|(c, part)| *c == change(&part.name)));
 
-        assert!(finding.clone().without(&ignored(&["orphan:x"])).is_none());
+        assert!(finding.clone().without(&cx, &ignored(&["orphan:x"])).is_none());
         let all: BTreeSet<_> = finding.parts.iter().map(|part| part.id.clone()).collect();
-        assert!(finding.without(&all).is_none());
+        assert!(finding.without(&cx, &all).is_none());
+    }
+
+    #[test]
+    fn two_parts_with_the_same_name_are_told_apart() {
+        let change = |key: &str| Change::RegKey { key: key.into() };
+        let plan = Plan::Changes(["a", "b", "c"].map(change).into());
+        let finding = Finding::new("orphan:x", Area::Orphans, Risk::Safe, t("", ""), t("", ""), t("", ""), plan);
+        let finding = finding.measured(0, 3, ["game", "game", "other"].map(|name| Part::new(name, 0)).into());
+        assert_eq!(finding.parts.iter().map(|part| part.id.as_str()).collect::<HashSet<_>>().len(), 3);
+        let second = BTreeSet::from([finding.parts[1].id.clone()]);
+        let left = finding.without(&Context::default(), &second).unwrap();
+        assert_eq!(left.plan, Plan::Changes(["a", "c"].map(change).into()));
+    }
+
+    #[test]
+    fn a_folder_that_is_ignored_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        // On the runners the temp folder has a short name.
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let sets: Vec<_> = ["one", "two", "two/deeper", "three"].map(|name| base.join(name)).into();
+        for (nr, folder) in sets.iter().enumerate() {
+            std::fs::create_dir_all(folder).unwrap();
+            crate::journal::write_fixture(&folder.join("a.log"), &"x".repeat(nr + 1));
+        }
+        let sets: Vec<_> = sets.into_iter().map(|folder| FileSet::file(folder, "a.log", Way::ForGood)).collect();
+        let all = FileSet::all(base.join("two"), Way::ForGood);
+        let sets = [sets, vec![all.clone()]].concat();
+        let words = || t("", "");
+        let cx = Context::default();
+        let made = Finding::of_files(&cx, "own:x", Area::System, Risk::Safe, words(), words(), words(), sets).unwrap();
+        assert_eq!((made.count, made.bytes, made.parts.len()), (4, 10, 4), "the last one has nothing left to take");
+        assert!(made.parts.iter().all(|part| !part.id.is_empty()));
+
+        let deeper = made.parts.iter().find(|part| part.name.contains("deeper")).unwrap().id.clone();
+        let left = made.clone().without(&cx, &BTreeSet::from([deeper])).unwrap();
+        assert_eq!((left.count, left.bytes, left.parts.len()), (3, 7, 3));
+        assert!(left.plan_files().unwrap().iter().all(|set| !set.folder.ends_with("deeper")));
+
+        // The whole folder is offered as well. Without it nothing in it goes for another reason.
+        let plan = Plan::Files([made.plan_files().unwrap(), std::slice::from_ref(&all)].concat());
+        let made = Finding { plan, ..made };
+        let left = made.clone().without(&cx, &BTreeSet::from([made.part_id(&all.name())])).unwrap();
+        assert_eq!((left.count, left.bytes), (2, 5));
+        let every = made.parts.iter().map(|part| part.id.clone()).collect();
+        assert!(made.without(&cx, &every).is_none());
     }
 
     #[test]

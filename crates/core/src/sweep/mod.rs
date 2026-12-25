@@ -22,8 +22,8 @@ mod units;
 pub(crate) use changes::Before;
 #[allow(unused_imports, reason = "for orphans and background, which have to make their changes with it")]
 pub(crate) use changes::if_still;
-pub use changes::possible;
 pub(crate) use changes::{Backup, undo};
+pub use changes::{possible, possible_trace};
 
 use crate::context;
 use crate::finding::{Area, Done, Finding, Open, Plan, Report, Rows};
@@ -61,8 +61,8 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
     let mut backups = 0;
     // The search may have been hours ago.
     places::forget();
-    let mut processes = None;
     let (mut lines, mut written) = (Vec::new(), Instant::now());
+    let mut processes = None;
     for finding in findings {
         progress.start(&finding.id);
         let cancelled = progress.cancelled();
