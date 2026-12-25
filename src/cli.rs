@@ -6,7 +6,7 @@ use cleaner_core::finding::{Area, Finding, Report, Risk};
 use cleaner_core::journal::{Journal, Run};
 use cleaner_core::settings::Settings;
 use cleaner_core::text::{Text, t};
-use cleaner_core::{Progress, elevate, scan, sweep};
+use cleaner_core::{Progress, elevate, scan, schedule, sweep};
 use serde::Serialize;
 use std::process::ExitCode;
 use std::sync::Mutex;
@@ -15,6 +15,7 @@ use std::sync::Mutex;
 enum Command {
     Scan,
     Clean { dry_run: bool, yes: bool, only: Option<String> },
+    Scheduled,
     History,
     Undo(u64),
     Help,
@@ -46,6 +47,10 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             let (mut dry_run, mut yes, mut only) = (false, false, None);
             while let Some(flag) = words.next() {
                 match flag.as_str() {
+                    // So ruft es der Zeitplan auf. Alles andere daneben wäre ein Versehen.
+                    "--scheduled" if yes && !dry_run && only.is_none() && words.len() == 0 => {
+                        return Ok(Args { json, command: Command::Scheduled });
+                    }
                     "--dry-run" => dry_run = true,
                     "--yes" => yes = true,
                     "--only" => only = Some(words.next().ok_or("--only braucht eine Kennung")?),
@@ -73,6 +78,7 @@ const HELP: &str = "Aufruf: the-cleaner-cli [--json] BEFEHL
   clean [--dry-run]          Vorschau der angehakten Funde
   clean --yes                wirklich aufräumen (angehakt, oder mit --only ID)
   clean --only ID            nur diesen Fund
+  clean --yes --scheduled    für den Zeitplan: nur, was sicher ist, ohne Ausgabe
   history                    die letzten Läufe
   history undo LAUF          einen Lauf zurückholen
 
@@ -234,6 +240,10 @@ fn run(args: Args) -> Result<(), String> {
             let report = sweep(&chosen, &journal, &Progress::new());
             print_report(&report, args.json, german)?;
         }
+        Command::Scheduled => {
+            // Was offen blieb, steht im Verlauf. Irgendetwas ist immer gerade in Gebrauch, das ist kein Fehler.
+            schedule::clean_up().map_err(|why| why.get(german).to_owned())?;
+        }
         Command::History => {
             let dir = Journal::default_dir(&cx).ok_or("Kein Ort für das Protokoll gefunden")?;
             print_history(&Journal::new(dir, false).runs(), args.json)?;
@@ -260,11 +270,9 @@ fn print_history(runs: &[Run], json: bool) -> Result<(), String> {
 fn main() -> ExitCode {
     cleaner_core::libraries::only_from_the_system();
     let words: Vec<String> = std::env::args().skip(1).collect();
-    // Der Helfer mit Adminrechten ist dasselbe Programm, siehe cleaner_core::elevate.
-    if let [first, rest @ ..] = words.as_slice()
-        && first == "helper"
-    {
-        return elevate::helper(rest);
+    // Der Helfer mit Adminrechten ist dasselbe Programm. Vor allem anderen, siehe cleaner_core::elevate.
+    if let Some(end) = elevate::start(&words) {
+        return end;
     }
     let args = match parse(words) {
         Ok(args) => args,
@@ -298,7 +306,8 @@ mod tests {
             Command::Clean { dry_run: true, yes: false, only: None }
         );
         assert_eq!(parse(words(&["history", "undo", "42"])).unwrap().command, Command::Undo(42));
-        assert!(parse(words(&["putzen"])).is_err());
+        assert_eq!(parse(words(&["clean", "--yes", "--scheduled"])).unwrap().command, Command::Scheduled);
+        assert!(parse(words(&["clean", "--scheduled"])).is_err() && parse(words(&["putzen"])).is_err());
         assert!(parse(words(&["clean", "--nein"])).is_err());
     }
 

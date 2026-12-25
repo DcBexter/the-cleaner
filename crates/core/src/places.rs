@@ -507,7 +507,6 @@ pub(crate) type User = libc::uid_t;
 static USER: OnceLock<User> = OnceLock::new();
 
 /// The helper with administrator rights says once, at its start, whose folders count.
-#[allow(dead_code, reason = "for the area helfer")]
 pub(crate) fn work_for(user: User) {
     let _ = USER.set(user);
     forget();
@@ -520,10 +519,15 @@ pub(crate) fn work_for(user: User) {
 pub(crate) fn var(name: &str) -> Option<PathBuf> {
     let name = if cfg!(windows) { name.to_uppercase() } else { name.to_owned() };
     if context::is_elevated() {
-        return system::folder(&name);
+        return from_system(&name);
     }
     let value = PathBuf::from(std::env::var_os(&name).filter(|value| !value.is_empty())?);
     (!matches!(name.as_str(), "TEMP" | "TMP" | "TMPDIR") || is_temp(&value, &system::homes_of_temp())).then_some(value)
+}
+
+/// The same from the system alone, whoever asks. `name` in upper case on Windows.
+pub(crate) fn from_system(name: &str) -> Option<PathBuf> {
+    system::folder(name)
 }
 
 /// A variable for temporary files that leads somewhere else would have that emptied.

@@ -534,6 +534,15 @@ pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     settings::write(path, bytes)
 }
 
+/// Removes a file of our own, such as the units of `schedule`. One that is gone already is fine.
+#[cfg(unix)]
+pub(crate) fn drop_file(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Creates a test file. Here, because `journal.rs` may write and `tests/guard.rs` keeps all others from it.
 #[cfg(test)]
 pub(crate) fn write_fixture(path: &Path, text: &str) {

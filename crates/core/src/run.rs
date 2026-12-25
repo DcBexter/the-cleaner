@@ -272,7 +272,7 @@ impl Family {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::{Foundation::HANDLE, System::Threading::GetProcessId};
         let strangers = processes().into_iter().map(|(id, _)| id).collect();
-        let process = shell_start(program, &args.join(" "), verb)?;
+        let process = shell_start(program, &args.join(" "), verb, false)?;
         // SAFETY: the handle is ours while `process` lives.
         let id = unsafe { GetProcessId(HANDLE(process.as_raw_handle())) };
         Ok(Self { first: First::Elevated(process), code: None, tree: None, line: Descent::new(strangers, id) })
@@ -415,14 +415,24 @@ fn processes() -> Vec<(u32, u32)> {
 /// Starts a program as the desktop does. With the verb `runas` Windows asks the user first and gives it administrator
 /// rights; a no is the error 1223. `args` goes to the program as it is.
 #[cfg(windows)]
-fn shell_start(program: &Path, args: &str, verb: &str) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+fn shell_start(
+    program: &Path,
+    args: &str,
+    verb: &str,
+    hidden: bool,
+) -> std::io::Result<std::os::windows::io::OwnedHandle> {
     // A thread of its own, because the call wants COM in the way of windows, which may not fit the caller.
-    let work = || shell_start_here(program, args, verb);
+    let work = || shell_start_here(program, args, verb, hidden);
     thread::scope(|scope| scope.spawn(work).join()).unwrap_or_else(|_| Err(std::io::Error::other("the start crashed")))
 }
 
 #[cfg(windows)]
-fn shell_start_here(program: &Path, args: &str, verb: &str) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+fn shell_start_here(
+    program: &Path,
+    args: &str,
+    verb: &str,
+    hidden: bool,
+) -> std::io::Result<std::os::windows::io::OwnedHandle> {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use windows::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
@@ -454,7 +464,7 @@ fn shell_start_here(program: &Path, args: &str, verb: &str) -> std::io::Result<s
         lpParameters: PCWSTR(args.as_ptr()),
         lpDirectory: PCWSTR(folder.as_ptr()),
         // Tests start console programs and shall not leave windows behind.
-        nShow: if cfg!(test) { SW_HIDE.0 } else { SW_SHOWNORMAL.0 },
+        nShow: if hidden || cfg!(test) { SW_HIDE.0 } else { SW_SHOWNORMAL.0 },
         ..Default::default()
     };
     // SAFETY: this thread is ours and has not set up COM yet. Every success is matched by CoUninitialize below.
@@ -629,6 +639,30 @@ pub fn run(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> 
     Ok(Output { code, stdout: String::from_utf8_lossy(&kept).into_owned(), timed_out, stopped })
 }
 
+/// Starts our own helper through `by`, that is pkexec or sudo, which ask for the password. We talk through its input
+/// and output, see `elevate`.
+#[cfg(unix)]
+pub(crate) fn helper(by: &Path, args: &[&std::ffi::OsStr], errors: bool) -> Result<std::process::Child, RunError> {
+    if !by.is_absolute() {
+        return Err(RunError::NotAbsolute);
+    }
+    // In the same process group as we are: only then may sudo read the password from the terminal.
+    let mut command = Command::new(by);
+    command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped());
+    command.stderr(if errors { Stdio::inherit() } else { Stdio::null() });
+    command.spawn().map_err(RunError::Spawn)
+}
+
+/// Starts our own helper without a window. With the verb `runas` Windows asks the user first and gives it administrator
+/// rights; a no is the error 1223. `args` goes to the helper as it is, so it must not need any quotes.
+#[cfg(windows)]
+pub(crate) fn helper(program: &Path, args: &str, verb: &str) -> Result<std::os::windows::io::OwnedHandle, RunError> {
+    if !program.is_absolute() {
+        return Err(RunError::NotAbsolute);
+    }
+    shell_start(program, args, verb, true).map_err(RunError::Spawn)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -708,7 +742,7 @@ mod tests {
         let out = family.wait(false, None, &AtomicBool::new(false)).unwrap();
         assert_eq!(out.code, Some(3));
         assert!(started.elapsed() > Duration::from_secs(4), "did not wait for the third process");
-        let missing = shell_start(&cmd.with_file_name("surely-not-here.exe"), "", "open").unwrap_err();
+        let missing = shell_start(&cmd.with_file_name("surely-not-here.exe"), "", "open", true).unwrap_err();
         assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
     }
 

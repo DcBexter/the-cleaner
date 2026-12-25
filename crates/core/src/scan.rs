@@ -18,7 +18,23 @@ pub type Source = fn(&Context, &(dyn Fn(Finding) + Sync));
 
 /// Who comes first gets a folder that two of them want. The rules sort this out among themselves. Before all of them come
 /// the browsers: they say at once which folders are theirs. They need the list of kept sites, so they are not here.
-const SOURCES: &[Source] = &[rules::find, system::find, orphans::find, dev::find];
+/// With what the IDs of each one begin with, so the helper with administrator rights starts only those it needs. The one
+/// without a name has all others.
+const SOURCES: &[(&[&str], Source)] = &[
+    (&["own:", "generic:", "winapp2:"], rules::find),
+    (&["system:"], system::find),
+    (&["orphan:"], orphans::find),
+    (&[], dev::find),
+];
+const BROWSER: &str = "browser:";
+
+/// Does the finding with this ID come from the source with these names?
+fn comes_from(id: &str, names: &[&str]) -> bool {
+    if names.is_empty() {
+        return !id.starts_with(BROWSER) && !SOURCES.iter().any(|(n, _)| !n.is_empty() && comes_from(id, n));
+    }
+    names.iter().any(|name| id.starts_with(name))
+}
 
 /// What to search for. Also what the helper with administrator rights gets, so it finds the same again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,7 +113,7 @@ impl Claims {
         let sets = finding.plan_files().into_iter().flatten();
         let folders: Vec<Claim> = sets.map(Claim::new).collect();
         // The browsers share out their folders among themselves, single files in one folder can belong to several findings
-        let is_browser = finding.id.starts_with("browser:");
+        let is_browser = finding.id.starts_with(BROWSER);
         let reserved: &[Claim] = if is_browser { &[] } else { &self.browsers };
         if self.folders.iter().chain(reserved).any(|claim| folders.iter().any(|folder| folder.meets(claim))) {
             return false;
@@ -139,7 +155,8 @@ impl Queue {
 /// Searches for everything that is wanted. Returns when all sources are done; when cancelled they stop reading and
 /// measuring and have nothing more to report. A source that crashes keeps what it has reported, and the others go on.
 pub fn scan(cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(Finding) + Sync)) {
-    scan_with(SOURCES, cx, wanted, progress, found);
+    let asked = SOURCES.iter().filter(|(names, _)| cx.wants(|id| comes_from(id, names)));
+    scan_with(&asked.map(|(_, source)| *source).collect::<Vec<_>>(), cx, wanted, progress, found);
 }
 
 fn scan_with(sources: &[Source], cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(Finding) + Sync)) {
@@ -172,7 +189,9 @@ fn scan_with(sources: &[Source], cx: &Context, wanted: &Wanted, progress: &Progr
     let lock = || queue.lock().unwrap_or_else(PoisonError::into_inner);
     let (emit, lock, browsers) = (&emit, &lock, &browsers);
     thread::scope(|scope| {
-        scope.spawn(move || catch_unwind(AssertUnwindSafe(|| browsers.find(cx, &wanted.keep, emit))));
+        if cx.wants(|id| id.starts_with(BROWSER)) {
+            scope.spawn(move || catch_unwind(AssertUnwindSafe(|| browsers.find(cx, &wanted.keep, emit))));
+        }
         for (index, source) in sources.iter().enumerate() {
             scope.spawn(move || {
                 // Handed on while the queue is locked, otherwise a later source could overtake what was just let go
@@ -214,6 +233,24 @@ mod tests {
         assert!(!claims.take(&files_at("winapp2:b", "/x/cache")), "the same folder, another finding");
         assert!(!claims.take(&files_at("own:a", "/y")), "the same ID");
         assert!(claims.take(&files_at("winapp2:c", "/z")));
+    }
+
+    /// Otherwise it searches everything for half a minute before it says that something is gone.
+    #[test]
+    fn the_helper_starts_only_the_sources_it_was_asked_for() {
+        let started = |ids: &[&str]| {
+            let cx = Context::default();
+            cx.only(ids.iter().map(|id| (*id).to_owned()).collect());
+            SOURCES.iter().map(|(names, _)| cx.wants(|id| comes_from(id, names))).collect::<Vec<_>>()
+        };
+        assert_eq!(started(&["winapp2:7-Zip *#1"]), [true, false, false, false]);
+        assert_eq!(started(&["orphan:services:all", "system:previous"]), [false, true, true, false]);
+        assert_eq!(
+            started(&["version:x", "browser:x:cache"]),
+            [false, false, false, true],
+            "whatever has no name here"
+        );
+        assert!(SOURCES.iter().all(|(names, _)| Context::default().wants(|id| comes_from(id, names))), "nobody asked");
     }
 
     #[test]

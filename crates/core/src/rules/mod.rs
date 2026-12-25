@@ -11,18 +11,27 @@ mod winapp2;
 use crate::context::Context;
 use crate::finding::{Area, Finding, Risk};
 use crate::text::t;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
-    own::find(cx, found);
-    generic::find(cx, found);
-    winapp2::find(cx, found);
+    let sources: [(&str, crate::scan::Source); 3] =
+        [("own:", own::find), ("generic:", generic::find), ("winapp2:", winapp2::find)];
+    // Der Helfer mit Adminrechten will nur, wonach er gefragt wurde.
+    for (_, find) in sources.iter().filter(|(name, _)| cx.wants(|id| id.starts_with(name))) {
+        find(cx, found);
+    }
 }
 
 /// Die Namen der winapp2-Einträge, die zu diesem Rechner passen.
 pub fn matching(cx: &Context) -> Vec<String> {
     winapp2::matching(cx)
+}
+
+/// How the winapp2 entries behind these IDs are worded in the list that counts here, see `winapp2::stamps`.
+pub(crate) fn stamps(cx: &Context, ids: &[String]) -> BTreeMap<String, String> {
+    winapp2::stamps(cx, ids)
 }
 
 fn area(text: &str) -> Option<Area> {

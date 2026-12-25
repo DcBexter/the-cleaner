@@ -1,8 +1,19 @@
 //! Shared between the interface and the work: cancel from one side, how far it is from the other.
 
 use crate::text::Text;
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
+
+/// How far it is right now, as the helper with administrator rights tells the other side.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Step {
+    bytes: u64,
+    files: u64,
+    findings: u64,
+    current: Option<String>,
+    hint: Option<Text>,
+}
 
 #[derive(Debug, Default)]
 pub struct Progress {
@@ -20,6 +31,25 @@ pub struct Progress {
 impl Progress {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn step(&self) -> Step {
+        let (bytes, findings) = self.done();
+        Step { bytes, files: self.files(), findings, current: self.current(), hint: self.hint() }
+    }
+
+    /// The helper with administrator rights got from one step to the next. Only the difference counts, because the
+    /// window may clean without these rights at the same time. Below zero wraps around and comes out right.
+    pub(crate) fn follow(&self, last: &Step, now: &Step) {
+        self.bytes.fetch_add(now.bytes.wrapping_sub(last.bytes), Relaxed);
+        self.files.fetch_add(now.files.wrapping_sub(last.files), Relaxed);
+        self.findings.fetch_add(now.findings.wrapping_sub(last.findings), Relaxed);
+        if now.current != last.current {
+            self.current.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&now.current);
+        }
+        if now.hint != last.hint {
+            self.set_hint(now.hint.clone());
+        }
     }
 
     pub fn cancel(&self) {

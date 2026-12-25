@@ -56,7 +56,8 @@ fn rules() -> &'static [Rule] {
 }
 
 pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
-    for rule in rules() {
+    let asked = |rule: &&Rule| cx.wants(|id| id.starts_with(&format!("generic:{}:", rule.id)));
+    for rule in rules().iter().filter(asked) {
         let mut candidates = candidates(cx, rule);
         if rule.keep_newest {
             drop_newest_per_parent(&mut candidates);

@@ -439,6 +439,9 @@ impl Finding {
         after: Text,
         mut sets: Vec<FileSet>,
     ) -> Option<Self> {
+        if !cx.wants(|asked| asked.starts_with(id)) {
+            return None;
+        }
         let careful = choose_way(id, area, &mut sets, &places::in_library);
         let found = sweep::files::measure_all(cx, sets);
         if found.count == 0 {
