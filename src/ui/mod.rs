@@ -382,11 +382,11 @@ impl App {
         self.collect_rules(ctx);
 
         if let Some((program, stream)) = &self.asking
-            && let (mut answer, true) = stream.take()
+            && let Some(answer) = stream.answer()
         {
             let program = program.clone();
             self.asking = None;
-            self.dialog = Some(match answer.pop().flatten() {
+            self.dialog = Some(match answer.flatten() {
                 Some(finding) => Dialog::Ask(Ask::remove(program, finding)),
                 None => {
                     let text = t(
@@ -398,9 +398,9 @@ impl App {
             });
         }
         if let Some((name, stream)) = &self.leftovers
-            && let (mut answer, true) = stream.take()
+            && let Some(answer) = stream.answer()
         {
-            let found = answer.pop().unwrap_or_default();
+            let found = answer.unwrap_or_default();
             self.dialog = Some(if found.is_empty() {
                 let text =
                     t("Es ist entfernt und hat nichts hinterlassen.", "It is removed and has left nothing behind.");
@@ -411,11 +411,10 @@ impl App {
             self.leftovers = None;
         }
         if let Some(job) = &self.job
-            && let (mut answer, true) = job.stream.take()
+            && let Some(report) = job.stream.answer()
             && let Some(job) = self.job.take()
         {
             // a crash leaves no report
-            let report = answer.pop();
             self.finished(ctx, job, report);
             if self.closing {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -429,10 +428,10 @@ impl App {
 
     fn collect_rules(&mut self, ctx: &egui::Context) {
         let Some(stream) = &self.options.fetching else { return };
-        let (mut answer, true) = stream.take() else { return };
+        let Some(answer) = stream.answer() else { return };
         self.options.fetching = None;
         // `None`: it was not time yet
-        let Some(outcome) = answer.pop().flatten() else { return };
+        let Some(outcome) = answer.flatten() else { return };
         if matches!(outcome, fetch::Outcome::Updated(_)) {
             self.new_rules = Some(get(&outcome.text()).to_owned());
             self.options.ask_rules(ctx, false);

@@ -64,6 +64,17 @@ impl<T: Send + 'static> Stream<T> {
             }
         }
     }
+
+    /// The one result of [`Stream::once`]: `None` while it is not there, `Some(None)` when the thread has crashed. It
+    /// counts as soon as it is here. Whoever waited for the end of the thread as well would lose it when both do not
+    /// come at the same time.
+    pub fn answer(&self) -> Option<Option<T>> {
+        match self.results.try_recv() {
+            Ok(result) => Some(Some(result)),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(None),
+        }
+    }
 }
 
 impl<T> Drop for Stream<T> {
@@ -352,6 +363,28 @@ mod tests {
         // a crash is an end too
         let stream = Stream::<u8>::start(&ctx, |_, _| panic!("on purpose"));
         while !stream.take().1 {
+            thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn an_answer_counts_before_its_thread_has_ended() {
+        let ctx = egui::Context::default();
+        let (go_on, wait) = channel::<()>();
+        let stream = Stream::start(&ctx, move |_, found| {
+            found(7);
+            let _ = wait.recv();
+        });
+        let answer = loop {
+            match stream.answer() {
+                Some(answer) => break answer,
+                None => thread::yield_now(),
+            }
+        };
+        assert_eq!(answer, Some(7));
+        drop(go_on);
+        let crashed = Stream::<u8>::once(&ctx, |_| panic!("on purpose"));
+        while crashed.answer().is_none() {
             thread::yield_now();
         }
     }
