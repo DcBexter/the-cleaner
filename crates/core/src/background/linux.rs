@@ -23,14 +23,23 @@ use std::time::{Duration, Instant};
 
 /// How long the list waits for the packages to name their makers, from its start on
 const PATIENCE: Duration = Duration::from_millis(350);
-/// Where packages put their units. Those of a user lie beside them.
-const UNITS: &[&str] =
-    &["/usr/lib/systemd/system", "/usr/lib/systemd/user", "/lib/systemd/system", "/lib/systemd/user"];
+/// Where packages put their units, those of a user, and their jobs of cron
+const PACKAGED: &[&str] = &[
+    "/usr/lib/systemd/system",
+    "/usr/lib/systemd/user",
+    "/lib/systemd/system",
+    "/lib/systemd/user",
+    "/etc/cron.d",
+    "/etc/cron.hourly",
+    "/etc/cron.daily",
+    "/etc/cron.weekly",
+    "/etc/cron.monthly",
+];
 
 pub(super) fn list(cx: &Context, found: &(dyn Fn(Item) + Sync)) {
     let until = Instant::now() + PATIENCE;
     let processes = processes();
-    let folders = UNITS.iter().map(PathBuf::from).chain(autostart_folders(cx));
+    let folders = PACKAGED.iter().map(PathBuf::from).chain(autostart_folders(cx));
     let files = folders.flat_map(|folder| {
         let names = cx.listing(&folder);
         names.iter().filter(|entry| !entry.is_dir).map(|entry| folder.join(&entry.name)).collect::<Vec<_>>()
@@ -38,7 +47,7 @@ pub(super) fn list(cx: &Context, found: &(dyn Fn(Item) + Sync)) {
     let programs = processes.iter().filter_map(|process| process.path.clone());
     let makers = &Makers::of_files(files.chain(programs).collect::<HashSet<_>>().into_iter(), until);
     thread::scope(|scope| {
-        scope.spawn(|| cron(found));
+        scope.spawn(|| cron(makers, found));
         let system = scope.spawn(|| units(false, makers, found));
         let user = scope.spawn(|| units(true, makers, found));
         let mut taken = HashSet::new();
@@ -605,12 +614,13 @@ fn with_state(text: &str, on: bool) -> Option<String> {
 }
 
 /// Jobs of cron, only to look at: one line can be any command.
-fn cron(found: &(dyn Fn(Item) + Sync)) {
+fn cron(makers: &Makers, found: &(dyn Fn(Item) + Sync)) {
     let mut seen = HashSet::new();
     let mut report = |source: &str, when: &str, command: &str, file: Option<PathBuf>, admin: bool| {
         let program = command.split_whitespace().next().unwrap_or(command);
         let title = program.rsplit('/').next().unwrap_or(program);
         let mut item = Item::new(Kind::Task, &format!("cron:{source}:{when} {command}"), Text::same(title));
+        item.publisher = makers.of(file.as_deref().unwrap_or(Path::new(source)));
         item.path = file.or_else(|| program.starts_with('/').then(|| PathBuf::from(program)));
         item.what =
             Some(t(&format!("Auftrag von cron ({when}): {command}"), &format!("Job of cron ({when}): {command}")));

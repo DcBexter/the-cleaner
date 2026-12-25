@@ -7621,6 +7621,62 @@ what = ["Sicherheitsupdates mit Ubuntu Pro", "Security updates with Ubuntu Pro"]
 source = "https://ubuntu.com/pro"
 
 [[entry]]
+match = "dirmngr.*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Prüft Unterschriften und Schlüssel (GnuPG)", "Checks signatures and keys (GnuPG)"]
+source = "https://gnupg.org"
+
+[[entry]]
+match = "keyboxd.*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Prüft Unterschriften und Schlüssel (GnuPG)", "Checks signatures and keys (GnuPG)"]
+source = "https://gnupg.org"
+
+[[entry]]
+match = "uuidd.*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Vergibt eindeutige Nummern für Programme", "Hands out unique numbers for programs"]
+source = "https://man7.org/linux/man-pages/man8/uuidd.8.html"
+
+[[entry]]
+match = "pk-debconf-helper.*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Stellt Fragen, wenn ein Paket eingerichtet wird", "Asks questions when a package is set up"]
+source = "https://www.freedesktop.org/software/PackageKit/"
+
+[[entry]]
+match = "cloud-*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Richtet Server in der Cloud beim Hochfahren ein", "Sets up servers in the cloud at the start"]
+source = "https://docs.cloud-init.io"
+
+[[entry]]
+match = "ssl-cert.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Legt ein Zertifikat für diesen Computer an", "Makes a certificate for this computer"]
+source = "https://wiki.debian.org/Self-Signed_Certificate"
+
+[[entry]]
+match = "lastlog2-import.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Merkt sich die letzten Anmeldungen", "Remembers the last sign-ins"]
+source = "https://github.com/util-linux/util-linux"
+
+[[entry]]
 match = "haveged.service"
 os = "linux"
 kind = "service"

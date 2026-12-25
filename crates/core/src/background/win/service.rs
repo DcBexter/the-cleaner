@@ -172,7 +172,7 @@ pub(super) fn item(
     if service.start == MANUAL {
         add(
             &mut item,
-            "Startet nur, wenn Windows oder ein Programm ihn braucht.",
+            "Startet nur, wenn Windows oder ein Programm den Dienst braucht.",
             "Starts only when Windows or a program needs it.",
         );
     }
