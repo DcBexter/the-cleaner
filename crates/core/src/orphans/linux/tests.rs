@@ -1,0 +1,421 @@
+//! A small Linux in a folder of its own. Nothing here asks or changes the real system.
+
+use super::host::Host;
+use super::search;
+use crate::context::Context;
+use crate::finding::{Finding, Plan};
+use crate::journal::Journal;
+use crate::progress::Progress;
+use crate::sweep::sweep;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
+
+struct Linux {
+    dir: tempfile::TempDir,
+    cx: Context,
+    /// Program and answer. The arguments of every call are kept.
+    answers: Vec<(&'static str, String)>,
+    calls: Mutex<Vec<(String, Vec<String>)>>,
+}
+
+impl Linux {
+    /// Debian with systemd. dpkg knows only itself.
+    fn new() -> Self {
+        Self::with(&[])
+    }
+
+    fn with(vars: &[(&str, &str)]) -> Self {
+        let mut all = vec![("HOME", "/home/me"), ("PATH", "/usr/bin:/home/me/.local/bin")];
+        let empty = ["container", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_DATA_DIRS", "ZDOTDIR"];
+        all.extend(empty.iter().chain(&["FLATPAK_USER_DIR", "FLATPAK_SYSTEM_DIR"]).map(|name| (*name, "")));
+        all.extend(vars);
+        let linux = Self {
+            dir: tempfile::tempdir().unwrap(),
+            cx: Context::fake(&all, &[]),
+            answers: vec![("/usr/bin/dpkg-query", "dpkg: /usr/bin/dpkg-query\n".into())],
+            calls: Mutex::default(),
+        };
+        for folder in ["/run/systemd/system", "/home/me", "/etc", "/opt"] {
+            fs::create_dir_all(linux.at(folder)).unwrap();
+        }
+        for program in ["/usr/bin/app", "/usr/bin/dpkg-query", "/usr/bin/env", "/usr/bin/flatpak", "/usr/bin/snap"] {
+            linux.file(program, "");
+        }
+        linux
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.dir.path().join(path.trim_start_matches('/'))
+    }
+
+    /// Ten days old, so it counts in temp folders as well.
+    fn file(&self, path: &str, text: &str) {
+        let place = self.at(path);
+        let folder = place.parent().unwrap();
+        fs::create_dir_all(folder).unwrap();
+        let mut file = tempfile::NamedTempFile::new_in(folder).unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+        file.as_file().set_modified(SystemTime::now() - Duration::from_secs(10 * 24 * 60 * 60)).unwrap();
+        file.persist(place).unwrap();
+    }
+
+    /// `false` on a Windows that does not allow links. On the runners both systems do.
+    fn link(&self, path: &str, target: &str) -> bool {
+        let place = self.at(path);
+        fs::create_dir_all(place.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(target, place);
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(target, place);
+        assert!(made.is_ok() || (cfg!(windows) && std::env::var_os("CI").is_none()), "{made:?}");
+        made.is_ok()
+    }
+
+    fn find(&self) -> Vec<Finding> {
+        let call = |program: &str, args: &[&str]| {
+            let args = args.iter().map(|arg| (*arg).to_owned()).collect();
+            self.calls.lock().unwrap().push((program.to_owned(), args));
+            self.answers.iter().find(|(name, _)| *name == program).map(|(_, answer)| answer.clone())
+        };
+        let found = Mutex::new(Vec::new());
+        if let Some(host) = Host::open(&self.cx, self.dir.path(), &call) {
+            search(&host, &|finding| found.lock().unwrap().push(finding));
+        }
+        let mut found = found.into_inner().unwrap();
+        found.sort_by(|a: &Finding, b| a.id.cmp(&b.id));
+        found
+    }
+
+    /// The names in the finding with this ID, without what comes after " -> ".
+    fn names(&self, id: &str) -> Vec<String> {
+        let found = self.find();
+        let parts = found.iter().filter(|finding| finding.id == id).flat_map(|finding| &finding.parts);
+        parts.map(|part| part.name.split(" -> ").next().unwrap().to_owned()).collect()
+    }
+
+    /// Removes a finding, looks at it, and brings everything back.
+    fn there_and_back(&self, id: &str, path: &str, check: impl Fn(Option<&str>)) {
+        let state = || fs::read_to_string(self.at(path)).ok();
+        let before = state();
+        let found: Vec<_> = self.find().into_iter().filter(|finding| finding.id == id).collect();
+        assert_eq!(found.len(), 1, "{id}");
+        let journal = Journal::new(self.at("/journal"), true);
+        let report = sweep(&found, &journal, &Progress::new());
+        assert!(report.open.is_empty() && report.done.len() == 1, "{report:?}");
+        check(state().as_deref());
+        assert!(self.find().iter().all(|finding| finding.id != id), "still found");
+        let undone = journal.undo(report.run);
+        assert!(undone.open.is_empty(), "{undone:?}");
+        assert_eq!(state(), before);
+    }
+}
+
+fn service(program: &str) -> String {
+    format!("[Unit]\nDescription=x\n\n[Service]\nExecStart={program}\n\n[Install]\nWantedBy=multi-user.target\n")
+}
+
+fn starter(exec: &str, more: &str) -> String {
+    format!("[Desktop Entry]\nType=Application\nName=X\nExec={exec}\n{more}\n[Desktop Action new]\nExec=/opt/other\n")
+}
+
+#[test]
+fn a_system_that_is_empty_or_not_ours_has_no_orphans() {
+    assert!(Linux::new().find().is_empty());
+    let marks = ["/run/.containerenv", "/.dockerenv", "/run/ostree-booted", "/etc/NIXOS"];
+    let layers = "1 0 0:1 / / rw,relatime - overlay overlay rw,lowerdir=/a\n";
+    let read_only = "1 0 8:1 / / rw - ext4 /dev/a rw\n2 1 8:2 / /usr ro,relatime - ext4 /dev/b ro\n";
+    for (mark, text) in
+        marks.map(|mark| (mark, "")).into_iter().chain([layers, read_only].map(|m| ("/proc/self/mountinfo", m)))
+    {
+        let linux = Linux::new();
+        linux.file("/etc/systemd/system/old.service", &service("/opt/old/app"));
+        linux.file("/home/me/.local/share/applications/old.desktop", &starter("/opt/old/app", ""));
+        assert_eq!(linux.find().len(), 2, "without the mark");
+        linux.file(mark, text);
+        assert!(linux.find().is_empty(), "{mark}");
+    }
+    let linux = Linux::with(&[("container", "podman")]);
+    linux.file("/home/me/.local/share/applications/old.desktop", &starter("/opt/old/app", ""));
+    assert!(linux.find().is_empty());
+}
+
+#[test]
+fn units_without_a_program_are_found() {
+    let linux = Linux::new();
+    let unit = |name: &str, text: &str| linux.file(&format!("/etc/systemd/system/{name}"), text);
+    unit("gone.service", &service("-/opt/gone/app --x"));
+    unit("two.service", "[Service]\nType=oneshot\nExecStart=/opt/a\nExecStart=!/opt/b\n");
+    unit("reset.service", "[Service]\nExecStart=/usr/bin/app\nExecStart=\nExecStart=/opt/b\n");
+    unit("short.service", &service("surely-gone --x"));
+    unit("many@.service", &service("/opt/gone/app %i"));
+    unit("gone.timer", "[Timer]\nOnCalendar=daily\n");
+    unit("other.timer", "[Timer]\nOnCalendar=daily\nUnit=nobody-has-it.service\n");
+    unit("talk.socket", "[Socket]\nListenStream=1\nAccept=yes\n");
+
+    unit("fine.service", &service("/usr/bin/app"));
+    unit("fine.timer", "[Timer]\nOnCalendar=daily\n");
+    unit("short-fine.service", &service("app"));
+    unit("one-left.service", "[Service]\nExecStart=/opt/a\nExecStart=/usr/bin/app\n");
+    unit("condition.service", &format!("[Unit]\nConditionPathExists=/opt/gone\n{}", service("/opt/gone/app")));
+    unit("place.service", &service("/opt/%i/app"));
+    unit("root.service", &format!("{}\n[Service]\nRootDirectory=/srv/x\n", service("/opt/gone/app")));
+    unit("run.service", &service("/run/app/start"));
+    unit("nothing.service", "[Service]\nType=oneshot\n");
+    unit("masked.service", "");
+    unit("extra.service", &service("/opt/gone/app"));
+    unit("extra.service.d/override.conf", "[Service]\nExecStart=\nExecStart=/usr/bin/app\n");
+    unit("double.service", &service("/opt/gone/app"));
+    linux.file("/usr/lib/systemd/system/double.service", &service("/usr/bin/app"));
+    linux.file("/run/systemd/generator/made.service", &service("/opt/gone/app"));
+    let expected = [
+        "gone.service",
+        "gone.timer",
+        "many@.service",
+        "other.timer",
+        "reset.service",
+        "short.service",
+        "talk.socket",
+        "two.service",
+    ];
+    assert_eq!(linux.names("orphan:units:all"), expected);
+    let found = linux.find();
+    assert!(found.len() == 1 && found[0].admin && !found[0].ticked);
+    assert!(found[0].parts.iter().any(|part| part.name == "gone.service -> /opt/gone/app --x"));
+
+    // The same for the units of the user, where %h is the home folder.
+    linux.file("/home/me/.config/systemd/user/mine.service", &service("%h/gone/app"));
+    linux.file("/home/me/bin/here", "");
+    linux.file("/home/me/.config/systemd/user/here.service", &service("%h/bin/here"));
+    assert_eq!(linux.names("orphan:units"), ["mine.service"]);
+    linux.there_and_back("orphan:units", "/home/me/.config/systemd/user/mine.service", |now| assert_eq!(now, None));
+
+    fs::remove_dir(linux.at("/run/systemd/system")).unwrap();
+    assert!(linux.find().is_empty(), "without systemd");
+}
+
+#[test]
+fn links_to_units_count_by_their_name() {
+    let linux = Linux::new();
+    let system = "/etc/systemd/system";
+    if !linux.link(&format!("{system}/multi-user.target.wants/dead.service"), "/usr/lib/systemd/system/dead.service") {
+        return;
+    }
+    linux.file("/usr/lib/systemd/system/fine.service", &service("/usr/bin/app"));
+    linux.file("/usr/lib/systemd/system/many@.service", &service("/usr/bin/app %i"));
+    linux.file(&format!("{system}/gone.service"), &service("/opt/gone"));
+    // The target of this one is wrong, but systemd only looks at the name.
+    linux.link(&format!("{system}/a.target.wants/fine.service"), "/lib/old/place/fine.service");
+    linux.link(&format!("{system}/a.target.wants/many@1.service"), "../nowhere/many@.service");
+    linux.link(&format!("{system}/a.target.wants/dev-sda.device"), "/usr/lib/systemd/system/dev-sda.device");
+    linux.link(&format!("{system}/a.target.requires/gone.service"), "../gone.service");
+    linux.link(&format!("{system}/alias.service"), "/lib/systemd/system/fine.service");
+    linux.link(&format!("{system}/linked.service"), "/opt/project/linked.service");
+    linux.link(&format!("{system}/masked.service"), "/dev/null");
+    assert_eq!(linux.names("orphan:unit-links:all"), ["dead.service", "linked.service"]);
+    assert_eq!(linux.names("orphan:units:all"), ["gone.service", "gone.service"], "the unit and what switches it on");
+}
+
+#[test]
+fn starters_without_a_program_are_found() {
+    let linux = Linux::new();
+    let menu = |name: &str, text: &str| linux.file(&format!("/home/me/.local/share/applications/{name}.desktop"), text);
+    menu("gone", &starter("\"/opt/My App/app\" %U", ""));
+    menu("sub/gone-too", &starter("surely-gone", ""));
+    menu("env", &starter("env A=1 B=2 /opt/gone/app", ""));
+    menu("tried", &starter("sh -c 'x'", "TryExec=/opt/gone/app"));
+    menu("flatpak", &starter("/usr/bin/flatpak run --branch=stable --command=x org.gone.App @@u %U @@", ""));
+    menu("snap", &starter("snap run gone-snap", ""));
+
+    menu("fine", &starter("app %U", "TryExec=app"));
+    menu("bus", &starter("/opt/gone/app", "DBusActivatable=true"));
+    menu("hidden", &starter("/opt/gone/app", "Hidden=true"));
+    menu("web", "[Desktop Entry]\nType=Link\nName=X\nURL=x\n");
+    menu("drive", &starter("/media/me/usb/app", ""));
+    menu("open-quote", &starter("\"/opt/gone/app", ""));
+    menu("flatpak-fine", &starter("flatpak run org.here.App", ""));
+    menu("flatpak-odd", &starter("flatpak run --command x org.gone.App", ""));
+    menu("snap-fine", &starter("snap run here-snap", ""));
+    fs::create_dir_all(linux.at("/var/lib/flatpak/app/org.here.App")).unwrap();
+    linux.file("/var/lib/snapd/snaps/here-snap_12.snap", "");
+    let found = linux.find();
+    assert_eq!(found.len(), 1);
+    let mut programs: Vec<_> = found[0].parts.iter().map(|part| part.name.split(" -> ").nth(1).unwrap()).collect();
+    programs.sort_unstable();
+    let expected = [
+        "/opt/My App/app %U",
+        "/opt/gone/app",
+        "/usr/bin/flatpak run --branch=stable",
+        "env A=1 B=2",
+        "snap run gone-snap",
+        "surely-gone",
+    ];
+    assert_eq!(programs, expected);
+
+    linux.file("/home/me/.config/autostart/old.desktop", &starter("/opt/gone/app", ""));
+    linux.file("/etc/xdg/autostart/old.desktop", &starter("/opt/gone/app", ""));
+    assert_eq!((linux.names("orphan:autostart").len(), linux.names("orphan:autostart:all").len()), (1, 1));
+    linux.there_and_back("orphan:autostart", "/home/me/.config/autostart/old.desktop", |now| assert_eq!(now, None));
+
+    if linux.link("/home/me/.local/share/applications/dead.desktop", "/opt/gone/app.desktop") {
+        assert!(linux.names("orphan:starters").contains(&"dead.desktop".to_owned()));
+    }
+}
+
+#[test]
+fn what_belongs_to_a_package_stays_and_is_asked_once() {
+    let mut linux = Linux::new();
+    linux.file("/usr/share/applications/mine.desktop", &starter("/opt/gone/app", ""));
+    linux.file("/usr/share/applications/theirs.desktop", &starter("/opt/gone/app", ""));
+    linux.file("/usr/lib/systemd/system/theirs.service", &service("/opt/gone/app"));
+    linux.file("/usr/lib/systemd/system/mine.service", &service("/opt/gone/app"));
+    linux.answers[0].1 += "pkg: /usr/share/applications/theirs.desktop\npkg: /lib/systemd/system/theirs.service\n";
+    let found = linux.find();
+    let ids: Vec<_> = found.iter().map(|finding| (finding.id.as_str(), finding.count)).collect();
+    assert_eq!(ids, [("orphan:starters:all", 1), ("orphan:units:all", 1)]);
+    let calls = linux.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1, "one call for everything");
+    assert!(calls[0].1.contains(&"/lib/systemd/system/mine.service".to_owned()));
+}
+
+#[test]
+fn without_a_clear_answer_from_the_package_manager_nothing_of_the_system_goes() {
+    for answer in [None, Some(""), Some("somebody: /usr/share/x\n")] {
+        let mut linux = Linux::new();
+        linux.file("/usr/share/applications/mine.desktop", &starter("/opt/gone/app", ""));
+        linux.answers = answer.map(|answer| ("/usr/bin/dpkg-query", answer.to_owned())).into_iter().collect();
+        assert!(linux.find().is_empty(), "{answer:?}");
+    }
+    // A second one that is only a guest does not count.
+    let mut linux = Linux::new();
+    linux.file("/usr/share/applications/mine.desktop", &starter("/opt/gone/app", ""));
+    linux.file("/usr/bin/rpm", "");
+    linux.answers.push(("/usr/bin/rpm", "file /usr/bin is not owned by any package\n".into()));
+    assert_eq!(linux.find().len(), 1);
+}
+
+#[test]
+fn a_drive_that_is_not_connected_proves_nothing() {
+    let linux = Linux::new();
+    let menu = |name: &str, exec: &str| {
+        linux.file(
+            &format!("/home/me/.local/share/applications/{name}.desktop"),
+            &starter(exec, &format!("Comment={name}")),
+        );
+    };
+    for (name, folder) in [("table", "/data"), ("unit", "/games"), ("net", "/net-home/x"), ("local", "/disk")] {
+        menu(name, &format!("{folder}/gone/app"));
+    }
+    linux.file("/etc/fstab", "# /disk\nUUID=1 /data ext4 noauto 0 0\nUUID=2 /disk ext4 defaults 0 0\n");
+    linux.file("/etc/systemd/system/games.mount", "[Mount]\nWhat=/dev/x\nWhere=/games\n");
+    linux.file(
+        "/proc/self/mountinfo",
+        "1 0 8:1 / / rw - ext4 /dev/a rw\n2 1 8:2 / /disk rw - ext4 /dev/b rw\n3 1 0:9 / /net-home rw - nfs4 s:/x rw\n",
+    );
+    let found = linux.find();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].parts.iter().map(|part| part.name.as_str()).collect::<Vec<_>>(), ["X -> /disk/gone/app"]);
+}
+
+#[test]
+fn dead_commands_and_folders_in_path_are_found_and_come_back() {
+    let linux = Linux::new();
+    let rc = "alias x=y\nexport PATH=\"$PATH:/opt/gone/bin\"\nif true; then\nPATH=$PATH:/opt/gone/bin\nfi\n\
+              export PATH=\"$HOME/bin:$PATH\"\nexport PATH=/usr/bin:$PATH\n";
+    linux.file("/home/me/.bashrc", rc);
+    linux.file("/home/me/.config/fish/config.fish", "fish_add_path /opt/gone/bin\nfish_add_path /mnt/x/bin");
+    fs::create_dir_all(linux.at("/home/me/bin")).unwrap();
+    let expected = ["~/.bashrc: /opt/gone/bin", "~/.config/fish/config.fish: /opt/gone/bin"];
+    assert_eq!(linux.names("orphan:path-dead"), expected);
+    linux.there_and_back("orphan:path-dead", "/home/me/.bashrc", |now| {
+        assert_eq!(now, Some(rc.replacen("export PATH=\"$PATH:/opt/gone/bin\"\n", "", 1).as_str()));
+    });
+
+    if linux.link("/home/me/.local/bin/old", "../share/old/run") {
+        linux.link("/home/me/.local/bin/fine", "/usr/bin/app");
+        linux.link("/home/me/.local/bin/drive", "/mnt/x/app");
+        linux.link("/usr/local/bin/old", "/opt/old/app");
+        assert_eq!(linux.names("orphan:commands"), ["old"]);
+        assert_eq!(linux.names("orphan:commands:all"), ["old"]);
+    }
+}
+
+#[test]
+fn programs_that_are_gone_leave_mimeapps_list() {
+    let linux = Linux::new();
+    linux.file("/usr/share/applications/kde/fine.desktop", &starter("app", ""));
+    linux.file("/var/lib/flatpak/exports/share/applications/org.here.App.desktop", &starter("app", ""));
+    let list =
+        "[Default Applications]\na/b=kde-fine.desktop;gone.desktop;\nc/d=gone.desktop\ne/f=org.here.App.desktop\n";
+    linux.file("/home/me/.config/mimeapps.list", list);
+    assert_eq!(linux.names("orphan:default-apps"), ["gone.desktop"]);
+    linux.there_and_back("orphan:default-apps", "/home/me/.config/mimeapps.list", |now| {
+        assert_eq!(now, Some("[Default Applications]\na/b=kde-fine.desktop;\ne/f=org.here.App.desktop\n"));
+    });
+    // Starters on a drive that is not connected
+    linux.file("/etc/flatpak/installations.d/usb.conf", "[Installation \"usb\"]\nPath=/media/usb/flatpak\n");
+    assert!(linux.find().is_empty());
+}
+
+#[test]
+fn removed_packages_are_purged_and_those_with_data_stand_alone() {
+    let linux = Linux::new();
+    let package =
+        |name: &str, status: &str| format!("Package: {name}\nStatus: {status}\nArchitecture: amd64\nVersion: 1\n\n");
+    let rc = "deinstall ok config-files";
+    let status = package("old-tool", rc) + &package("here", "install ok installed") + &package("base-16", rc);
+    linux.file("/var/lib/dpkg/status", &status);
+    assert!(linux.find().is_empty(), "without dpkg");
+    linux.file("/usr/bin/dpkg", "");
+    linux.file("/var/lib/dpkg/info/old-tool.postrm", "rm -rf /var/lib/old-tool /var/lib/dpkg/x\n");
+    linux.file("/var/lib/dpkg/info/base-16.postrm", "rm -rf \"$DATA/$VERSION\"\n");
+    linux.file("/var/lib/base/16/main/PG_VERSION", "16");
+    let found = linux.find();
+    let ids: Vec<_> = found.iter().map(|finding| (finding.id.as_str(), finding.count, finding.admin)).collect();
+    assert_eq!(ids, [("orphan:settings", 1, true), ("orphan:settings:base-16", 1, true)]);
+    assert!(found[1].after.en.contains("/var/lib/base"));
+    let Plan::Command(commands) = &found[0].plan else { panic!("a command") };
+    assert_eq!(commands[0].program, Path::new("/usr/bin/env"));
+    assert_eq!(commands[0].args, ["DEBIAN_FRONTEND=noninteractive", "/usr/bin/dpkg", "--purge", "old-tool:amd64"]);
+}
+
+#[test]
+fn data_of_apps_that_are_gone_is_found() {
+    let linux = Linux::new();
+    for app in ["org.gone.App", "org.here.App", "org.tool.Sdk", "notes"] {
+        linux.file(&format!("/home/me/.var/app/{app}/data/x"), "abc");
+    }
+    fs::create_dir_all(linux.at("/home/me/.local/share/flatpak/app/org.here.App")).unwrap();
+    fs::create_dir_all(linux.at("/var/lib/flatpak/runtime/org.tool.Sdk")).unwrap();
+    for snap in ["gone", "here", "off"] {
+        linux.file(&format!("/home/me/snap/{snap}/common/x"), "abc");
+    }
+    fs::create_dir_all(linux.at("/snap/here")).unwrap();
+    linux.file("/var/lib/snapd/snaps/off_3.snap", "");
+    let found = linux.find();
+    let ids: Vec<_> = found.iter().map(|finding| (finding.id.as_str(), finding.bytes, finding.ticked)).collect();
+    assert_eq!(ids, [("orphan:flatpak-data:org.gone.App", 3, false), ("orphan:snap-data:gone", 3, false)]);
+}
+
+#[test]
+fn jobs_of_cron_are_only_shown() {
+    let mut linux = Linux::new();
+    linux.file("/usr/bin/crontab", "");
+    linux.answers.push(("/usr/bin/crontab", "@daily /opt/gone/mine\n* * * * * /usr/bin/app\n".into()));
+    linux.file("/etc/crontab", "SHELL=/bin/sh\n1 1 * * * root /opt/gone/table\n2 2 * * * root cd / && run-parts x\n");
+    linux.file("/etc/cron.d/mine", "1 1 * * * root /opt/gone/part\n");
+    linux.file("/etc/cron.d/theirs", "1 1 * * * root /opt/gone/package\n");
+    linux.answers[0].1 += "pkg: /etc/cron.d/theirs\n";
+    let found = linux.find();
+    assert_eq!(found.len(), 1);
+    let names: Vec<_> = found[0].parts.iter().map(|part| part.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["/etc/cron.d/mine: /opt/gone/part", "/etc/crontab: /opt/gone/table", "crontab -l: /opt/gone/mine"]
+    );
+    assert!(!found[0].admin && matches!(&found[0].plan, Plan::Changes(list) if list.is_empty()));
+    let report = sweep(&found, &Journal::new(linux.at("/journal"), true), &Progress::new());
+    assert!(report.done.is_empty() && report.open.len() == 1, "says that nothing was changed");
+}
