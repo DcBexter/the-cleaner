@@ -19,8 +19,26 @@ pub fn undo(_run: u64) -> Result<Report, Text> {
     Err(not_built())
 }
 
-/// The other side: what `the-cleaner-cli helper` does, with the arguments after `helper`.
-pub fn helper(_args: &[String]) -> ExitCode {
-    eprintln!("{}", not_built().en);
-    ExitCode::FAILURE
+/// Empties the history of the runs with administrator rights.
+pub fn clear() -> Result<(), Text> {
+    Err(not_built())
+}
+
+/// The ID for [`sweep`] that switches an entry of `background` on or off, whatever it is right now.
+pub fn switch_to(id: &str, on: bool) -> String {
+    format!("{id}={}", if on { "on" } else { "off" })
+}
+
+/// Will the question for the password come in this terminal? Then a full-screen interface has to leave it before.
+pub fn asks_in_terminal() -> bool {
+    cfg!(unix) && !crate::context::is_elevated()
+}
+
+/// Both programs call this first in `main` with their arguments, before anything asks for folders or starts a thread.
+/// `Some` when this start is the helper, which is over then.
+pub fn start(args: &[String]) -> Option<ExitCode> {
+    (args.first()? == "helper").then(|| {
+        eprintln!("{}", not_built().en);
+        ExitCode::FAILURE
+    })
 }

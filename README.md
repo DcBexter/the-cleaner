@@ -25,7 +25,7 @@ Für alle, die Platz und Ordnung wollen, ohne etwas kaputt zu machen: The Cleane
 - **Für Entwickler:** Alte Build-Ordner, Paket-Caches, doppelte Werkzeug-Fassungen und Docker- und WSL-Abbilder, die nach dem Löschen groß bleiben.
 - **Tempo-Check:** Nennt nur, was den Computer wirklich bremst. Einen Wunderknopf für mehr Arbeitsspeicher gibt es nicht.
 - **Protokoll:** Was wurde wann und warum gelöscht? Auf Wunsch abschaltbar.
-- **Terminal:** Alles geht auch ohne Fenster, etwa auf einem Server über SSH.
+- **Terminal:** Alles geht auch ohne Fenster, etwa auf einem Server über SSH: [Befehle und JSON](docs/terminal.md).
 
 ## Herunterladen
 

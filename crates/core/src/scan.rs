@@ -18,7 +18,14 @@ pub type Source = fn(&Context, &(dyn Fn(Finding) + Sync));
 
 /// Who comes first gets a folder that two of them want. The rules sort this out among themselves. Before all of them come
 /// the browsers: they say at once which folders are theirs. They need the list of kept sites, so they are not here.
-const SOURCES: &[Source] = &[rules::find, system::find, orphans::find, dev::find];
+/// Beside each source are the areas of its findings: when nobody wants any of them, it is not asked at all.
+const SOURCES: &[(Source, &[Area])] = &[
+    (rules::find, &[Area::Programs, Area::System, Area::Developer, Area::Traces]),
+    (system::find, &[Area::System]),
+    (orphans::find, &[Area::Orphans]),
+    (dev::find, &[Area::Developer]),
+];
+const BROWSERS: &[Area] = &[Area::Programs, Area::Traces];
 
 /// What to search for. Also what the helper with administrator rights gets, so it finds the same again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +46,10 @@ impl Wanted {
 
     pub fn has(&self, area: Area) -> bool {
         self.areas.is_empty() || self.areas.contains(&area)
+    }
+
+    fn any(&self, areas: &[Area]) -> bool {
+        areas.iter().any(|area| self.has(*area))
     }
 }
 
@@ -73,7 +84,8 @@ impl Queue {
 /// Searches for everything that is wanted. Returns when all sources are done; when cancelled they stop reading and
 /// measuring and have nothing more to report. A source that crashes keeps what it has reported, and the others go on.
 pub fn scan(cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(Finding) + Sync)) {
-    scan_with(SOURCES, cx, wanted, progress, found);
+    let wants = SOURCES.iter().filter(|(_, areas)| wanted.any(areas));
+    scan_with(&wants.map(|(source, _)| *source).collect::<Vec<_>>(), cx, wanted, progress, found);
 }
 
 fn scan_with(sources: &[Source], cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(Finding) + Sync)) {
@@ -106,7 +118,9 @@ fn scan_with(sources: &[Source], cx: &Context, wanted: &Wanted, progress: &Progr
     let lock = || queue.lock().unwrap_or_else(PoisonError::into_inner);
     let (emit, lock, browsers) = (&emit, &lock, &browsers);
     thread::scope(|scope| {
-        scope.spawn(move || catch_unwind(AssertUnwindSafe(|| browsers.find(cx, &wanted.keep, emit))));
+        if wanted.any(BROWSERS) {
+            scope.spawn(move || catch_unwind(AssertUnwindSafe(|| browsers.find(cx, &wanted.keep, emit))));
+        }
         for (index, source) in sources.iter().enumerate() {
             scope.spawn(move || {
                 // Handed on while the queue is locked, otherwise a later source could overtake what was just let go

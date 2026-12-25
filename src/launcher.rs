@@ -5,19 +5,23 @@
 //! name would open the window. It only passes everything on, so an update need not replace it.
 //! Linux: there the window itself is `the-cleaner` and calls [`go_on_in_terminal`] first.
 
-use std::process::{Command, ExitCode};
+use std::process::Command;
 
 #[cfg_attr(not(windows), allow(dead_code, reason = "only the setup for Windows needs it"))]
-fn main() -> ExitCode {
+fn main() {
+    // Ctrl+C reaches both. The program for the terminal decides what it means, and the prompt must not come back before.
+    let _listening = cleaner_core::stop::listen();
     let own = std::env::current_exe().unwrap_or_default();
     let cli = own.parent().and_then(|bin| bin.parent()).unwrap_or(&own).join("the-cleaner-cli.exe");
-    match Command::new(&cli).args(std::env::args_os().skip(1)).status() {
-        Ok(end) => end.code().map_or(ExitCode::FAILURE, |code| ExitCode::from(code.clamp(0, 255) as u8)),
+    let code = match Command::new(&cli).args(std::env::args_os().skip(1)).status() {
+        Ok(end) => end.code().unwrap_or(1),
         Err(error) => {
             eprintln!("{}: {error}", cli.display());
-            ExitCode::FAILURE
+            1
         }
-    }
+    };
+    // As it is: Windows says a crash with a number that does not fit into an `ExitCode`.
+    std::process::exit(code);
 }
 
 /// Does `the-cleaner` with these arguments mean the terminal? `terminal`: it was started from one, `desktop`: there is
