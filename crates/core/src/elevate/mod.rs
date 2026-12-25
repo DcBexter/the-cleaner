@@ -22,7 +22,7 @@ use crate::progress::Progress;
 use crate::rules;
 use crate::scan::Wanted;
 use crate::settings::Settings;
-use crate::sweep::rights;
+use crate::sweep::explain;
 use crate::text::{Text, t};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -297,25 +297,19 @@ fn serve(
 
 /// Does the job in this process, which has administrator rights.
 fn work(job: Job, progress: &Progress) -> Report {
-    let cx = Context::new();
+    // With these rights it takes the folder of the administrators by itself.
+    let journal = |log| Journal::new(PathBuf::new(), log);
     match job {
-        Job::Undo { run } => match journal(&cx, false) {
-            Ok(journal) => journal.undo(run),
-            Err(why) => Report { run, ..stays_open(vec![run.to_string()], &why) },
-        },
-        Job::Clear => match journal(&cx, false).and_then(|journal| journal.clear().map_err(failed)) {
+        Job::Undo { run } => journal(false).undo(run),
+        Job::Clear => match journal(false).clear() {
             Ok(()) => Report::default(),
-            Err(why) => stays_open(vec![String::new()], &why),
+            Err(e) => stays_open(vec![String::new()], &explain(&e)),
         },
         Job::Sweep { ids, stamps, wanted, log } => {
-            let journal = match journal(&cx, log) {
-                Ok(journal) => journal,
-                Err(why) => return stays_open(ids, &why),
-            };
-            let found = find::find(cx, ids, &stamps, &wanted, progress);
+            let found = find::find(Context::new(), ids, &stamps, &wanted, progress);
             let mut report = match found.findings.as_slice() {
                 [] => Report::default(),
-                chosen => crate::sweep::sweep(chosen, &journal, progress),
+                chosen => crate::sweep::sweep(chosen, &journal(log), progress),
             };
             report.open.extend(found.open);
             report
@@ -325,37 +319,6 @@ fn work(job: Job, progress: &Progress) -> Report {
 
 fn failed(error: io::Error) -> Text {
     Text::same(error.to_string())
-}
-
-/// Never the folder of the user: any program could put a backup there, and undoing would write it with our rights.
-fn journal(cx: &Context, log: bool) -> Result<Journal, Text> {
-    let dir = Journal::admin_dir(cx).ok_or_else(|| t("Kein Ort für den Verlauf", "No place for the history"))?;
-    // `%ProgramData%\The Cleaner` is ours too, `/var/lib` is not.
-    if cfg!(windows)
-        && let Some(above) = dir.parent()
-    {
-        closed_folder(above, true)?;
-    }
-    // The users may read the log, but not what is in the backups.
-    closed_folder(&dir, true)?;
-    closed_folder(&dir.join("backups"), false)?;
-    Ok(Journal::new(dir, log))
-}
-
-/// Creates a folder only administrators can write to. One that is there already and open to others is refused: whoever
-/// made it may have put something in.
-fn closed_folder(folder: &Path, readable: bool) -> Result<(), Text> {
-    rights::admin_folder(folder, readable).map_err(failed)?;
-    if rights::only_admins(folder).map_err(failed)? {
-        return Ok(());
-    }
-    let folder = folder.display();
-    Err(t(
-        &format!(
-            "Der Ordner {folder} gehört nicht den Administratoren allein. Löschen Sie ihn und versuchen Sie es noch einmal"
-        ),
-        &format!("The folder {folder} does not belong to the administrators alone. Delete it and try again"),
-    ))
 }
 
 #[cfg(test)]

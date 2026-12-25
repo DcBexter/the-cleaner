@@ -38,10 +38,10 @@ fn system_the_window_gets_administrator_rights_for_one_job() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::copy(&own, dir.path().join("the-cleaner")).unwrap();
     std::fs::copy(CLI, dir.path().join("the-cleaner-cli")).unwrap();
-    // A folder for history and backups that somebody else could write to is not used, and nothing happens without it.
+    // A folder for history and backups that somebody else could write to is not used.
     sudo(&["install", "-d", "-o", "nobody", "/var/lib/the-cleaner"]);
     window(dir.path(), "", "refused");
-    assert!(is_there(REPORT));
+    assert_eq!(sudo(&["find", "/var/lib/the-cleaner", "-mindepth", "1"]).stdout, b"");
     sudo(&["rm", "-r", "/var/lib/the-cleaner"]);
     through_the_window(dir.path(), "");
     // Started by hand, without anybody who asked, it does nothing.
@@ -111,14 +111,15 @@ fn window(folder: &Path, display: &str, expected: &str) {
 }
 
 fn as_the_window() {
-    let progress = Progress::new();
-    let ids = [RULE.to_owned(), "own:surely-not-here".to_owned()];
-    let report = elevate::sweep(&ids, &Wanted::all(), &progress).unwrap();
     if std::env::var(WINDOW).unwrap() == "refused" {
-        assert!(report.done.is_empty() && report.open.iter().all(|o| o.why.en.contains("Delete it")), "{report:?}");
+        let report = elevate::undo(1).unwrap();
+        assert!(report.done.is_empty() && report.open[0].why.en.contains("Delete it"), "{report:?}");
         assert!(elevate::clear().is_err_and(|why| why.en.contains("Delete it")));
         return;
     }
+    let progress = Progress::new();
+    let ids = [RULE.to_owned(), "own:surely-not-here".to_owned()];
+    let report = elevate::sweep(&ids, &Wanted::all(), &progress).unwrap();
     assert_eq!(report.done.iter().map(|done| done.id.as_str()).collect::<Vec<_>>(), [RULE], "{report:?}");
     assert_eq!(report.open.iter().map(|open| open.id.as_str()).collect::<Vec<_>>(), [&ids[1]], "{report:?}");
     assert_eq!(progress.done().1, 1, "the progress came through");

@@ -5,13 +5,13 @@
 //! The helper takes the folders of the user from the token of the process that asked. Its own environment would come
 //! from the registry of whoever said yes, where every program of that user can write.
 
-use super::{CLI, Link, WINDOW, closed_folder, lost, no_rights};
+use super::{CLI, Link, WINDOW, failed, lost, no_rights};
 use crate::context::{self, User};
 use crate::run::{self, RunError};
-use crate::sweep::rights;
+use crate::sweep::rights::{self, Local, descriptor, io_error};
 use crate::text::{Text, t};
 use std::collections::HashMap;
-use std::ffi::{OsString, c_void};
+use std::ffi::OsString;
 use std::io::{self, BufReader, Read, Write};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -21,11 +21,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_CANCELLED, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE,
-    HLOCAL, LocalFree, WAIT_OBJECT_0,
+    WAIT_OBJECT_0,
 };
 use windows::Win32::Security::Authorization::{
-    ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-    GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
+    ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
 };
 use windows::Win32::Security::{
     DACL_SECURITY_INFORMATION, GetTokenInformation, ImpersonateLoggedOnUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
@@ -77,7 +76,6 @@ pub(super) fn call(program: &Path) -> Result<Option<Link>, Text> {
 }
 
 fn call_with(program: &Path, start: &dyn Fn(&str) -> Result<OwnedHandle, RunError>) -> Result<Option<Link>, Text> {
-    let failed = |e: io::Error| Text::same(e.to_string());
     // 122 random bits. FILE_FLAG_FIRST_PIPE_INSTANCE fails if someone guessed them anyway.
     // SAFETY: nothing is passed.
     let id = unsafe { CoCreateGuid() }.map_err(|e| failed(io_error(e)))?;
@@ -130,7 +128,7 @@ fn is_our_helper(pipe: &Pipe, helper: &OwnedHandle, program: &Path) -> bool {
 /// The helper: finds the pipe that was named, and refuses to talk to any other program than ours.
 pub(super) fn accept(args: &[String]) -> Result<(Link, User), Text> {
     let (pipe, process) = connect(args)?;
-    let user = token_of(HANDLE(process.as_raw_handle())).map_err(super::failed)?;
+    let user = token_of(HANDLE(process.as_raw_handle())).map_err(failed)?;
     Ok((link(Arc::new(pipe)), user))
 }
 
@@ -228,7 +226,6 @@ fn same(a: &Path, b: &Path) -> bool {
 /// Searches with the folders of the caller. The process itself, and with it what we start, gets an environment that
 /// comes from the system alone.
 pub(super) fn act_for(caller: User) -> Result<(), Text> {
-    let failed = super::failed;
     if !context::is_elevated() {
         return Err(t("Der Helfer braucht Adminrechte", "The helper needs administrator rights"));
     }
@@ -301,6 +298,22 @@ fn temp(system: &HashMap<String, String>) -> Result<String, Text> {
     let temp = format!(r"{ours}\temp");
     closed_folder(Path::new(&temp), false)?;
     Ok(temp)
+}
+
+/// Creates a folder only administrators can write to. One that is there already and open to others is refused: whoever
+/// made it may have put something in.
+fn closed_folder(folder: &Path, readable: bool) -> Result<(), Text> {
+    rights::admin_folder(folder, readable).map_err(failed)?;
+    if rights::only_admins(folder).map_err(failed)? {
+        return Ok(());
+    }
+    let folder = folder.display();
+    Err(t(
+        &format!(
+            "Der Ordner {folder} gehört nicht den Administratoren allein. Löschen Sie ihn und versuchen Sie es noch einmal"
+        ),
+        &format!("The folder {folder} does not belong to the administrators alone. Delete it and try again"),
+    ))
 }
 
 /// Those from [`of_the_system`] that are no folder
@@ -377,22 +390,6 @@ fn path_of(process: HANDLE) -> io::Result<PathBuf> {
     unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) }
         .map_err(io_error)?;
     Ok(OsString::from_wide(&buf[..len as usize]).into())
-}
-
-/// The access rules in this text, as Windows wants them
-fn descriptor(rules: &str) -> io::Result<Local> {
-    let mut descriptor = PSECURITY_DESCRIPTOR::default();
-    // SAFETY: the text ends with zero and lives through the call, `descriptor` is valid memory for the result.
-    unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            &HSTRING::from(rules),
-            SDDL_REVISION_1,
-            &mut descriptor,
-            None,
-        )
-    }
-    .map_err(io_error)?;
-    Ok(Local(descriptor.0))
 }
 
 /// When an administrator types in his password for somebody without these rights, the helper belongs to another account,
@@ -539,24 +536,6 @@ impl Write for Half {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
-    }
-}
-
-/// Memory that Windows wants back with LocalFree.
-struct Local(*mut c_void);
-
-impl Drop for Local {
-    fn drop(&mut self) {
-        // SAFETY: the pointer comes from a call that documents LocalFree, and is freed only here.
-        let _ = unsafe { LocalFree(Some(HLOCAL(self.0))) };
-    }
-}
-
-/// With the number of the system, so it can be compared.
-fn io_error(error: windows::core::Error) -> io::Error {
-    match error.code().0 as u32 {
-        code if code >> 16 == 0x8007 => io::Error::from_raw_os_error((code & 0xFFFF) as i32),
-        _ => io::Error::other(error),
     }
 }
 
