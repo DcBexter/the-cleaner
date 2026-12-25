@@ -683,6 +683,7 @@ mod tests {
         if std::env::var_os("CLEANER_SYSTEM_TESTS").is_none() {
             return;
         }
+        let _alone = crate::journal::REAL.write();
         let link = call_with(&own_path().unwrap(), &|args| start(args, "runas")).unwrap().expect("a yes");
         let dumps = Path::new(&std::env::var("WINDIR").unwrap()).join("Minidump");
         std::fs::create_dir_all(&dumps).unwrap();
@@ -716,6 +717,7 @@ mod tests {
         if !listed.into_inner() {
             return;
         }
+        let _shared = crate::journal::REAL.read();
         let name = format!("The Cleaner Test {}", crate::journal::new_run());
         let mut task = vec!["/Create", "/TN", &name, "/TR", "cmd.exe /c exit", "/SC", "ONCE", "/ST", "00:00", "/F"];
         task.extend(["/RU", "SYSTEM"]);
