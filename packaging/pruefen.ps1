@@ -22,6 +22,23 @@ function Assert-Refused($exe, $arguments) {
   if (!$refused.ExitCode) { throw "Nicht abgelehnt: $arguments" }
 }
 
+# was das Terminalprogramm und das Fenster laden
+function Get-Libraries {
+  foreach ($exe in $cli, "$dir\The-Cleaner.exe") {
+    $app = Start-Process $exe -PassThru
+    $null = $app.Handle # sonst bleibt ExitCode leer
+    $window = $exe -ne $cli
+    for ($i = 0; $window -and $i -lt 60 -and !$app.HasExited -and !$app.MainWindowTitle; $i++) { Start-Sleep 1; $app.Refresh() }
+    Start-Sleep 5
+    $app.Refresh()
+    if ($app.HasExited -or ($window -and !$app.MainWindowTitle)) { throw "Läuft nicht: $exe, Exit: $($app.ExitCode)" }
+    $app.Modules.FileName
+    if (!$window) { $app.Kill(); $app.WaitForExit(); continue }
+    $null = $app.CloseMainWindow()
+    if (!$app.WaitForExit(30000)) { $app.Kill(); throw 'Fenster schließt nicht' }
+  }
+}
+
 function Invoke-Setup($file, $more) {
   $setup = Start-Process $file "/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER $more" -Wait -PassThru
   if ($setup.ExitCode) { throw "${file}: $($setup.ExitCode)" }
@@ -122,18 +139,12 @@ if (Test-Path $admin) { throw 'Der Helfer hat etwas angelegt' }
 # Der Zeitplan geht beim Entfernen mit.
 Add-Schedule
 
-# Bibliotheken neben dem Programm darf es nicht laden: Im Ordner für Downloads könnte jeder eine ablegen.
-$foreign = 'dxgi', 'glu32', 'opengl32', 'umpdc' | ForEach-Object { Copy-Item "$env:SystemRoot\System32\$_.dll" $dir -PassThru }
-$app = Start-Process "$dir\The-Cleaner.exe" -PassThru
-$null = $app.Handle
-for ($i = 0; $i -lt 60 -and !$app.HasExited -and !$app.MainWindowTitle; $i++) { Start-Sleep 1; $app.Refresh() }
-if ($app.HasExited -or !$app.MainWindowTitle) { throw "Kein Fenster, Exit: $($app.ExitCode)" }
-Start-Sleep 5
-$app.Refresh()
-$own = $app.Modules.FileName -like "$dir\*.dll"
-if ($own) { throw "Aus dem Programmordner geladen: $own" }
-$null = $app.CloseMainWindow()
-if (!$app.WaitForExit(30000)) { $app.Kill(); throw 'Fenster schließt nicht' }
+# Bibliotheken neben den Programmen dürfen sie nicht laden: Im Ordner für Downloads könnte jeder eine ablegen. Deshalb
+# liegt beim zweiten Start alles daneben, was beim ersten aus Windows kam.
+$used = Get-Libraries | Where-Object { (Split-Path $_) -eq "$env:SystemRoot\System32" } | Sort-Object -Unique
+if ($used.Count -lt 30) { throw "Zu wenige Bibliotheken gesehen: $used" }
+$foreign = $used | Copy-Item -Destination $dir -PassThru
+if ($own = (Get-Libraries) -like "$dir\*.dll") { throw "Aus dem Programmordner geladen: $own" }
 Remove-Item $foreign
 
 # daran sieht der Schritt nach dem Entfernen, dass nichts ungefragt verschwindet
