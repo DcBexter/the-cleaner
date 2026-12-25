@@ -1,5 +1,5 @@
-# Entwicklerwerkzeuge: Rust, C/C++, Go, Haskell, OCaml, PHP, Paketverwaltungen (belegt aus Herstellerdoku)
-# Nicht enthalten: Nix, Chocolatey, Conan (Unterordner nicht belegt), asdf, mise, Go-Toolchains (Fassungen ohne sichere Ordnerregel).
+# Entwicklerwerkzeuge: Zwischenspeicher nativer Paketverwaltungen und Compiler-Caches.
+# Nur Orte, die eine Anleitung oder das Werkzeug selbst nennt. Fassungen und Build-Ordner stehen nicht hier.
 
 [[rule]]
 id = "cargo-registry"
@@ -11,7 +11,7 @@ after = ["Der nächste Build lädt die Pakete neu.", "The next build downloads t
 windows = ["%USERPROFILE%/.cargo/registry", "%USERPROFILE%/.cargo/git"]
 linux = ["~/.cargo/registry", "~/.cargo/git"]
 env = ["CARGO_HOME/registry", "CARGO_HOME/git"]
-source = "https://doc.rust-lang.org/cargo/guide/cargo-home.html"
+source = "https://blog.rust-lang.org/2025/06/26/Rust-1.88.0/"
 
 [[rule]]
 id = "ccache"
@@ -59,7 +59,6 @@ area = "developer"
 risk = "safe"
 what = ["Heruntergeladene Archive von ghcup", "Downloaded archives from ghcup"]
 after = ["Downloads werden bei Bedarf erneut geladen.", "Downloads are loaded again when needed."]
-windows = ["%APPDATA%/ghcup/cache"]
 linux = ["~/.ghcup/cache"]
 command = ["ghcup", "gc", "--cache"]
 source = "https://www.haskell.org/ghcup/guide/"
@@ -99,3 +98,106 @@ after = ["Downloads werden erneut geladen.", "Downloads are loaded again."]
 linux = ["~/.cache/Homebrew"]
 env = ["HOMEBREW_CACHE"]
 source = "https://docs.brew.sh/Manpage"
+
+[[rule]]
+id = "conan-2"
+title = "Conan 2 Home"
+area = "developer"
+risk = "costs"
+what = ["Heruntergeladene Conan-Pakete und Rezept-Cache", "Downloaded Conan packages and recipe cache"]
+after = ["Pakete werden beim nächsten Install erneut geladen.", "Packages are downloaded again at the next install."]
+windows = ["%USERPROFILE%/.conan2"]
+linux = ["~/.conan2"]
+env = ["CONAN_HOME"]
+keep = ["profiles", "global.conf", "remotes.json"]
+source = "https://docs.conan.io/2/reference/environment.html"
+
+[[rule]]
+id = "mise-cache"
+title = "mise Cache"
+area = "developer"
+risk = "safe"
+what = ["Downloads und Zwischendateien von mise", "Downloads and temporary files of mise"]
+after = ["mise lädt beim nächsten Lauf neu.", "mise downloads again on the next run."]
+windows = ["%TEMP%/mise"]
+linux = ["~/.cache/mise"]
+env = ["MISE_CACHE_DIR"]
+source = "https://mise.jdx.dev/directories.html"
+
+[[rule]]
+id = "npm-cache"
+title = "npm Download-Cache"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene npm-Pakete und Metadaten", "Downloaded npm packages and metadata"]
+after = ["Pakete werden beim nächsten npm install neu geladen, etwas langsamer.", "Packages are downloaded again at the next npm install, a bit slower."]
+windows = ["%LOCALAPPDATA%/npm-cache"]
+linux = ["~/.npm"]
+env = ["npm_config_cache"]
+command = ["npm", "cache", "clean", "--force"]
+source = "https://docs.npmjs.com/cli/v10/commands/npm-cache"
+
+[[rule]]
+id = "pip-cache"
+title = "pip Cache"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Python-Pakete von pip", "Downloaded Python packages from pip"]
+after = ["Pakete werden beim nächsten Install neu geladen.", "Packages are downloaded again at the next install."]
+windows = ["%LOCALAPPDATA%/pip/Cache"]
+linux = ["~/.cache/pip"]
+env = ["XDG_CACHE_HOME/pip", "PIP_CACHE_DIR"]
+command = ["pip", "cache", "purge"]
+source = "https://pip.pypa.io/en/stable/topics/caching/"
+
+[[rule]]
+id = "uv-cache"
+title = "uv Cache"
+area = "developer"
+risk = "safe"
+what = ["Python-Paket-Cache des Installers uv", "Python package cache of the uv installer"]
+after = ["Pakete werden beim nächsten Lauf neu geladen. Python-Versionen bleiben.", "Packages are downloaded again on the next run. Python versions stay."]
+windows = ["%LOCALAPPDATA%/uv/cache"]
+linux = ["~/.cache/uv"]
+env = ["UV_CACHE_DIR"]
+command = ["uv", "cache", "clean"]
+source = "https://docs.astral.sh/uv/concepts/cache/"
+
+[[rule]]
+id = "gradle-caches"
+title = "Gradle Caches"
+area = "developer"
+risk = "touchy"
+what = ["Heruntergeladene Abhängigkeiten und Build-Caches von Gradle", "Downloaded dependencies and build caches of Gradle"]
+after = ["Abhängigkeiten werden neu geladen, Builds sind danach langsamer.", "Dependencies are downloaded again, builds are slower afterwards."]
+windows = ["%USERPROFILE%/.gradle/caches"]
+linux = ["~/.gradle/caches"]
+env = ["GRADLE_USER_HOME/caches"]
+keep = ["gradle.properties", "init.d"]
+source = "https://docs.gradle.org/current/userguide/directory_layout.html"
+
+[[rule]]
+id = "nuget-global-packages"
+title = ".NET NuGet Paketordner"
+area = "developer"
+risk = "costs"
+what = ["Heruntergeladene NuGet-Pakete für .NET-Projekte", "Downloaded NuGet packages for .NET projects"]
+after = ["Pakete werden beim nächsten Restore neu geladen.", "Packages are downloaded again at the next restore."]
+windows = ["%USERPROFILE%/.nuget/packages"]
+linux = ["~/.nuget/packages"]
+env = ["NUGET_PACKAGES"]
+command = ["dotnet", "nuget", "locals", "global-packages", "--clear"]
+source = "https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders"
+
+[[rule]]
+id = "pub-cache"
+title = "Dart und Flutter pub-Cache"
+area = "developer"
+risk = "costs"
+what = ["Heruntergeladene Dart- und Flutter-Pakete", "Downloaded Dart and Flutter packages"]
+after = ["Pakete werden beim nächsten pub get neu geladen.", "Packages are downloaded again at the next pub get."]
+windows = ["%LOCALAPPDATA%/Pub/Cache"]
+linux = ["~/.pub-cache"]
+env = ["PUB_CACHE"]
+command = ["dart", "pub", "cache", "clean"]
+source = "https://dart.dev/tools/pub/environment-variables"

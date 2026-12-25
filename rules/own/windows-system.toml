@@ -396,3 +396,49 @@ what = ["Ordner und Dateien aus dem Öffnen- und Speichern-Dialog", "Folders and
 after = ["Die Dialoge beginnen wieder ohne Verlauf.", "The dialogs start again without history."]
 registry = ["HKCU/Software/Microsoft/Windows/CurrentVersion/Explorer/ComDlg32/OpenSavePidlMRU", "HKCU/Software/Microsoft/Windows/CurrentVersion/Explorer/ComDlg32/LastVisitedPidlMRU"]
 source = "winapp2"
+
+# --- More Windows parts (found in winapp2.ini) ---
+
+[[rule]]
+id = "font-cache-service"
+title = "Windows (Schriften-Zwischenspeicher des Dienstes)"
+area = "system"
+risk = "safe"
+what = ["Zwischenspeicher der Schriften für Dienste", "Font cache for services"]
+after = ["Windows baut ihn beim nächsten Start neu auf.", "Windows rebuilds it at the next start."]
+windows = ["%WinDir%/ServiceProfiles/LocalService/AppData/Local/FontCache"]
+only = ["*FontCache*.dat"]
+admin = true
+source = "winapp2"
+
+[[rule]]
+id = "wer-system-temp"
+title = "Windows-Fehlerberichte (Zwischenablage des Systems)"
+area = "system"
+risk = "safe"
+what = ["Zwischenablage der Windows-Fehlerberichte des Systems", "Staging folder of Windows error reports of the system"]
+after = ["Windows legt neue Berichte bei Bedarf an.", "Windows creates new reports when needed."]
+windows = ["%ProgramData%/Microsoft/Windows/WER/Temp"]
+admin = true
+source = "winapp2"
+
+[[rule]]
+id = "pchealth-errorrep"
+title = "Windows-Fehlerberichte (Hilfe-Ordner)"
+area = "system"
+risk = "safe"
+what = ["Alte Fehlerberichte für die Windows-Hilfe", "Old error reports for the Windows help"]
+after = ["Windows legt neue Berichte bei Bedarf an.", "Windows creates new reports when needed."]
+windows = ["%WinDir%/pchealth/ERRORREP"]
+admin = true
+source = "winapp2"
+
+[[rule]]
+id = "notification-db"
+title = "Windows (Benachrichtigungs-Verlauf)"
+area = "system"
+risk = "safe"
+what = ["Verlauf der Benachrichtigungen aus dem Infobereich", "History of the notifications from the tray"]
+after = ["Der alte Verlauf ist weg. Windows legt einen neuen an.", "The old history is gone. Windows creates a new one."]
+windows = ["%LOCALAPPDATA%/Microsoft/Windows/Notifications/wpnidm"]
+source = "winapp2"

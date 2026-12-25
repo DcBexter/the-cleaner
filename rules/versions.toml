@@ -1,5 +1,7 @@
 # Fassungen mehrerer Werkzeuge. Nur Fassungen, die kein Projekt festlegt.
-# Nicht enthalten: Gradle-Wrapper (Pin ist eine URL, Zuordnung zum Ordner nicht belegt), SDKMAN, nvm, mise, asdf, tfenv, uv-Python, Pulumi (Fassungsordner nicht belegt).
+# Pins (Festlegung durch ein Projekt) und default (Vorgabe des Werkzeugs) werden nie vorgeschlagen.
+# Pfade, die nur "wahrscheinlich" sind, stehen hier trotzdem, damit der Leser sie prüfen kann;
+# offen: Pfad vor dem Ausliefern gegen die Werkzeug-Doku bestätigen (siehe Abgleichs-TSV).
 
 [[tool]]
 id = "rustup"
@@ -16,11 +18,304 @@ source = "https://rust-lang.github.io/rustup/environment-variables.html"
 [[tool]]
 id = "pyenv"
 title = "pyenv"
-windows = ["%USERPROFILE%/.pyenv/pyenv-win/versions/*"]
 linux = ["~/.pyenv/versions/*"]
 env = ["PYENV_ROOT/versions/*"]
 version = '^([0-9][0-9.a-z]*)'
 pins = [".python-version"]
-default = ["%USERPROFILE%/.pyenv/pyenv-win/version", "~/.pyenv/version"]
+default = ["~/.pyenv/version"]
 remove = ["pyenv", "uninstall", "-f", "{name}"]
 source = "https://github.com/pyenv/pyenv/blob/master/README.md"
+
+[[tool]]
+id = "pyenv-win"
+title = "pyenv-win"
+windows = ["%USERPROFILE%/.pyenv/pyenv-win/versions/*"]
+version = '^([0-9][0-9.a-z]*)'
+pins = [".python-version"]
+default = ["%USERPROFILE%/.pyenv/pyenv-win/version"]
+remove = ["pyenv", "uninstall", "-f", "{name}"]
+source = "https://github.com/pyenv-win/pyenv-win"
+
+[[tool]]
+id = "nvm"
+title = "nvm (Node)"
+linux = ["~/.nvm/versions/node/*"]
+env = ["NVM_DIR/versions/node/*"]
+version = '^v?([0-9][0-9.]*)'
+pins = [".nvmrc"]
+default = ["~/.nvm/alias/default"]
+remove = ["nvm", "uninstall", "{name}"]
+source = "https://github.com/nvm-sh/nvm"
+
+[[tool]]
+id = "nvm-windows"
+title = "nvm-windows (Node)"
+windows = ["%APPDATA%/nvm/v*"]
+env = ["NVM_HOME/v*"]
+version = '^v([0-9][0-9.]*)'
+pins = [".nvmrc"]
+default = ["%APPDATA%/nvm/settings.txt"]
+remove = ["nvm", "uninstall", "{name}"]
+source = "https://github.com/coreybutler/nvm-windows"
+
+[[tool]]
+id = "fnm"
+title = "fnm (Node)"
+windows = ["%LOCALAPPDATA%/fnm/node-versions/*"]
+linux = ["~/.local/share/fnm/node-versions/*"]
+version = '^v?([0-9][0-9.]*)'
+pins = [".node-version", ".nvmrc"]
+default = ["~/.local/share/fnm/aliases/default"]
+remove = []
+source = "https://github.com/Schniz/fnm"
+
+[[tool]]
+id = "volta"
+title = "Volta (Node)"
+windows = ["%LOCALAPPDATA%/Volta/tools/image/node/*"]
+linux = ["~/.volta/tools/image/node/*"]
+env = ["VOLTA_HOME/tools/image/node/*"]
+version = '^([0-9][0-9.]*)'
+pins = ["package.json#volta.node"]
+default = ["%LOCALAPPDATA%/Volta/tools/user/platform.json#node.runtime"]
+remove = ["volta", "uninstall", "node@{name}"]
+source = "https://docs.volta.sh/reference/install"
+
+[[tool]]
+id = "n"
+title = "n (Node)"
+linux = ["/usr/local/n/versions/node/*"]
+env = ["N_PREFIX/n/versions/node/*"]
+version = '^([0-9][0-9.]*)'
+pins = [".nvmrc"]
+remove = ["n", "rm", "{name}"]
+source = "https://github.com/tj/n"
+
+[[tool]]
+id = "nodenv"
+title = "nodenv (Node)"
+linux = ["~/.nodenv/versions/*"]
+env = ["NODENV_ROOT/versions/*"]
+version = '^([0-9][0-9.]*)'
+pins = [".node-version"]
+default = ["~/.nodenv/version"]
+remove = ["nodenv", "uninstall", "-f", "{name}"]
+source = "https://github.com/nodenv/nodenv"
+
+[[tool]]
+id = "uv-python"
+title = "uv (Python)"
+windows = ["%LOCALAPPDATA%/uv/python/*"]
+linux = ["~/.local/share/uv/python/*"]
+env = ["UV_PYTHON_INSTALL_DIR/*", "XDG_DATA_HOME/uv/python/*"]
+version = '^cpython-([0-9][0-9.]*)'
+pins = [".python-version"]
+remove = ["uv", "python", "uninstall", "{name}"]
+source = "https://docs.astral.sh/uv/concepts/python-versions/"
+
+[[tool]]
+id = "sdkman"
+title = "SDKMAN (JDK und andere)"
+linux = ["~/.sdkman/candidates/*/*"]
+env = ["SDKMAN_DIR/candidates/*/*"]
+pins = [".sdkmanrc"]
+default = ["~/.sdkman/candidates/*/current"]
+remove = ["sdk", "uninstall", "{name}"]
+source = "https://sdkman.io/usage"
+
+[[tool]]
+id = "jabba"
+title = "jabba (JDK)"
+windows = ["%USERPROFILE%/.jabba/jdk/*"]
+linux = ["~/.jabba/jdk/*"]
+env = ["JABBA_HOME/jdk/*"]
+pins = [".jabbarc"]
+remove = ["jabba", "uninstall", "{name}"]
+source = "https://github.com/shyiko/jabba"
+
+[[tool]]
+id = "gradle-wrapper"
+title = "Gradle (Wrapper-Fassungen)"
+windows = ["%USERPROFILE%/.gradle/wrapper/dists/gradle-*"]
+linux = ["~/.gradle/wrapper/dists/gradle-*"]
+env = ["GRADLE_USER_HOME/wrapper/dists/gradle-*"]
+version = '^gradle-([0-9][0-9.]*[^-]*)-'
+# Pin: distributionUrl enthält die Version in der URL; der Leser vergleicht über die Versionsnummer.
+pins = ["gradle/wrapper/gradle-wrapper.properties#distributionUrl"]
+source = "https://docs.gradle.org/current/userguide/directory_layout.html"
+
+[[tool]]
+id = "gradle-jdks"
+title = "Gradle (Toolchain-JDKs)"
+windows = ["%USERPROFILE%/.gradle/jdks/*"]
+linux = ["~/.gradle/jdks/*"]
+env = ["GRADLE_USER_HOME/jdks/*"]
+# Pin: toolchain-Angabe in build.gradle(.kts) ist kein Schlüssel; Prüfung offen.
+pins = ["build.gradle", "build.gradle.kts"]
+source = "https://docs.gradle.org/current/userguide/directory_layout.html"
+
+[[tool]]
+id = "dotnet"
+title = ".NET SDK"
+linux = ["/usr/share/dotnet/sdk/*", "/usr/lib/dotnet/sdk/*"]
+env = ["DOTNET_ROOT/sdk/*"]
+version = '^([0-9][0-9.a-z-]*)'
+pins = ["global.json#sdk.version"]
+# Kein remove: Systemweite SDKs entfernt nur der Installer (Apps & Features bzw. Paketmanager).
+source = "https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-workload-install"
+
+[[tool]]
+id = "go"
+title = "Go (Toolchains)"
+windows = ["%USERPROFILE%/go/pkg/mod/golang.org/toolchain@*"]
+linux = ["~/go/pkg/mod/golang.org/toolchain@*"]
+env = ["GOMODCACHE/golang.org/toolchain@*"]
+version = '-go([0-9][0-9.]*)'
+# Pin: Zeile "go 1.x" bzw. "toolchain" in go.mod; kein Schlüssel, Auswertung offen.
+pins = ["go.mod"]
+remove = ["go", "clean", "-modcache"]
+source = "https://pkg.go.dev/cmd/go"
+
+[[tool]]
+id = "rbenv"
+title = "rbenv (Ruby)"
+linux = ["~/.rbenv/versions/*"]
+env = ["RBENV_ROOT/versions/*"]
+version = '^([0-9][0-9.a-z-]*)'
+pins = [".ruby-version"]
+default = ["~/.rbenv/version"]
+remove = ["rbenv", "uninstall", "-f", "{name}"]
+source = "https://github.com/rbenv/rbenv"
+
+[[tool]]
+id = "rvm"
+title = "RVM (Ruby)"
+linux = ["~/.rvm/rubies/*"]
+version = '^ruby-([0-9][0-9.a-z-]*)'
+pins = [".ruby-version", ".rvmrc"]
+remove = ["rvm", "remove", "{name}"]
+source = "https://rvm.io/"
+
+[[tool]]
+id = "fvm"
+title = "FVM (Flutter)"
+windows = ["%USERPROFILE%/fvm/versions/*"]
+linux = ["~/fvm/versions/*"]
+env = ["FVM_HOME/versions/*"]
+version = '^([0-9][0-9.a-z+-]*)'
+pins = [".fvmrc"]
+default = ["~/fvm/default"]
+remove = ["fvm", "remove", "{name}"]
+source = "https://fvm.app/"
+
+[[tool]]
+id = "android-platforms"
+title = "Android-Plattformen"
+windows = ["%LOCALAPPDATA%/Android/Sdk/platforms/*"]
+linux = ["~/Android/Sdk/platforms/*"]
+env = ["ANDROID_HOME/platforms/*", "ANDROID_SDK_ROOT/platforms/*"]
+version = '^android-([0-9]+)'
+# Pin: compileSdk in build.gradle(.kts); kein Schlüssel, Auswertung offen.
+pins = ["build.gradle", "build.gradle.kts"]
+remove = ["sdkmanager", "--uninstall", "platforms;android-{name}"]
+source = "https://developer.android.com/studio/intro/update"
+
+[[tool]]
+id = "android-build-tools"
+title = "Android-Build-Tools"
+windows = ["%LOCALAPPDATA%/Android/Sdk/build-tools/*"]
+linux = ["~/Android/Sdk/build-tools/*"]
+env = ["ANDROID_HOME/build-tools/*", "ANDROID_SDK_ROOT/build-tools/*"]
+# Pin: buildToolsVersion in build.gradle(.kts); kein Schlüssel, Auswertung offen.
+pins = ["build.gradle", "build.gradle.kts"]
+remove = ["sdkmanager", "--uninstall", "build-tools;{name}"]
+source = "https://developer.android.com/studio/intro/update"
+
+[[tool]]
+id = "android-ndk"
+title = "Android-NDK"
+windows = ["%LOCALAPPDATA%/Android/Sdk/ndk/*"]
+linux = ["~/Android/Sdk/ndk/*"]
+env = ["ANDROID_HOME/ndk/*", "ANDROID_SDK_ROOT/ndk/*"]
+# Pin: ndkVersion in build.gradle(.kts); kein Schlüssel, Auswertung offen.
+pins = ["build.gradle", "build.gradle.kts"]
+remove = ["sdkmanager", "--uninstall", "ndk;{name}"]
+source = "https://developer.android.com/studio/intro/update"
+
+[[tool]]
+id = "jetbrains"
+title = "JetBrains-IDEs (alte Fassungen)"
+windows = ["%APPDATA%/JetBrains/*20*"]
+linux = ["~/.config/JetBrains/*", "~/.local/share/JetBrains/*"]
+# Nur Ordner mit alter Versionsnummer; die aktive Version kommt aus Toolbox, nicht aus diesem Ordner.
+version = '([0-9]{4}\.[0-9]+)$'
+default = []
+source = "https://www.jetbrains.com/help/idea/directories-used-by-the-ide-to-store-settings-caches-plugins-and-logs.html"
+
+[[tool]]
+id = "vscode-extensions"
+title = "VS Code (alte Erweiterungen)"
+windows = ["%USERPROFILE%/.vscode/extensions/*"]
+linux = ["~/.vscode/extensions/*"]
+env = ["VSCODE_EXTENSIONS/*"]
+# Nur Ordner entfernen, die extensions.json nicht als aktiv führt.
+pins = ["extensions/extensions.json"]
+source = "https://code.visualstudio.com/docs/editor/extension-marketplace"
+
+[[tool]]
+id = "ghcup"
+title = "ghcup (GHC)"
+windows = ["%APPDATA%/ghcup/ghc/*"]
+linux = ["~/.ghcup/ghc/*"]
+env = ["GHCUP_INSTALL_BASE_PREFIX/ghc/*"]
+version = '^([0-9][0-9.]*)'
+pins = ["stack.yaml#resolver", "cabal.project"]
+remove = ["ghcup", "rm", "ghc", "{name}"]
+source = "https://www.haskell.org/ghcup/guide/"
+
+[[tool]]
+id = "unity-editors"
+title = "Unity-Editoren"
+linux = ["~/Unity/Hub/Editor/*"]
+version = '^([0-9][0-9a-z.]*)'
+pins = ["ProjectSettings/ProjectVersion.txt#m_EditorVersion"]
+source = "https://docs.unity3d.com/Manual/"
+
+[[tool]]
+id = "mise"
+title = "mise (Werkzeuge)"
+windows = ["%LOCALAPPDATA%/mise/installs/*/*"]
+linux = ["~/.local/share/mise/installs/*/*"]
+env = ["MISE_DATA_DIR/installs/*/*", "XDG_DATA_HOME/mise/installs/*/*"]
+pins = ["mise.toml#tools", ".tool-versions"]
+remove = ["mise", "uninstall", "{name}"]
+source = "https://mise.jdx.dev/directories.html"
+
+[[tool]]
+id = "asdf"
+title = "asdf (Werkzeuge)"
+linux = ["~/.asdf/installs/*/*"]
+env = ["ASDF_DATA_DIR/installs/*/*"]
+pins = [".tool-versions"]
+remove = ["asdf", "uninstall", "{name}"]
+source = "https://asdf-vm.com/manage/configuration.html"
+
+[[tool]]
+id = "proto"
+title = "proto (Werkzeuge)"
+windows = ["%USERPROFILE%/.proto/tools/*/*"]
+linux = ["~/.proto/tools/*/*"]
+env = ["PROTO_HOME/tools/*/*"]
+pins = [".prototools"]
+source = "https://moonrepo.dev/docs/proto"
+
+[[tool]]
+id = "tfenv"
+title = "tfenv (Terraform)"
+linux = ["~/.tfenv/versions/*"]
+env = ["TFENV_HOME/versions/*"]
+version = '^([0-9][0-9.a-z-]*)'
+pins = [".terraform-version"]
+default = ["~/.tfenv/version"]
+remove = ["tfenv", "uninstall", "{name}"]
+source = "https://github.com/tfutils/tfenv"

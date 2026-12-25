@@ -1,5 +1,5 @@
-# Entwicklerwerkzeuge: Container, Cloud, Git (belegt aus Herstellerdoku)
-# Nicht enthalten: Docker, Podman und WSL (eigenes Modul), Verlaufs- und Anmeldedaten von KI-Werkzeugen, Ausführungsstände ohne Erstquelle.
+# Entwicklerwerkzeuge: Caches, Protokolle und Sonstiges aus Container-, Cloud- und Git-Werkzeugen (belegt aus Herstellerdoku)
+# Nicht enthalten: Docker, WSL, Hyper-V und Testcontainers (eigenes Modul), Anmeldedaten, Tokens, Unterhaltungen von KI-Werkzeugen, Projekt-Build-Ordner (Modul Projekte), Orte ohne Beleg.
 
 [[rule]]
 id = "helm-cache"
@@ -18,7 +18,7 @@ area = "developer"
 risk = "safe"
 what = ["Heruntergeladene Hook-Umgebungen je Repo-Revision", "Downloaded hook environments per repo revision"]
 after = ["Der nächste Commit baut sie neu.", "The next commit builds them again."]
-linux = ["~/.cache/pre-commit"]
+linux = ["$XDG_CACHE_HOME/pre-commit"]
 env = ["PRE_COMMIT_HOME"]
 source = "https://pre-commit.com/"
 
@@ -33,11 +33,34 @@ env = ["TF_PLUGIN_CACHE_DIR"]
 source = "https://developer.hashicorp.com/terraform/cli/config/config-file"
 
 [[rule]]
-id = "docker-build-cache"
-title = "Docker build cache"
+id = "ansible-tmp"
+title = "Ansible Zwischenablage"
 area = "developer"
 risk = "safe"
-what = ["Ungenutzter Docker-Build-Cache", "Unused Docker build cache"]
-after = ["Der nächste Build baut die Schichten neu.", "The next build rebuilds the layers."]
-command = ["docker", "builder", "prune", "--force"]
-source = "https://docs.docker.com/engine/manage-resources/pruning/"
+what = ["Temporäre Dateien von Ansible-Läufen", "Temporary files of Ansible runs"]
+after = ["Ansible legt sie bei Bedarf neu an.", "Ansible creates them again when needed."]
+linux = ["~/.ansible/tmp"]
+env = ["ANSIBLE_LOCAL_TEMP"]
+source = "https://docs.ansible.com/ansible/latest/reference_appendices/config.html"
+
+[[rule]]
+id = "vagrant-boxes"
+title = "Vagrant Boxen"
+area = "developer"
+risk = "costs"
+what = ["Heruntergeladene Basis-Images für Vagrant-VMs", "Downloaded base images for Vagrant VMs"]
+after = ["Der nächste vagrant up lädt das Image erneut herunter.", "The next vagrant up downloads the image again."]
+windows = ["%USERPROFILE%/.vagrant.d/boxes"]
+linux = ["~/.vagrant.d/boxes"]
+env = ["VAGRANT_HOME/boxes"]
+source = "https://developer.hashicorp.com/vagrant/docs/other/environmental-variables"
+
+[[rule]]
+id = "packer-cache"
+title = "Packer Cache"
+area = "developer"
+risk = "costs"
+what = ["Heruntergeladene Basis-ISOs und Plugins für Packer", "Downloaded base ISOs and plugins for Packer"]
+after = ["Der nächste Packer-Build lädt sie erneut herunter.", "The next Packer build downloads them again."]
+env = ["PACKER_CACHE_DIR"]
+source = "https://developer.hashicorp.com/packer/docs/configure"

@@ -3,13 +3,21 @@
 
 Standard library only. Usage: python tools/check_rules.py [rules-folder]
 Exit code 1 on any problem.
+
+Winapp2 helpers:
+  --classes            classify every FileKey and RegKey part, print JSON (last line)
+  --batches <folder>   write stapel-NN.json, 150 entries each, for review
+  --merge <folder>     read urteil-NN.json and write rules/winapp2/overrides.toml
 """
 
 import getpass
+import hashlib
+import json
 import os
 import re
 import sys
 import tomllib
+from collections import Counter
 from pathlib import Path
 
 AREAS = {"programs", "system", "developer", "traces"}
@@ -45,6 +53,17 @@ USER_LIBRARIES = re.compile(
     r"onedrive|dokumente|bilder|musik)(/|$)")
 PROGRAM_TREES = ("%programfiles", "%windir%/system32", "%windir%/syswow64",
                  "%windir%/winsxs")
+# Exceptions, each with its reason. Only these exact folders may pass.
+# Unreal writes only logs and crash reports into a project's Saved folder; the
+# project lives in Documents, so this is the one library path we accept.
+UNREAL_LOG_FOLDERS = re.compile(
+    r"^%userprofile%/documents/unreal projects/\*/saved/(logs|crashes)$")
+# Steam keeps these two caches inside its install folder by design (winapp2 lists
+# them there). Only these two folders pass, never the install folder itself.
+STEAM_CACHE_FOLDERS = {
+    "%programfiles(x86)%/steam/steamapps/shadercache",
+    "%programfiles(x86)%/steam/appcache/httpcache",
+}
 TEMP_ROOTS = {"%temp%", "%temp%/*", "%tmp%", "%tmp%/*",
               "%windir%/temp", "%windir%/temp/*"}
 PRIVATE = re.compile(r"[A-Za-z]:[\\/]+Users[\\/](?!%|Public|Default|All Users)")
@@ -73,9 +92,9 @@ def check_place(path, table, entry, place, value):
     if re.match(r"^[a-z]:$", base) or base in ROOTS:
         if table != "generic" or base not in ROOTS or n != base + "/*":
             err(path, where + " is a drive or profile root, not a cache")
-    if USER_LIBRARIES.match(base):
+    if USER_LIBRARIES.match(base) and not UNREAL_LOG_FOLDERS.match(base):
         err(path, where + " is a user library (documents, pictures, ...)")
-    if base.startswith(PROGRAM_TREES):
+    if base.startswith(PROGRAM_TREES) and base not in STEAM_CACHE_FOLDERS:
         err(path, where + " points into program or system folders")
     if base in TEMP_ROOTS and table != "generic":
         if not isinstance(entry.get("min_age_days"), int) or entry["min_age_days"] < 1:
@@ -166,7 +185,221 @@ def check_text(path, rel):
         err(rel, "contains a private path or project name")
 
 
+WINAPP = Path(__file__).resolve().parent.parent / "rules" / "winapp2"
+BATCH = 150
+KEY_LINE = re.compile(r"(FileKey|RegKey)(\d+)$")
+
+
+def read_ini(path=None):
+    """Return the winapp2 entries: name, comment-free lines, keys, detect lines."""
+    entries = []
+    cur = None
+    text = (path or WINAPP / "winapp2.ini").read_text(encoding="utf-8", errors="replace")
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(";"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            cur = {"name": line[1:-1], "lines": [], "keys": [], "detect": []}
+            entries.append(cur)
+            continue
+        key, sep, value = line.partition("=")
+        if cur is None or not sep:
+            continue
+        cur["lines"].append(line)
+        match = KEY_LINE.match(key)
+        if match:
+            cur["keys"].append((match.group(1), int(match.group(2)), value))
+        elif key.startswith("Detect"):
+            cur["detect"].append(value)
+    return entries
+
+
+def fingerprint(entry):
+    """First 16 hex digits of SHA-256 over the name and the entry's lines (see bauplan.md)."""
+    text = "\n".join([entry["name"], *entry["lines"]])
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def parts(entry):
+    """Split each key into parts: FileKey per pattern, RegKey per value name."""
+    for art, nr, value in entry["keys"]:
+        if art == "FileKey":
+            fields = value.split("|")
+            path = fields[0]
+            patterns = fields[1].split(";") if len(fields) > 1 and fields[1] else ["*"]
+            for pattern in patterns:
+                yield art, nr, path, pattern
+        else:
+            path, _, names = value.partition("|")
+            for name in names.split(";") if names else [""]:
+                yield art, nr, path, name
+
+
+def glob_alternatives(globs):
+    """Compile '*' globs against lower-case 'path|pattern' text, slash-normalised."""
+    if not globs:
+        return None
+    alternatives = []
+    for glob in globs:
+        pieces = glob.lower().replace("\\", "/").split("*")
+        alternatives.append("(?:" + ".*".join(re.escape(p) for p in pieces) + ")")
+    return re.compile("|".join(alternatives), re.S)
+
+
+def load_classes():
+    data = tomllib.loads((WINAPP / "classes.toml").read_text(encoding="utf-8"))
+    classes = []
+    for index, cls in enumerate(data.get("class", []), 1):
+        classes.append({
+            "id": f"{index:02d} {cls['what'][0]}",
+            "raw": cls["match"],
+            "match": glob_alternatives(cls["match"]),
+            "not": glob_alternatives(cls.get("not", [])),
+            "risk": cls["risk"],
+        })
+    return classes
+
+
+def classify(text, classes):
+    """First class that matches and is not excluded by 'not' wins."""
+    for cls in classes:
+        if cls["match"].fullmatch(text) and not (cls["not"] and cls["not"].fullmatch(text)):
+            return cls
+    return None
+
+
+def classified(entries, classes):
+    """Yield (entry, art, nr, path, pattern, class) for every part."""
+    for entry in entries:
+        for art, nr, path, pattern in parts(entry):
+            text = f"{path}|{pattern}".lower().replace("\\", "/")
+            yield entry, art, nr, path, pattern, classify(text, classes)
+
+
+def classes_report():
+    classes = load_classes()
+    total = 0
+    sonst = 0
+    counts = Counter()
+    for _, _, _, _, _, cls in classified(read_ini(), classes):
+        total += 1
+        # "Sonstiges" is the catch-all class (match "*") or a part no class matched.
+        if cls is None or cls["raw"] == ["*"]:
+            sonst += 1
+        if cls is not None:
+            counts[cls["id"]] += 1
+    share = round(100 * sonst / total, 1) if total else 0.0
+    print(json.dumps({"schluessel": total, "sonstiges": sonst, "anteil": share,
+                      "je_klasse": dict(counts)}))
+    return 0
+
+
+def write_batches(folder):
+    classes = load_classes()
+    entries = [e for e in read_ini() if e["keys"]]
+    folder.mkdir(parents=True, exist_ok=True)
+    rows = {}
+    for entry, art, nr, path, pattern, cls in classified(entries, classes):
+        rows.setdefault(entry["name"], []).append({
+            "nr": nr, "art": art, "pfad": path, "muster": pattern,
+            "klasse": cls["id"] if cls else "(nicht eingestuft)",
+            "risiko": cls["risk"] if cls else "touchy",
+        })
+    batches = [entries[i:i + BATCH] for i in range(0, len(entries), BATCH)]
+    width = max(2, len(str(len(batches))))
+    for number, chunk in enumerate(batches, 1):
+        out = [{"name": e["name"], "app": e["detect"], "schluessel": rows[e["name"]]}
+               for e in chunk]
+        target = folder / f"stapel-{number:0{width}d}.json"
+        target.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"{len(entries)} entries in {len(batches)} batches")
+    return 0
+
+
+def plain(text):
+    """One line, no dashes, so the rules check passes."""
+    return " ".join(str(text).split()).replace("\u2014", ",").replace("\u2013", ",")
+
+
+def add_skips(lines, skips, old):
+    known = set(old.get("skip", []))
+    fresh = [(n, g) for n, g in skips.items() if n not in known]
+    if not fresh:
+        return lines
+    start = next(i for i, line in enumerate(lines) if re.match(r"skip\s*=\s*\[", line))
+    end = next(i for i in range(start, len(lines)) if lines[i].strip() == "]")
+    added = [f"  {json.dumps(n, ensure_ascii=False)},  # {plain(g)}" for n, g in fresh]
+    return lines[:end] + added + lines[end:]
+
+
+def set_values(lines, name, values, grund=None):
+    """Set key = value in the [rule."name"] section, creating the section if needed."""
+    header = f"[rule.{json.dumps(name, ensure_ascii=False)}]"
+    note = f"  # {plain(grund)}" if grund else ""
+    start = next((i for i, line in enumerate(lines) if line.strip() == header), None)
+    if start is None:
+        return lines + ["", header] + [f"{k} = {v}{note}" for k, v in values.items()]
+    end = next((j for j in range(start + 1, len(lines)) if lines[j].startswith("[")), len(lines))
+    for key, literal in values.items():
+        at = next((j for j in range(start + 1, end)
+                   if lines[j].partition("=")[0].strip() == key), None)
+        if at is not None:
+            lines[at] = f"{key} = {literal}{note}"
+        else:
+            lines.insert(start + 1, f"{key} = {literal}{note}")
+            end += 1
+    return lines
+
+
+def merge(folder):
+    entries = {e["name"]: e for e in read_ini()}
+    overrides = WINAPP / "overrides.toml"
+    text = overrides.read_text(encoding="utf-8") if overrides.exists() else ""
+    old = tomllib.loads(text)
+    stamps, risks, skips = {}, {}, {}
+    for urteil in sorted(folder.glob("urteil-*.json")):
+        number = urteil.stem.split("-", 1)[1]
+        batch = json.loads((folder / f"stapel-{number}.json").read_text(encoding="utf-8"))
+        names = {b["name"] for b in batch}
+        verdict = json.loads(urteil.read_text(encoding="utf-8"))
+        weg = {w["name"]: w["grund"] for w in verdict.get("weglassen", [])}
+        heikel = {h["name"]: h for h in verdict.get("heikel", [])}
+        for name in set(weg) | set(heikel):
+            if name not in names:
+                print(f"ERROR {urteil.name}: '{name}' is not in stapel-{number}.json")
+                return 1
+        for name in names:
+            if name in weg:
+                skips[name] = weg[name]
+            elif name in heikel:
+                nrs = ", ".join(str(n) for n in heikel[name].get("schluessel", []))
+                risks[name] = f"{heikel[name]['grund']} (Schlüssel {nrs})"
+            elif name in entries:
+                stamps[name] = fingerprint(entries[name])
+            else:
+                print(f"ERROR {urteil.name}: '{name}' is not in winapp2.ini")
+                return 1
+    lines = text.splitlines()
+    lines = add_skips(lines, skips, old)
+    for name, grund in risks.items():
+        lines = set_values(lines, name, {"risk": '"touchy"'}, grund)
+    for name, fp in stamps.items():
+        lines = set_values(lines, name, {"reviewed": f'"{fp}"'})
+    new = "\n".join(lines) + "\n"
+    tomllib.loads(new)  # refuse to write broken TOML
+    overrides.write_text(new, encoding="utf-8")
+    print(f"skip {len(skips)}, touchy {len(risks)}, reviewed {len(stamps)}")
+    return 0
+
+
 def main():
+    if sys.argv[1:2] == ["--classes"]:
+        return classes_report()
+    if sys.argv[1:2] == ["--batches"] and len(sys.argv) == 3:
+        return write_batches(Path(sys.argv[2]))
+    if sys.argv[1:2] == ["--merge"] and len(sys.argv) == 3:
+        return merge(Path(sys.argv[2]))
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent / "rules"
     if not root.is_dir():
         print(f"no rules folder: {root}")

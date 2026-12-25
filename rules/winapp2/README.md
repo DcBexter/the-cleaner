@@ -52,9 +52,9 @@ Sicherungen), ist nie "safe". Verläufe, zuletzt geöffnet und Cookies sind "tra
 
 ## Stand der Einstufung / Status
 
-Gemessen am Stand 261121 mit dem Prüfskript (nicht im Repo) über 21.361 Teile:
+Gemessen am Stand 261121 mit `python tools/check_rules.py --classes` über 21.361 Teile:
 
-- Klassen: Anteil "Sonstiges" rund 12,1 % aller Teile (2.579 von 21.361).
+- Klassen: Anteil "Sonstiges" rund 8,0 % aller Teile (1.711 von 21.361, vorher 12,1 %).
   Ziel war unter 3 %. Das ist noch nicht erreicht. Der Rest sind meist Einzelfälle
   einzelner Programme und Registerwerte mit Einstellungen.
   Nachgeschärft: Verlauf ist eine eigene Klasse (touchy), Zählerwerte nur noch in

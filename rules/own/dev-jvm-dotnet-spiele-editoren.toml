@@ -124,3 +124,18 @@ windows = ["%LOCALAPPDATA%/vcpkg/archives"]
 linux = ["~/.cache/vcpkg/archives"]
 env = ["VCPKG_DEFAULT_BINARY_CACHE"]
 source = "https://learn.microsoft.com/en-us/vcpkg/users/binarycaching"
+
+[[rule]]
+id = "nuget-temp"
+title = "NuGet Arbeitsordner"
+area = "developer"
+risk = "safe"
+what = ["Arbeitsordner von NuGet für Installation und Restore", "NuGet working folder for installs and restores"]
+after = ["NuGet legt ihn beim nächsten Restore neu an.", "NuGet creates it again on the next restore."]
+windows = ["%TEMP%/NuGetScratch"]
+linux = ["/tmp/NuGetScratch*"]
+env = ["NUGET_SCRATCH"]
+min_age_days = 1
+busy = ["dotnet"]
+command = ["dotnet", "nuget", "locals", "temp", "--clear"]
+source = "https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders"

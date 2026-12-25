@@ -95,7 +95,7 @@ after = ["Unity importiert die Assets beim nächsten Öffnen neu.", "Unity impor
 [[project]]
 title = "Unreal Engine"
 marker = ["*.uproject"]
-folders = ["Intermediate", "DerivedDataCache", "Saved/Logs"]
+folders = ["Intermediate", "DerivedDataCache", "Binaries", "Saved/Logs"]
 risk = "costs"
 after = ["Die Engine erzeugt die Ordner beim nächsten Build neu.", "The engine creates the folders again on the next build."]
 
@@ -209,7 +209,7 @@ after = ["Die Umgebung muss neu eingerichtet werden.", "The environment must be 
 [[project]]
 title = "tox"
 marker = ["tox.ini"]
-folders = [".tox"]
+folders = [".tox", ".nox"]
 risk = "costs"
 after = ["tox baut die Umgebungen beim nächsten Lauf neu.", "tox rebuilds the environments on the next run."]
 
@@ -226,3 +226,38 @@ marker = ["pyproject.toml"]
 folders = ["**/__pycache__"]
 risk = "safe"
 after = ["Python legt die Dateien beim nächsten Import neu an.", "Python creates the files again on the next import."]
+
+[[project]]
+title = "Serverless Framework"
+marker = ["serverless.yml"]
+folders = [".serverless"]
+risk = "safe"
+after = ["Der nächste Deploy erzeugt den Ordner neu.", "The next deploy creates the folder again."]
+
+[[project]]
+title = "SonarScanner"
+marker = ["sonar-project.properties"]
+folders = [".scannerwork"]
+risk = "safe"
+after = ["Der nächste Scan baut den Ordner neu.", "The next scan creates the folder again."]
+
+[[project]]
+title = "Meson"
+marker = ["meson.build"]
+folders = ["builddir"]
+risk = "costs"
+after = ["meson setup legt das Build-Verzeichnis neu an.", "meson setup creates the build directory again."]
+
+[[project]]
+title = "vcpkg (Zwischenstand)"
+marker = [".vcpkg-root"]
+folders = ["buildtrees", "packages", "downloads"]
+risk = "costs"
+after = ["vcpkg baut die Pakete neu; installierte Bibliotheken bleiben.", "vcpkg builds the packages again; installed libraries stay."]
+
+[[project]]
+title = "node_modules"
+marker = ["package.json"]
+folders = ["node_modules"]
+risk = "costs"
+after = ["npm install lädt die Pakete neu.", "npm install loads the packages again."]

@@ -10,7 +10,7 @@ risk = "safe"
 what = ["Vorschaubilder des Dateimanagers", "Preview images of the file manager"]
 after = ["Die Vorschaubilder entstehen beim nächsten Öffnen neu.", "The previews are made again when you open a folder."]
 linux = ["$XDG_CACHE_HOME/thumbnails"]
-source = "http://specifications.freedesktop.org/thumbnail/latest/directory.html"
+source = "https://specifications.freedesktop.org/thumbnail/latest/directory.html"
 
 [[rule]]
 id = "linux-mesa-shader-cache"
@@ -92,3 +92,53 @@ what = ["Vorab übersetzte Shader der Steam-Spiele unter Linux", "Pre-compiled s
 after = ["Die Spiele bauen die Shader neu. Das kann beim ersten Start ruckeln.", "The games build the shaders again. The first start can stutter."]
 linux = ["~/.local/share/Steam/steamapps/shadercache"]
 source = "https://steamcommunity.com/app/1203620/discussions/0/4142816460200636027"
+
+[[rule]]
+id = "linux-spotify-cache"
+title = "Spotify-Zwischenspeicher"
+area = "programs"
+risk = "costs"
+what = ["Zwischenspeicher von Spotify, auch offline gespeicherte Lieder", "Spotify cache, including songs saved for offline use"]
+after = ["Offline gespeicherte Lieder müssen neu geladen werden.", "Songs saved for offline use must be downloaded again."]
+linux = ["~/.cache/spotify"]
+source = "https://community.spotify.com/t5/Desktop-Linux/Default-location-of-cache-in-Linux/td-p/1501756"
+
+[[rule]]
+id = "linux-lutris-cache"
+title = "Lutris-Zwischenspeicher"
+area = "programs"
+risk = "costs"
+what = ["Installationsskripte, Downloads und Protokoll von Lutris", "Installer scripts, downloads and log of Lutris"]
+after = ["Lutris lädt Installationsdaten bei Bedarf neu.", "Lutris downloads installer data again when needed."]
+linux = ["~/.cache/lutris"]
+source = "https://forums.lutris.net/t/rockstar-launcher-installation-doesnt-work-i-cant-find-the-installation-logs/7371"
+
+[[rule]]
+id = "linux-bottles-temps"
+title = "Bottles: temporäre Dateien"
+area = "programs"
+risk = "costs"
+what = ["Temporäre Dateien von Bottles beim Einrichten", "Temporary files of Bottles during setup"]
+after = ["Bottles legt sie bei der nächsten Einrichtung neu an. Laufende Installationen brechen ab.", "Bottles creates them again at the next setup. Running installs stop."]
+linux = ["~/.local/share/bottles/temps"]
+source = "https://docs.usebottles.com/flatpak/migrate-bottles-to-flatpak"
+
+[[rule]]
+id = "linux-thunderbird-cache"
+title = "Thunderbird-Cache"
+area = "programs"
+risk = "safe"
+what = ["Zwischenspeicher von Thunderbird", "Cache of Thunderbird"]
+after = ["Thunderbird baut ihn beim nächsten Start neu auf.", "Thunderbird rebuilds it at the next start."]
+linux = ["~/.cache/thunderbird"]
+source = "https://sources.debian.org/src/bleachbit/5.0.2-1/cleaners/thunderbird.xml"
+
+[[rule]]
+id = "linux-baloo-index"
+title = "KDE-Suchindex (Baloo)"
+area = "programs"
+risk = "costs"
+what = ["Suchindex der Dateisuche in KDE", "Search index of the file search in KDE"]
+after = ["Die Dateisuche baut den Index neu auf. Das dauert und braucht Rechenzeit.", "The file search builds the index again. This takes time and CPU."]
+linux = ["~/.local/share/baloo"]
+source = "https://discuss.kde.org/t/cannot-properly-use-baloo/25665"
