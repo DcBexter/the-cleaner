@@ -153,6 +153,14 @@ fn search(host: &Host, folders: &[Folder], home: Option<&str>) -> Vec<Hit> {
     }
     gone.extend(starters);
 
+    // Debian leaves these links on purpose when a package is removed but not purged. They say whether the service was
+    // on, and purging takes them along, see `leftovers::settings`.
+    let of_debian = |unit: &str| {
+        let notes = ["deb-systemd-helper-enabled", "deb-systemd-user-helper-enabled"];
+        notes.iter().any(|folder| host.is_there(&format!("/var/lib/systemd/{folder}/{unit}.dsh-also")))
+    };
+    links.retain(|link| !of_debian(&link.name));
+    wants.retain(|link| !of_debian(&link.name));
     for link in links {
         // An alias: systemd takes the name at its end and looks for that unit in all folders.
         let Some(target) = host.link(&link.path) else { continue };

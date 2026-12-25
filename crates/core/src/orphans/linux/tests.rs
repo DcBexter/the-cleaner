@@ -220,6 +220,9 @@ fn links_to_units_count_by_their_name() {
     linux.link(&format!("{system}/alias.service"), "/lib/systemd/system/fine.service");
     linux.link(&format!("{system}/linked.service"), "/opt/project/linked.service");
     linux.link(&format!("{system}/masked.service"), "/dev/null");
+    // A removed package of Debian whose settings are still there
+    linux.link(&format!("{system}/a.target.wants/removed.service"), "/usr/lib/systemd/system/removed.service");
+    linux.file("/var/lib/systemd/deb-systemd-helper-enabled/removed.service.dsh-also", "");
     assert_eq!(linux.names("orphan:unit-links:all"), ["dead.service", "linked.service"]);
     assert_eq!(linux.names("orphan:units:all"), ["gone.service", "gone.service"], "the unit and what switches it on");
 }

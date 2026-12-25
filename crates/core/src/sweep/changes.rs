@@ -62,7 +62,7 @@ pub(super) fn apply_all(list: &[Change], mut save: impl FnMut(&Change, &Before) 
 fn look(change: &Change) -> Result<Before, Text> {
     match change {
         Change::MoveFile { from, to } => {
-            if !is_plain_file(from) {
+            if !fs::symlink_metadata(from).is_ok_and(|meta| !meta.is_dir()) {
                 return Err(moved_on());
             }
             // A target that is there would be replaced, and undoing could not bring it back.
@@ -117,7 +117,10 @@ fn look(change: &Change) -> Result<Before, Text> {
 
 fn make(change: &Change) -> Result<(), Text> {
     match change {
-        Change::MoveFile { from, to } => fs::rename(from, to).map_err(|e| failed(&e)),
+        Change::MoveFile { from, to } => {
+            let folder = to.parent().unwrap_or(to);
+            fs::create_dir_all(folder).and_then(|()| fs::rename(from, to)).map_err(|e| failed(&e))
+        }
         Change::WriteText { path, after, .. } => fs::write(path, after).map_err(|e| failed(&e)),
         Change::RegSet { key, name, after, .. } => registry::set_value(key, name, after),
         Change::RegValue { key, name } => registry::delete_value(key, name),

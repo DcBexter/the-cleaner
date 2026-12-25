@@ -160,6 +160,8 @@ fn system_orphans_of_the_computer_come_back() {
     call("/usr/bin/dpkg-deb", &["--build", package.to_str().unwrap(), file.to_str().unwrap()]);
     call("/usr/bin/dpkg", &["--install", file.to_str().unwrap()]);
 
+    // On the runners everybody may write there, and then root changes nothing.
+    call("/usr/bin/chmod", &["go-w", "/usr", "/usr/share", "/usr/share/applications"]);
     let system = PathBuf::from("/etc/systemd/system");
     let link = "-> /usr/lib/systemd/system/the-cleaner-test-dead.service".to_owned();
     there_and_back(
