@@ -12,6 +12,8 @@ publish = false
 rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", branch = "dateikern", features = ["files"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# SQLite für Verlauf, Cookies und Formulardaten der Browser. Mit „bundled“ bringt es seine eigene Bibliothek mit, auf jedem System gleich.
+rusqlite = { version = "0.37", features = ["bundled"] }
 
 # Unter Linux: Prozessgruppe beenden (killpg), sonst bleiben Enkelprozesse laufen. Nur dieses eine Aufruf.
 [target.'cfg(unix)'.dependencies]
@@ -23,5 +25,3 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", 
 
 [dev-dependencies]
 tempfile = "3"
-# SQLite für den Browser-Verlauf. Mit „bundled“ bringt es seine eigene Bibliothek mit, auf jedem System gleich.
-rusqlite = { version = "0.37", features = ["bundled"] }

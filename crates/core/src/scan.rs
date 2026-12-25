@@ -15,12 +15,17 @@ pub type Source = fn(&Context, &(dyn Fn(Finding) + Sync));
 
 /// Die Gruppen laufen nacheinander, eine Gruppe gleichzeitig. Eigene Regeln zuerst, damit sie vor winapp2 gewinnen.
 const GROUPS: &[&[Source]] =
-    &[&[rules::find], &[browsers::find, system::find, orphans::find, dev::find, background::find, programs::find]];
+    &[&[rules::find], &[system::find, orphans::find, dev::find, background::find, programs::find]];
+
+/// Die Browser brauchen die Behaltenliste und laufen deshalb nicht über `Source`, sondern mit der zweiten Gruppe.
+const BROWSER_GROUP: usize = 1;
 
 /// Welche Bereiche gefragt sind. Leer heißt alle.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wanted {
     pub areas: Vec<Area>,
+    /// Seiten, deren Cookies bleiben. Leer heißt: alle Cookies gehen.
+    pub keep: browsers::Keep,
 }
 
 impl Wanted {
@@ -82,13 +87,23 @@ pub fn scan(cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(
             found(finding);
         }
     };
-    for group in GROUPS {
+    for (index, group) in GROUPS.iter().enumerate() {
         thread::scope(|scope| {
             for source in group.iter() {
                 let emit = &emit;
                 scope.spawn(move || {
                     if !progress.cancelled() {
                         run_source(*source, cx, emit);
+                    }
+                });
+            }
+            if index == BROWSER_GROUP {
+                let emit = &emit;
+                scope.spawn(move || {
+                    if !progress.cancelled() {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            browsers::find(cx, &wanted.keep, emit)
+                        }));
                     }
                 });
             }
@@ -147,7 +162,7 @@ mod tests {
     #[test]
     fn wanted_all_or_listed() {
         assert!(Wanted::all().has(Area::Traces));
-        let only = Wanted { areas: vec![Area::System] };
+        let only = Wanted { areas: vec![Area::System], ..Wanted::default() };
         assert!(only.has(Area::System) && !only.has(Area::Traces));
     }
 }

@@ -2,9 +2,10 @@
 //! was Adminrechte braucht, kommt als offen zurück. Der Quelltext-Test in `tests/guard.rs` wacht darüber.
 
 mod files;
+mod rows;
 
 use crate::context;
-use crate::finding::{Change, Done, Finding, Fixed, Open, Plan, Report};
+use crate::finding::{Change, Done, Finding, Fixed, Open, Plan, Report, Rows};
 use crate::journal::{self, Entry, Journal};
 use crate::progress::Progress;
 use crate::run::{self, Limits};
@@ -78,6 +79,16 @@ fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, pr
             Outcome::stuck(t("Registry-Einträge sind noch nicht eingebaut", "Registry entries are not built yet"))
         }
         Plan::Changes(list) => changes(list, journal, run, backups),
+        Plan::Rows(rows) => {
+            // Zwischen Scan und Aufräumen kann der Browser gestartet sein. Dann fehlen seine offenen Daten in der Sicherung.
+            if crate::browsers::running_now(&finding.id) {
+                return Outcome::stuck(t(
+                    "Der Browser läuft jetzt, nichts geändert",
+                    "The browser is running now, nothing changed",
+                ));
+            }
+            rows::clean(rows, journal, run, backups)
+        }
     }
 }
 
@@ -163,6 +174,7 @@ fn first_path(finding: &Finding) -> String {
             Change::MoveFile { from, .. } => from.display().to_string(),
             Change::WriteText { path, .. } => path.display().to_string(),
         }),
+        Plan::Rows(Rows::Clear { db, .. } | Rows::Unkept { db, .. }) => Some(db.display().to_string()),
         _ => None,
     }
     .unwrap_or_default()

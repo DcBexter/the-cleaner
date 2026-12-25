@@ -72,6 +72,15 @@ pub enum Change {
     WriteText { path: PathBuf, after: String },
 }
 
+/// Zeilen in einer SQLite-Datei. `sweep` sichert die ganze Datei, bevor es löscht.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Rows {
+    /// Alle Zeilen dieser Tabellen weg, etwa der Verlauf. Eine Tabelle, die es nicht gibt, wird übergangen.
+    Clear { db: PathBuf, tables: Vec<&'static str> },
+    /// Nur Zeilen weg, deren Host nicht auf der Liste steht. Die Liste behält Seiten samt Unterseiten.
+    Unkept { db: PathBuf, table: &'static str, column: &'static str, keep: Vec<String> },
+}
+
 /// Was `sweep` ausführt. Von außen nicht zu bauen, nur über die Konstruktoren unten.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(dead_code, reason = "die Quellen bauen die Pläne, sie kommen mit den Regeln")]
@@ -80,6 +89,7 @@ pub(crate) enum Plan {
     Command(Fixed),
     Registry(Vec<RegTarget>),
     Changes(Vec<Change>),
+    Rows(Rows),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
