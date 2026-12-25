@@ -546,6 +546,24 @@ pub(crate) fn rename_fixture(from: &Path, to: &Path) {
     fs::rename(from, to).expect("renamed");
 }
 
+/// Sets when a test file or folder changed last. The flag is for folders on Windows, Linux opens those as they are.
+#[cfg(test)]
+pub(crate) fn date_fixture(path: &Path, time: SystemTime) {
+    #[cfg(windows)]
+    let open =
+        std::os::windows::fs::OpenOptionsExt::custom_flags(OpenOptions::new().write(true), 0x0200_0000).open(path);
+    #[cfg(unix)]
+    let open = File::open(path);
+    open.and_then(|file| file.set_modified(time)).expect("test file");
+}
+
+/// Sets the rights of a test file or folder.
+#[cfg(all(test, unix))]
+pub(crate) fn close_fixture(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("test file");
+}
+
 /// The time now in Unix seconds.
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)

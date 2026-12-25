@@ -152,6 +152,11 @@ fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, pr
         Plan::Files(sets) => files::clean(sets, progress),
         Plan::Command(list) => command::run_all(list, finding.bytes, progress),
         Plan::Rows(list) => rows::clean(list, progress),
+        // Such as a job of cron: the finding explains what to do by hand.
+        Plan::Changes(list) if list.is_empty() => Outcome::stuck(t(
+            "Nur ein Hinweis, hier ändert The Cleaner nichts",
+            "Only a hint, The Cleaner changes nothing here",
+        )),
         Plan::Changes(list) => {
             // Traces are never saved, a copy would be the same trace again.
             let journal = (finding.area != Area::Traces).then_some(journal);

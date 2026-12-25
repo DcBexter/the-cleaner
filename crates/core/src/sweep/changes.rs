@@ -126,7 +126,7 @@ pub(crate) fn if_still(change: Change, missing: impl IntoIterator<Item = PathBuf
     if_still_with(change, missing, Vec::new())
 }
 
-/// The same, and these other keys must be as they are now too, or gone.
+/// The same, and these other keys or files must be as they are now too, or gone.
 pub(crate) fn if_still_with(
     change: Change,
     missing: impl IntoIterator<Item = PathBuf>,
@@ -145,8 +145,14 @@ pub(crate) fn if_still_with(
     })
 }
 
-/// A key with everything below it as a fingerprint, `None` when it is not there.
+/// A key with everything below it, or the text of a file, as a fingerprint. `None` when it is not there.
 fn key_state(key: &str) -> Result<Option<String>, Text> {
+    if Path::new(key).is_absolute() {
+        return match fs::read(key) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            bytes => bytes.map(|bytes| Some(fingerprint(&String::from_utf8_lossy(&bytes)))).map_err(|e| failed(&e)),
+        };
+    }
     let values = |tree: Vec<SavedKey>| tree.into_iter().map(|key| (key.key, key.values)).collect::<Vec<_>>();
     Ok(registry::tree(key)?.map(|tree| fingerprint(&format!("{:?}", values(tree)))))
 }
