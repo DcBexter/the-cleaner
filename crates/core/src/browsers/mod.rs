@@ -662,7 +662,10 @@ fn measure_sets(sets: &[FileSet]) -> (u64, u64) {
 }
 
 fn read_only(db: &Path) -> Option<Connection> {
-    Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()
+    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    // Ein laufender Browser hält die Datei. rusqlite wartet sonst fünf Sekunden je Datenbank.
+    conn.busy_timeout(std::time::Duration::ZERO).ok()?;
+    Some(conn)
 }
 
 fn count_rows(db: &Path, table: &str) -> u64 {

@@ -48,13 +48,33 @@ pub(crate) fn measure_all(sets: Vec<FileSet>) -> Measured {
     all
 }
 
+/// So many folders are walked on the calling thread before the parallel walk takes over.
+const SMALL: usize = 256;
+
 /// Bytes and number of the files the set takes. `set` comes from [`real`].
+///
+/// Most sets are a handful of folders, and many are measured at once. Starting up to 64 threads for each of them, as
+/// `files::walk` does, costs a hundred times more than reading them. So only the large ones go there.
 fn measure(set: &FileSet, now: i64) -> (u64, u64) {
-    if !set.deep {
-        return level(set, &set.folder, now)
-            .iter()
-            .fold((0, 0), |(bytes, count), file| (bytes + file.bytes, count + 1));
+    let (mut bytes, mut count) = (0, 0);
+    let mut folders = vec![set.folder.clone()];
+    let mut seen = 0;
+    while let Some(folder) = folders.pop() {
+        seen += 1;
+        if seen > SMALL {
+            return measure_large(set, now);
+        }
+        let (hits, below) = level(set, &folder, now);
+        bytes += hits.iter().map(|file| file.bytes).sum::<u64>();
+        count += hits.len() as u64;
+        if set.deep {
+            folders.extend(below);
+        }
     }
+    (bytes, count)
+}
+
+fn measure_large(set: &FileSet, now: i64) -> (u64, u64) {
     let (bytes, count) = (AtomicU64::new(0), AtomicU64::new(0));
     files::walk(&set.folder, &|entry: &Entry| {
         if set.accepts(entry, now) {
@@ -151,7 +171,7 @@ fn remove(set: &FileSet, progress: &Progress, now: i64) -> Result<Gone, Text> {
                 "With administrator rights only in folders nobody else can write to",
             ));
         }
-        for file in level(set, &folder, now) {
+        for file in level(set, &folder, now).0 {
             let done = match set.way {
                 Way::ForGood => fs::remove_file(&file.path).is_ok(),
                 Way::Bin => trash::delete(&file.path).is_ok(),
@@ -183,18 +203,24 @@ struct Hit {
     bytes: u64,
 }
 
-/// The files the set takes in this one folder, as they are now. Without starting threads, most sets are this small.
-fn level(set: &FileSet, folder: &Path, now: i64) -> Vec<Hit> {
-    let Ok(entries) = fs::read_dir(folder) else { return Vec::new() };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let meta = entry.metadata().ok()?;
-            let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-            (meta.is_file() && set.takes(&entry.file_name().to_string_lossy(), modified, now))
-                .then(|| Hit { path: entry.path(), bytes: meta.len() })
-        })
-        .collect()
+/// The files the set takes in this one folder, as they are now, and its subfolders. Links are neither.
+fn level(set: &FileSet, folder: &Path, now: i64) -> (Vec<Hit>, Vec<PathBuf>) {
+    let (mut hits, mut below) = (Vec::new(), Vec::new());
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            below.push(entry.path());
+        } else if kind.is_file()
+            && let Ok(meta) = entry.metadata()
+            && let Ok(modified) = meta.modified()
+        {
+            let modified = modified.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+            if set.takes(&entry.file_name().to_string_lossy(), modified, now) {
+                hits.push(Hit { path: entry.path(), bytes: meta.len() });
+            }
+        }
+    }
+    (hits, below)
 }
 
 #[cfg(test)]
@@ -217,9 +243,10 @@ mod tests {
 
     /// Measures, deletes, and checks that both say the same. Then the number of files and the bytes.
     fn both(set: &FileSet, now: i64) -> (u64, u64) {
-        let measured = measure(set, now);
+        let (measured, large) = (measure(set, now), measure_large(set, now));
         let gone = remove(set, &Progress::new(), now).unwrap();
         assert_eq!((gone.bytes, gone.count, gone.left), (measured.0, measured.1, 0), "announced and done differ");
+        assert_eq!(measured, large, "small and large folders are measured differently");
         assert_eq!(measure(set, now), (0, 0));
         (gone.count, gone.bytes)
     }
