@@ -183,7 +183,7 @@ dependencies = [
 [[package]]
 name = "app-settings"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?branch=dateikern#e7d42db2f68339daa0f2bcf45da77a44686ff9a5"
+source = "git+https://github.com/DcBexter/rust-bausteine?branch=main#357c1d3f15f4fce3c3e06efe1e76a7dd15a16fc4"
 dependencies = [
  "serde",
  "serde_json",
@@ -1073,7 +1073,7 @@ dependencies = [
 [[package]]
 name = "egui-app-update"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?branch=dateikern#e7d42db2f68339daa0f2bcf45da77a44686ff9a5"
+source = "git+https://github.com/DcBexter/rust-bausteine?branch=main#357c1d3f15f4fce3c3e06efe1e76a7dd15a16fc4"
 dependencies = [
  "egui",
  "egui-look",
@@ -1087,7 +1087,7 @@ dependencies = [
 [[package]]
 name = "egui-look"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?branch=dateikern#e7d42db2f68339daa0f2bcf45da77a44686ff9a5"
+source = "git+https://github.com/DcBexter/rust-bausteine?branch=main#357c1d3f15f4fce3c3e06efe1e76a7dd15a16fc4"
 dependencies = [
  "egui",
  "egui-phosphor",
@@ -1125,7 +1125,7 @@ dependencies = [
 [[package]]
 name = "egui-window"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?branch=dateikern#e7d42db2f68339daa0f2bcf45da77a44686ff9a5"
+source = "git+https://github.com/DcBexter/rust-bausteine?branch=main#357c1d3f15f4fce3c3e06efe1e76a7dd15a16fc4"
 dependencies = [
  "eframe",
  "wgpu",
@@ -1378,7 +1378,7 @@ dependencies = [
 [[package]]
 name = "files"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?branch=dateikern#e7d42db2f68339daa0f2bcf45da77a44686ff9a5"
+source = "git+https://github.com/DcBexter/rust-bausteine?branch=main#357c1d3f15f4fce3c3e06efe1e76a7dd15a16fc4"
 dependencies = [
  "libc",
  "windows",
@@ -3386,7 +3386,7 @@ dependencies = [
 [[package]]
 name = "rust-bausteine"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?branch=dateikern#e7d42db2f68339daa0f2bcf45da77a44686ff9a5"
+source = "git+https://github.com/DcBexter/rust-bausteine?branch=main#357c1d3f15f4fce3c3e06efe1e76a7dd15a16fc4"
 dependencies = [
  "app-settings",
  "egui-app-update",

@@ -11,6 +11,7 @@ use crate::sweep::tasks::Com;
 use std::fs;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, IPersistFile, IPersistStream, STGM_READ,
@@ -108,7 +109,8 @@ fn check(link: Link, computer: &Computer) -> Option<Hit> {
     let admin = sweep::needs_admin(&link.file);
     let probe = &computer.probe(admin);
     let missing = missing_path(&target(&link.file).ok()??, probe)?;
-    if moved_to(&link.file).is_some_and(|place| probe.look(&place) != Presence::Missing) {
+    // On a busy computer Windows sometimes does not answer in time, and then nobody knows.
+    if moved_to(&link.file).ok()?.is_some_and(|place| probe.look(&place) != Presence::Missing) {
         return None;
     }
     let folder = link.file.parent()?.file_name()?.to_string_lossy();
@@ -155,8 +157,18 @@ fn target(file: &Path) -> Result<Option<String>> {
 
 /// Where the target is now, when somebody renamed or moved it: Windows finds it at a double click, so the shortcut still
 /// works. Only asked for the few that lead nowhere on a drive of this computer. It does not search the disk, asks
-/// nothing and changes nothing.
-fn moved_to(file: &Path) -> Option<String> {
+/// nothing and changes nothing. `Ok(None)` when Windows does not find it either, an error when it ran out of time.
+fn moved_to(file: &Path) -> std::result::Result<Option<String>, TimedOut> {
+    let started = Instant::now();
+    let place = resolved(file);
+    let in_time = started.elapsed() < Duration::from_millis(PATIENCE.into());
+    if place.is_some() || in_time { Ok(place) } else { Err(TimedOut) }
+}
+
+#[derive(Debug)]
+struct TimedOut;
+
+fn resolved(file: &Path) -> Option<String> {
     let flags = (SLR_NO_UI.0 | SLR_NOUPDATE.0 | SLR_NOSEARCH.0) as u32 | PATIENCE << 16;
     // SAFETY: COM runs on this thread. There is no window, and the name lives during the call.
     unsafe {
@@ -246,10 +258,8 @@ mod tests {
         rename_fixture(Path::new(&old), Path::new(&new));
         let _com = Com::of(COINIT_APARTMENTTHREADED);
         let link = format!(r"{root}\Report.lnk");
-        assert_eq!(
-            moved_to(Path::new(&link)).map(|place| place.to_lowercase()),
-            Some(format!(r"{new}\report.txt").to_lowercase())
-        );
+        let place = (0..20).find_map(|_| moved_to(Path::new(&link)).ok()).expect("an answer in time");
+        assert_eq!(place.map(|place| place.to_lowercase()), Some(format!(r"{new}\report.txt").to_lowercase()));
         assert!(found(&root).is_empty(), "a double click still opens it");
     }
 
