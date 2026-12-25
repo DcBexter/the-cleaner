@@ -35,7 +35,7 @@ cleaner-core = { path = "crates/core" }
 eframe = { version = "0.38.1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Aussehen, Einstellungen und Updates, für alle Programme gleich
-rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", branch = "dateikern", features = ["look", "settings", "update", "window", "files"] }
+rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", branch = "main", features = ["look", "settings", "update", "window", "files"] }
 # Terminal, the same as in Platzwart. crossterm comes with it: ratatui::crossterm
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 serde = { version = "1", features = ["derive"] }
