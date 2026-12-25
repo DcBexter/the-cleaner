@@ -111,15 +111,31 @@ pub(crate) fn wildcard(pattern: &str, name: &str) -> bool {
     p[pi..].iter().all(|&c| c == '*')
 }
 
-/// A fixed command from our code or our own rules. Never from winapp2, never through a shell.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A fixed command from our code or our own rules. Never from winapp2, never through a shell. Once started it is never
+/// ended: half an update or half an uninstall is worse than none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fixed {
     /// An absolute path, `run` refuses anything else.
     pub program: PathBuf,
-    /// Every argument on its own.
+    /// Every argument on its own. On Windows those of an interactive program go to it word for word, so its command
+    /// line from the registry stays as it is.
     pub args: Vec<String>,
-    /// For uninstallers: they open their own window, there is no time limit, and we wait for the end.
+    /// For uninstallers: they open their own window, and we wait for the end. They always start without our rights, so
+    /// the finding must not ask for them (`admin`). When the program wants some, Windows itself asks for it.
     pub interactive: bool,
+    /// What has to be gone afterwards. Uninstallers go on in a copy of themselves, so their exit code says nothing.
+    pub gone: Option<Gone>,
+    /// Folders and files that get smaller by it. They are measured before and after, and the difference is what counts
+    /// as freed. Empty: the size of the finding counts.
+    pub frees: Vec<PathBuf>,
+}
+
+/// The proof that a command did its work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Gone {
+    /// A key of the registry, such as the entry in the list of programs
+    Key(String),
+    Path(PathBuf),
 }
 
 /// The data of a registry value: type and bytes as Windows stores them.
@@ -142,11 +158,12 @@ pub enum Start {
 /// A change that can be undone. `sweep` saves the state from before in the journal and only then makes it. When the
 /// state is no longer the one from the search (`before`), nothing happens and the finding stays open.
 ///
-/// Keys are written with a short hive: `HKCU\Software\…`, `HKLM\…`. Which keys may be changed at all is a fixed list in
-/// `sweep::registry`, not a matter of the caller.
+/// Keys are written with a short hive: `HKCU\Software\…`, `HKLM\…`. What may be changed at all is a fixed list in `sweep`,
+/// not a matter of the caller: ask `sweep::possible` before you offer something, among the traces
+/// `sweep::possible_trace`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
-    /// Never replaces a file that is already there.
+    /// Moves a file, or a link itself. Never replaces a file that is already there, and stays on the same drive.
     MoveFile { from: PathBuf, to: PathBuf },
     /// Replaces a text file. `before` is the content from the search, `None` when there was no file.
     WriteText { path: PathBuf, before: Option<String>, after: String },
@@ -158,18 +175,22 @@ pub enum Change {
     RegKey { key: String },
     /// Sets how a service starts, through the service manager.
     Service { name: String, start: Start },
-    /// Removes a service whose program is gone.
+    /// Removes a service whose program is gone. `sweep` looks for the program again, and refuses a service with a
+    /// password of its own, because that cannot be saved.
     ServiceGone { name: String },
     /// Switches a scheduled task on or off. `path` as in the task scheduler: `\Folder\Name`.
     Task { path: String, on: bool },
-    /// Removes a scheduled task whose program is gone.
+    /// Removes a scheduled task whose program is gone, with the same two checks.
     TaskGone { path: String },
-    /// Switches a systemd unit on or off, of the user or of the system.
+    /// Switches a systemd unit on or off, of the user or of the system. One of the user that is on for everybody gets a
+    /// mask of his own, so afterwards systemd calls it `masked`. Such a one goes on again the same way.
     Unit { name: String, user: bool, on: bool },
-    /// One of the others, but only when everything is still as the search saw it, and `missing` is still missing. Made
-    /// by `sweep::if_still`. For everything that depends on what was found: a program may be installed again between
-    /// search and cleaning, and then its entry has to stay.
-    IfStill { change: Box<Change>, seen: String, missing: Option<PathBuf> },
+    /// One of the others, but only when everything is still as the search saw it, and all of `missing` are still missing.
+    /// Made by `sweep::if_still`. For everything that depends on what was found: a program may be installed again between
+    /// search and cleaning, and then its entry has to stay. `keys` are other keys the search went by, such as the class
+    /// that an entry in a menu names, or files, such as the service that a timer starts. Each with its state. They may
+    /// be gone by now, but not be different.
+    IfStill { change: Box<Change>, seen: String, missing: Vec<PathBuf>, keys: Vec<(String, String)> },
 }
 
 impl Change {
@@ -196,10 +217,11 @@ pub(crate) enum Rows {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Plan {
     Files(Vec<FileSet>),
-    /// One after the other, the first failure stops the rest.
+    /// One after the other, the first failure stops the rest. Cancelling works before the next one.
     #[allow(dead_code, reason = "built by the areas regeln, system, programme and entwickler")]
     Command(Vec<Fixed>),
     Rows(Rows),
+    /// Each one whole or not at all. One that is not possible does not hold up the others.
     Changes(Vec<Change>),
 }
 
@@ -228,7 +250,7 @@ pub struct Finding {
     pub source: Option<String>,
     pub bytes: u64,
     pub count: u64,
-    /// The largest first, at most [`MAX_PARTS`]
+    /// Of files the largest first, at most [`MAX_PARTS`]. Of changes all of them, in the same order.
     pub parts: Vec<Part>,
     /// Chosen beforehand: only what is safe, never traces, projects after 14 quiet days, never when `fresh`
     pub ticked: bool,
@@ -242,7 +264,7 @@ pub struct Finding {
     pub(crate) plan: Plan,
 }
 
-/// At most this many examples per finding, so a finding stays small.
+/// At most this many examples of files per finding, so a finding stays small. `count` has the true number.
 pub const MAX_PARTS: usize = 50;
 
 impl Finding {

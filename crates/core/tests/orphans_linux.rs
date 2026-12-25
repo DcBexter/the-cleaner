@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const GONE: &str = "/opt/the-cleaner-test/app";
+const SETTINGS: &str = "orphan:settings:the-cleaner-test";
 
 fn on_a_runner() -> bool {
     std::env::var_os("CLEANER_SYSTEM_TESTS").is_some()
@@ -51,6 +52,11 @@ fn plant(path: &Path, text: &str) {
     }
 }
 
+/// Those for all users have a finding of their own.
+fn id_of(id: &str, path: &Path) -> String {
+    if id.ends_with(":all") { format!("{id}:{}", path.display()) } else { id.to_owned() }
+}
+
 /// Makes the entries, removes them all through their findings, and brings them back exactly as they were. `extra` looks
 /// while everything is planted.
 fn there_and_back(entries: &[(&str, PathBuf, String)], extra: impl Fn(&[Finding])) {
@@ -67,11 +73,15 @@ fn there_and_back(entries: &[(&str, PathBuf, String)], extra: impl Fn(&[Finding]
     assert!(took < Duration::from_millis(1000), "{took:?}");
     for (id, path, _) in entries {
         let name = path.file_name().unwrap().to_str().unwrap().trim_end_matches(".desktop");
-        assert!(names(&found, id).iter().any(|part| part.contains("the-cleaner-test")), "{id} for {name}: {found:#?}");
+        assert!(
+            names(&found, &id_of(id, path)).iter().any(|part| part.contains("the-cleaner-test")),
+            "{id} for {name}: {found:#?}"
+        );
     }
     extra(&found);
 
-    let chosen: Vec<_> = found.into_iter().filter(|finding| entries.iter().any(|(id, ..)| *id == finding.id)).collect();
+    let is_chosen = |finding: &Finding| entries.iter().any(|(id, path, _)| id_of(id, path) == finding.id);
+    let chosen: Vec<_> = found.into_iter().filter(is_chosen).collect();
     let folder = tempfile::tempdir().unwrap();
     let journal = Journal::new(folder.path().to_path_buf(), true);
     let report = sweep(&chosen, &journal, &Progress::new());
@@ -80,8 +90,11 @@ fn there_and_back(entries: &[(&str, PathBuf, String)], extra: impl Fn(&[Finding]
         assert!(!state(path).is_some_and(|now| now.contains("the-cleaner-test")), "{}", path.display());
     }
     let again = find();
-    for (id, ..) in entries {
-        assert!(!names(&again, id).iter().any(|part| part.contains("the-cleaner-test")), "{id} is still found");
+    for (id, path, _) in entries {
+        assert!(
+            !names(&again, &id_of(id, path)).iter().any(|part| part.contains("the-cleaner-test")),
+            "{id} is still found"
+        );
     }
     let undone = journal.undo(report.run);
     assert!(undone.open.is_empty(), "{undone:#?}");
@@ -189,14 +202,13 @@ fn system_orphans_of_the_computer_come_back() {
         ],
         |found| {
             assert!(found.iter().all(|finding| finding.parts.iter().all(|part| !part.name.contains("owned"))));
-            assert!(names(found, "orphan:settings").iter().all(|name| name != "the-cleaner-test"));
+            assert!(found.iter().all(|finding| finding.id != SETTINGS));
         },
     );
 
     call("/usr/bin/dpkg", &["--remove", "the-cleaner-test"]);
-    let only_ours = |found: Vec<Finding>| found.into_iter().find(|finding| finding.id == "orphan:settings");
+    let only_ours = |found: Vec<Finding>| found.into_iter().find(|finding| finding.id == SETTINGS);
     let settings = only_ours(find()).expect("settings of a removed package");
-    assert!(settings.parts.iter().any(|part| part.name == "the-cleaner-test"));
     let report = sweep(&[settings], &Journal::new(packages.path().join("log"), true), &Progress::new());
     assert!(report.open.is_empty(), "{report:#?}");
     assert!(!Path::new("/etc/the-cleaner-test.conf").exists());

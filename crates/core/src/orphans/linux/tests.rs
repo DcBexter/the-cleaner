@@ -2,11 +2,11 @@
 
 use super::host::Host;
 use super::search;
-use crate::context::{self, Context};
-use crate::finding::{Change, Finding, Plan};
+use crate::context::Context;
+use crate::finding::{Change, Finding, Part, Plan};
 use crate::journal::{self, Journal};
 use crate::progress::Progress;
-use crate::sweep::sweep;
+use crate::sweep::{rights, sweep};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -59,7 +59,7 @@ impl Linux {
     fn bare(vars: &[(&str, &str)]) -> Self {
         let all = [VARS.as_slice(), vars].concat();
         let linux = Self {
-            dir: tempfile::tempdir().unwrap(),
+            dir: rights::test_dir(),
             cx: Context::fake(&all, &[]),
             answers: vec![("/usr/bin/dpkg-query", "dpkg: /usr/bin/dpkg-query\n".into())],
             calls: Mutex::default(),
@@ -135,10 +135,16 @@ impl Linux {
         found
     }
 
+    /// The parts of the finding with this ID. One that ends with `:all` stands for all that begin with it.
+    fn parts(&self, id: &str) -> Vec<Part> {
+        let all = format!("{id}:");
+        let fits = |finding: &Finding| finding.id == id || (id.ends_with(":all") && finding.id.starts_with(&all));
+        self.find().into_iter().filter(fits).flat_map(|finding| finding.parts).collect()
+    }
+
     /// What comes after " -> " in the finding with this ID, without the path that tells two of them apart.
     fn missing(&self, id: &str) -> Vec<String> {
-        let found = self.find();
-        let parts = found.iter().filter(|finding| finding.id == id).flat_map(|finding| &finding.parts);
+        let parts = self.parts(id).into_iter();
         let mut names: Vec<_> =
             parts.map(|part| part.name.split(" -> ").nth(1).unwrap().split(" (").next().unwrap().to_owned()).collect();
         names.sort_unstable();
@@ -147,9 +153,10 @@ impl Linux {
 
     /// The names in the finding with this ID, without what comes after " -> ".
     fn names(&self, id: &str) -> Vec<String> {
-        let found = self.find();
-        let parts = found.iter().filter(|finding| finding.id == id).flat_map(|finding| &finding.parts);
-        parts.map(|part| part.name.split(" -> ").next().unwrap().to_owned()).collect()
+        let mut names: Vec<_> =
+            self.parts(id).iter().map(|part| part.name.split(" -> ").next().unwrap().to_owned()).collect();
+        names.sort_unstable();
+        names
     }
 
     /// Removes a finding, looks at it, and brings everything back.
@@ -158,11 +165,7 @@ impl Linux {
         let before = state();
         let found: Vec<_> = self.find().into_iter().filter(|finding| finding.id == id).collect();
         assert_eq!(found.len(), 1, "{id}");
-        if context::is_elevated() {
-            // Then only folders of the administrators may change. The system test does that.
-            return;
-        }
-        let journal = Journal::new(self.at("/journal"), true);
+        let journal = Journal::at(self.at("/journal"), true);
         let report = sweep(&found, &journal, &Progress::new());
         assert!(report.open.is_empty() && report.done.len() == 1, "{report:?}");
         check(state().as_deref());
@@ -242,8 +245,10 @@ fn units_without_a_program_are_found() {
     ];
     assert_eq!(linux.names("orphan:units:all"), expected);
     let found = linux.find();
-    assert!(found.len() == 1 && found[0].admin && !found[0].ticked);
-    assert!(found[0].parts.iter().any(|part| part.name == "gone.service -> /opt/gone/app"));
+    assert!(found.iter().all(|finding| finding.admin && !finding.ticked && finding.parts.len() == 1));
+    let gone = found.iter().find(|finding| finding.id == "orphan:units:all:/etc/systemd/system/gone.service").unwrap();
+    assert_eq!(gone.parts[0].name, "gone.service -> /opt/gone/app");
+    assert_eq!(gone.title.en, "Services without a program: gone.service (all users)");
 
     // The same for the units of the user, where %h is the home folder.
     linux.file("/home/me/.config/systemd/user/mine.service", &service("%h/gone/app"));
@@ -341,9 +346,13 @@ fn what_belongs_to_a_package_stays_and_is_asked_once() {
     linux.file("/usr/lib/systemd/system/theirs.service", &service("/opt/gone/app"));
     linux.file("/usr/lib/systemd/system/mine.service", &service("/opt/gone/app"));
     linux.answers[0].1 += "pkg: /usr/share/applications/theirs.desktop\npkg: /lib/systemd/system/theirs.service\n";
+    let mine = [
+        ("orphan:starters:all:/usr/share/applications/mine.desktop", 1),
+        ("orphan:units:all:/usr/lib/systemd/system/mine.service", 1),
+    ];
     let found = linux.find();
     let ids: Vec<_> = found.iter().map(|finding| (finding.id.as_str(), finding.count)).collect();
-    assert_eq!(ids, [("orphan:starters:all", 1), ("orphan:units:all", 1)]);
+    assert_eq!(ids, mine);
     let calls = std::mem::take(&mut *linux.calls.lock().unwrap());
     assert_eq!(calls.len(), 1, "one call for everything");
     assert!(calls[0].1.contains(&"/lib/systemd/system/mine.service".to_owned()));
@@ -360,7 +369,7 @@ fn what_belongs_to_a_package_stays_and_is_asked_once() {
     }
     let found = linux.find();
     let ids: Vec<_> = found.iter().map(|finding| (finding.id.as_str(), finding.count)).collect();
-    assert_eq!(ids, [("orphan:starters:all", 1), ("orphan:units:all", 1)]);
+    assert_eq!(ids, mine);
 }
 
 #[test]
@@ -487,9 +496,10 @@ fn removed_packages_are_purged_and_those_with_data_stand_alone() {
     linux.answers[0].1 += "base-16: /var/lib/base\n";
     let found = linux.find();
     let ids: Vec<_> = found.iter().map(|finding| (finding.id.as_str(), finding.count, finding.admin)).collect();
-    assert_eq!(ids, [("orphan:settings", 1, true), ("orphan:settings:base-16", 1, true)]);
-    assert!(found[1].after.en.ends_with(": /var/lib/base"));
-    let Plan::Command(commands) = &found[0].plan else { panic!("a command") };
+    assert_eq!(ids, [("orphan:settings:base-16:amd64", 1, true), ("orphan:settings:old-tool:amd64", 1, true)]);
+    assert!(found[0].after.en.ends_with(": /var/lib/base"));
+    assert!(found[1].what.en.contains("only its settings"));
+    let Plan::Command(commands) = &found[1].plan else { panic!("a command") };
     assert_eq!(commands[0].program, Path::new("/usr/bin/env"));
     assert_eq!(commands[0].args, ["DEBIAN_FRONTEND=noninteractive", "/usr/bin/dpkg", "--purge", "old-tool:amd64"]);
     assert_eq!(linux.calls.lock().unwrap().len(), 1, "one call for everything");
@@ -522,13 +532,13 @@ fn a_package_that_would_delete_more_than_its_settings_says_so() {
     }
     let found = linux.find();
     let after = |id: &str| found.iter().find(|finding| finding.id == id).map(|finding| finding.after.en.as_str());
-    assert!(after("orphan:settings").is_none(), "{found:#?}");
-    assert!(after("orphan:settings:keys").unwrap().ends_with(": /etc/oldkeys"));
-    assert!(after("orphan:settings:single").unwrap().ends_with(": /etc/single.key"));
-    assert!(after("orphan:settings:latin").unwrap().ends_with(": /var/lib/old"));
+    let after = |name: &str| after(&format!("orphan:settings:{name}"));
+    assert!(after("keys:amd64").unwrap().ends_with(": /etc/oldkeys"));
+    assert!(after("single:amd64").unwrap().ends_with(": /etc/single.key"));
+    assert!(after("latin").unwrap().ends_with(": /var/lib/old"));
     // It wants an answer, so only a person can do it.
-    assert!(after("orphan:settings:certbot").unwrap().contains("sudo dpkg --purge certbot"));
-    let certbot = found.iter().find(|finding| finding.id.ends_with("certbot")).unwrap();
+    assert!(after("certbot:amd64").unwrap().contains("sudo dpkg --purge certbot"));
+    let certbot = found.iter().find(|finding| finding.id.contains("certbot")).unwrap();
     assert!(!certbot.admin && matches!(&certbot.plan, Plan::Changes(list) if list.is_empty()));
 }
 
@@ -540,7 +550,10 @@ fn data_that_somebody_still_uses_is_only_shown() {
         linux.age("/var/lib/docker/volumes");
         linux.age("/var/lib/docker");
         let found = linux.find();
-        assert_eq!(found.iter().map(|finding| finding.id.as_str()).collect::<Vec<_>>(), ["orphan:settings:docker.io"]);
+        assert_eq!(
+            found.iter().map(|finding| finding.id.as_str()).collect::<Vec<_>>(),
+            ["orphan:settings:docker.io:amd64"]
+        );
         matches!(found[0].plan, Plan::Command(_))
     };
     assert!(is_command(&removed(&docker, "Package: docker-cli\nReplaces: docker.io (<< 20)")));
@@ -565,6 +578,80 @@ fn data_that_somebody_still_uses_is_only_shown() {
     assert!(!is_command(&linux));
     // The same program for another processor is there.
     assert!(removed(&docker, "Package: docker.io\nArchitecture: i386").find().is_empty());
+}
+
+/// The successor has taken over the settings, and purging the old package would delete them.
+#[test]
+fn settings_that_somebody_still_uses_are_only_shown() {
+    let old = [("oldd", "Conffiles:\n /etc/oldd/a.conf 0a1b\n", "[ \"$1\" = purge ] && rm -rf /etc/oldd\n")];
+    let is_command = |linux: &Linux| {
+        linux.file("/etc/oldd/a.conf", "x");
+        linux.age("/etc/oldd");
+        let found = linux.find();
+        assert_eq!(found.iter().map(|finding| finding.id.as_str()).collect::<Vec<_>>(), ["orphan:settings:oldd:amd64"]);
+        matches!(found[0].plan, Plan::Command(_))
+    };
+    assert!(is_command(&removed(&old, "Package: here")));
+    for field in ["Conflicts", "Replaces", "Provides"] {
+        assert!(!is_command(&removed(&old, &format!("Package: newd\n{field}: oldd"))), "{field}");
+    }
+    let linux = removed(&old, "");
+    linux.file("/var/lib/snapd/snaps/oldd_12.snap", "");
+    assert!(!is_command(&linux), "as a snap");
+    let mut linux = removed(&old, "");
+    linux.cx = Context::fake(&VARS, &["oldd"]);
+    assert!(!is_command(&linux), "it runs");
+    for owned in ["/etc/oldd", "/etc/oldd/a.conf"] {
+        let mut linux = removed(&old, "");
+        linux.answers[0].1 += &format!("oldd, newd: {owned}\n");
+        assert!(!is_command(&linux), "{owned} belongs to somebody else too");
+    }
+    // Only dpkg's own settings go, and that some Python runs says nothing about them.
+    let python = [("python3-old", "Conffiles:\n /etc/old.conf 0a1b\n", "")];
+    let mut linux = removed(&python, "");
+    linux.file("/etc/old.conf", "x");
+    linux.file("/etc/python3/debian_config", "x");
+    linux.cx = Context::fake(&VARS, &["python3"]);
+    assert!(matches!(linux.find()[0].plan, Plan::Command(_)));
+}
+
+#[test]
+fn what_a_script_deletes_by_a_pattern_is_named() {
+    let script = |name: &'static str, script: &'static str| (name, "", script);
+    let mut linux = removed(
+        &[
+            script("star", "rm -f /etc/ssl/private/star-*.pem\n"),
+            script("cont", "rm -f \\\n  /etc/ssl/cont.key\n"),
+            script("vars", "D=/srv/vars\nrm -rf \"${D}-x\" $DATA/x\n"),
+            script("finds", "find /etc/ssl -name 'finds-*' -delete\n"),
+            script("brace", "rm -f /etc/ssl/brace.{key,crt}\n"),
+            script("nothing", "rm -f /etc/ssl/none-*.pem /var/log/nothing*\n"),
+        ],
+        "",
+    );
+    for file in ["private/star-1.pem", "cont.key", "finds-1", "brace.key"] {
+        linux.file(&format!("/etc/ssl/{file}"), "x");
+    }
+    for file in ["/srv/vars/keys/a", "/srv/vars-x/b", "/var/log/nothing.log"] {
+        linux.file(file, "x");
+    }
+    linux.age("/etc/ssl/private");
+    linux.age("/etc/ssl");
+    linux.age("/srv/vars/keys");
+    linux.age("/srv/vars");
+    linux.age("/srv/vars-x");
+    linux.answers[0].1 += "openssl: /etc/ssl\n";
+    let found = linux.find();
+    let after = |name: &str| {
+        let finding = found.iter().find(|finding| finding.id == format!("orphan:settings:{name}:amd64")).unwrap();
+        (matches!(finding.plan, Plan::Command(_)), finding.after.en.split(": ").nth(1).unwrap_or_default())
+    };
+    assert_eq!(after("star"), (true, "/etc/ssl/private/star-*.pem"));
+    assert_eq!(after("cont"), (true, "/etc/ssl/cont.key"));
+    assert_eq!(after("vars"), (true, "/srv/vars, /srv/vars-x"));
+    assert_eq!(after("finds"), (false, "/etc/ssl"));
+    assert_eq!(after("brace"), (true, "/etc/ssl/brace.{key,crt}"));
+    assert_eq!(after("nothing"), (true, ""));
 }
 
 #[test]
@@ -607,7 +694,7 @@ fn jobs_of_cron_are_only_shown() {
         ["/etc/cron.d/mine: /opt/gone/part", "/etc/crontab: /opt/gone/table", "crontab -l: /opt/gone/mine"]
     );
     assert!(!found[0].admin && matches!(&found[0].plan, Plan::Changes(list) if list.is_empty()));
-    let report = sweep(&found, &Journal::new(linux.at("/journal"), true), &Progress::new());
+    let report = sweep(&found, &Journal::at(linux.at("/journal"), true), &Progress::new());
     assert!(report.done.is_empty() && report.open.len() == 1, "says that nothing was changed");
 }
 
@@ -658,9 +745,12 @@ fn extra_settings_of_a_unit_count_as_systemd_reads_them() {
     let rest = "[Service]\nType=oneshot\nExecStartPre=/usr/bin/app\nExecStart=-/opt/gone/app\n";
     unit("rest.service", rest);
     unit("no-rest.service", &rest.replace("=-", "="));
+    // Several commands on one line
+    unit("two.service", "[Service]\nType=oneshot\nExecStart=-/opt/gone/x ; /usr/bin/app\n");
+    unit("both.service", "[Service]\nType=oneshot\nExecStart=/opt/gone/x -c \"a ; b\" ; /opt/gone/y\n");
     assert_eq!(
         linux.names("orphan:units:all"),
-        ["changed.service", "gone.service", "no-rest.service", "twice.service"]
+        ["both.service", "changed.service", "gone.service", "no-rest.service", "twice.service"]
     );
 }
 
@@ -689,15 +779,57 @@ fn entries_of_all_users_do_not_depend_on_who_searches() {
         linux.file("/etc/systemd/user/sync.service", &service("%h/bin/sync"));
         linux.file("/etc/systemd/user/other.service", &service("%h/bin/other"));
         linux.file("/etc/systemd/user/gone.service", &service("/opt/gone/app"));
-        let all = linux.find().into_iter().filter(|finding| finding.id.ends_with(":all"));
+        // A service in the profile of somebody else is not to be seen, so a missing one proves nothing.
+        linux.file("/etc/systemd/user/backup.timer", "[Timer]\nOnCalendar=daily\n");
+        linux.file("/home/me/.config/systemd/user/backup.service", &service("/usr/bin/app"));
+        if linux.link("/etc/systemd/user/a.target.wants/backup.service", "/usr/lib/systemd/user/backup.service") {
+            linux.link("/etc/systemd/user/other-name.service", "/usr/lib/systemd/user/backup.service");
+        }
+        let all = linux.find().into_iter().filter(|finding| finding.id.contains(":all"));
         all.map(|finding| (finding.id, finding.parts)).collect::<Vec<_>>()
     };
     let mine = found("/home/me");
     assert_eq!(
-        mine.iter().map(|(id, parts)| (id.as_str(), parts.len())).collect::<Vec<_>>(),
-        [("orphan:autostart:all", 1), ("orphan:units:all", 1)]
+        mine.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+        ["orphan:autostart:all:/etc/xdg/autostart/gone.desktop", "orphan:units:all:/etc/systemd/user/gone.service"]
     );
     assert_eq!(mine, found("/root"));
+}
+
+/// What only one of them can see never adds to a finding of the other: every entry has its own ID.
+#[test]
+fn a_finding_for_all_users_is_about_one_entry_only() {
+    let found = |home: &str| {
+        let linux = Linux::bare(&[("HOME", home)]);
+        linux.system();
+        for name in ["helper", "gone"] {
+            linux.file(&format!("/etc/systemd/user/{name}.service"), &service("/opt/gone/app"));
+        }
+        let needs = format!("[Unit]\nRequires=helper.service\n{}", service("/usr/bin/app"));
+        linux.file("/home/me/.config/systemd/user/mine.service", &needs);
+        linux.find()
+    };
+    let (user, root) = (found("/home/me"), found("/root"));
+    assert_eq!(
+        user.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+        ["orphan:units:all:/etc/systemd/user/gone.service"]
+    );
+    let same = root.iter().find(|finding| finding.id == user[0].id).unwrap();
+    assert_eq!((root.len(), &same.parts), (2, &user[0].parts));
+}
+
+/// What this user has changed for himself says nothing about the units of all.
+#[test]
+fn a_unit_for_all_users_is_not_judged_by_one_profile() {
+    let linux = Linux::new();
+    let (mine, all) = ("/home/me/.config/systemd/user", "/etc/systemd/user");
+    linux.file(&format!("{all}/changed.service"), &service("/usr/bin/app"));
+    linux.file(&format!("{mine}/changed.service.d/a.conf"), "[Service]\nExecStart=\nExecStart=/opt/gone/app\n");
+    linux.file(&format!("{all}/job.timer"), "[Timer]\nOnCalendar=daily\n");
+    linux.file(&format!("{mine}/job.service"), &service("/opt/gone/app"));
+    linux.link(&format!("{all}/a.target.wants/job.service"), "/usr/lib/systemd/user/job.service");
+    let found = linux.find();
+    assert_eq!(found.iter().map(|finding| finding.id.as_str()).collect::<Vec<_>>(), ["orphan:units"], "{found:#?}");
 }
 
 #[test]
@@ -759,7 +891,7 @@ fn lists_of_drives_that_cannot_be_read_as_text_still_count() {
 #[cfg(unix)]
 #[test]
 fn what_we_may_not_see_is_not_missing() {
-    if context::is_elevated() {
+    if crate::context::is_elevated() {
         return;
     }
     let linux = Linux::new();
@@ -782,23 +914,72 @@ fn what_we_may_not_see_is_not_missing() {
 
 #[test]
 fn an_entry_that_is_new_since_the_search_stays() {
-    if context::is_elevated() {
-        return;
-    }
     let linux = Linux::new();
     let path = "/home/me/.config/autostart/a.desktop";
     linux.file(path, &starter("/opt/gone/app", ""));
-    let clean = |found: &[Finding]| sweep(found, &Journal::new(linux.at("/journal"), true), &Progress::new());
+    let clean = |found: &[Finding]| sweep(found, &Journal::at(linux.at("/journal"), true), &Progress::new());
     let found = linux.find();
     // Installed again: the entry is another one, and fine.
     linux.file(path, &starter("/usr/bin/app", ""));
     let report = clean(&found);
     assert!(report.done.is_empty() && report.open.len() == 1 && linux.at(path).exists(), "{report:?}");
-    // The program alone is back.
-    linux.file(path, &starter("/opt/gone/app", ""));
+}
+
+/// Whatever kind of entry it is: when what it starts is back between search and cleaning, it stays.
+#[test]
+fn an_entry_whose_program_is_back_stays() {
+    let auto = "/home/me/.config/autostart/a.desktop";
+    let units = "/home/me/.config/systemd/user";
+    let unit = |name: &str| format!("{units}/{name}");
+    let menu = "/usr/share/applications/kde/back.desktop";
+    let list = "[Default Applications]\na/b=kde-back.desktop\n";
+    let timer = "[Timer]\nOnCalendar=daily\n";
+    let flatpak = starter("flatpak run org.back.App", "");
+    let cases = [
+        (auto.to_owned(), starter("/opt/gone/app", ""), "/opt/gone/app"),
+        (auto.to_owned(), starter("bare-name", ""), "/usr/bin/bare-name"),
+        (auto.to_owned(), flatpak.clone(), "/var/lib/flatpak/app/org.back.App/x"),
+        (auto.to_owned(), flatpak, "/home/me/.local/share/flatpak/app/org.back.App/x"),
+        (auto.to_owned(), starter("snap run back", ""), "/snap/back/x"),
+        ("/home/me/.config/mimeapps.list".to_owned(), list.to_owned(), menu),
+        (unit("t.timer"), timer.to_owned(), "/etc/systemd/user/t.service"),
+        (unit("t@1.timer"), timer.to_owned(), "/usr/lib/systemd/user/t@.service"),
+        (unit("s.service"), service("bare-name"), "/usr/local/bin/bare-name"),
+    ];
+    for (path, text, back) in cases {
+        let linux = Linux::new();
+        linux.file(&path, &text);
+        let found = linux.find();
+        assert_eq!(found.len(), 1, "{path}");
+        linux.file(back, &service("/usr/bin/app"));
+        let report = sweep(&found, &Journal::at(linux.at("/journal"), true), &Progress::new());
+        assert!(report.done.is_empty() && report.open.len() == 1, "{path} for {back}: {report:?}");
+        assert_eq!(fs::read_to_string(linux.at(&path)).unwrap(), text);
+    }
+    // The service has another program by now, and its timer is fine again.
+    let linux = Linux::new();
+    linux.file(&unit("t.timer"), timer);
+    linux.file(&unit("t.service"), &service("/opt/gone/app"));
     let found = linux.find();
-    linux.file("/opt/gone/app", "");
-    let report = clean(&found);
+    linux.file(&unit("t.service"), &service("/usr/bin/app"));
+    let report = sweep(&found, &Journal::at(linux.at("/journal"), true), &Progress::new());
+    assert!(report.done.is_empty() && linux.at(&unit("t.timer")).exists(), "{report:?}");
+}
+
+/// The command is a link that leads to the new version by now.
+#[cfg(unix)]
+#[test]
+fn a_link_that_leads_to_a_program_again_counts() {
+    let linux = Linux::new();
+    let path = "/home/me/.config/autostart/a.desktop";
+    linux.file(path, &starter("/usr/local/bin/app", ""));
+    linux.link("/usr/local/bin/app", "../../../opt/app-1/run");
+    let found = linux.find();
+    let ours: Vec<_> = found.into_iter().filter(|finding| finding.id == "orphan:autostart").collect();
+    assert_eq!(ours.len(), 1);
+    linux.file("/usr/local/bin/new", "");
+    fs::rename(linux.at("/usr/local/bin/new"), linux.at("/usr/local/bin/app")).unwrap();
+    let report = sweep(&ours, &Journal::at(linux.at("/journal"), true), &Progress::new());
     assert!(report.done.is_empty() && linux.at(path).exists(), "{report:?}");
 }
 
@@ -854,7 +1035,7 @@ fn gentoo_is_asked_through_its_own_database() {
     let found = linux.find();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].parts.len(), 1);
-    assert!(found[0].id == "orphan:starters:all" && linux.calls.lock().unwrap().is_empty());
+    assert!(found[0].id.starts_with("orphan:starters:all:") && linux.calls.lock().unwrap().is_empty());
 }
 
 /// Asks the real package manager, but only reads. Also right for rpm, pacman and xbps: run it in their containers.

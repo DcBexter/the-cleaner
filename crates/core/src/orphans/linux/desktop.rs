@@ -61,15 +61,15 @@ fn gone_in(host: &Host, kind: Kind, folder: &str, own: bool, covered: &[String])
     };
     let gone = files.into_iter().filter_map(|(id, path, is_link)| {
         // A link to nowhere is as gone as a program.
-        let (label, place) = match host.find(&path) {
+        let (label, places) = match host.find(&path) {
             (Presence::Here, _) => gone(host, &id, &host.read(&path)?, By { desktop: true, own })?,
-            (Presence::Missing, place) if is_link => (format!("{id} -> {}", host.link(&path)?), Some(place)),
+            (Presence::Missing, place) if is_link => (format!("{id} -> {}", host.link(&path)?), vec![place]),
             _ => return None,
         };
         if is_on_top(&id) {
             return None;
         }
-        let change = Some(host.away(&path, !own, &Vec::from_iter(place))?);
+        let change = Some(host.away(&path, !own, &places, &[])?);
         Some(Hit { kind, label, change, admin: !own, files: Vec::from_iter((!own).then_some(path)) })
     });
     gone.collect()
@@ -104,8 +104,8 @@ fn collect(
     all
 }
 
-/// "Name -> program" and the place where it is missing, when the program of this starter is missing for sure.
-fn gone(host: &Host, id: &str, text: &str, by: By) -> Option<(String, Option<String>)> {
+/// "Name -> program" and the places where it is missing, when the program of this starter is missing for sure.
+fn gone(host: &Host, id: &str, text: &str, by: By) -> Option<(String, Vec<String>)> {
     let lines = text.lines().map(str::trim).skip_while(|line| *line != "[Desktop Entry]").skip(1);
     let lines: Vec<_> =
         lines.take_while(|line| !line.starts_with('[')).filter_map(|line| line.split_once('=')).collect();
@@ -123,14 +123,14 @@ fn gone(host: &Host, id: &str, text: &str, by: By) -> Option<(String, Option<Str
     let exec = host.starts(&words(&value("Exec")?)?, by);
     // TryExec says itself how to tell whether the program is installed.
     let tried = value("TryExec").map(|program| host.program(&program, by));
-    let Start { what, place, .. } = match (tried, exec) {
+    let Start { what, places, .. } = match (tried, exec) {
         (_, Start { there: Presence::Here, .. }) | (Some(Start { there: Presence::Unknown, .. }), _) => return None,
         (Some(tried), _) if tried.there == Presence::Missing => tried,
         (_, exec) if exec.there == Presence::Missing => exec,
         _ => return None,
     };
     let name = value("Name").filter(|name| !name.is_empty()).unwrap_or_else(|| id.to_owned());
-    Some((format!("{name} -> {what}"), place))
+    Some((format!("{name} -> {what}"), places))
 }
 
 /// The escapes of all texts in a desktop entry. Quotes come after that.
@@ -171,13 +171,22 @@ pub(super) fn defaults(host: &Host) -> Vec<Hit> {
     if lists.is_empty() {
         return Vec::new();
     }
-    let Some(known) = known(host, data) else { return Vec::new() };
+    let mut folders: Vec<_> = shared(host).iter().map(|data| format!("{data}/applications")).collect();
+    folders.push(mine);
+    let Some(known) = known(host, &folders) else { return Vec::new() };
+    // `kde-app.desktop` may also be `kde/app.desktop`.
+    let places = |id: &String| {
+        let below = id.match_indices('-').map(|(at, _)| format!("{}/{}", &id[..at], &id[at + 1..]));
+        let names: Vec<_> = below.chain([id.clone()]).collect();
+        folders.iter().flat_map(|folder| names.iter().map(move |name| format!("{folder}/{name}"))).collect::<Vec<_>>()
+    };
     let hit = |(text, path): (String, String)| {
         let (after, gone) = without_gone(&text, &known);
         let gone = Vec::from_iter(gone);
         let label = format!("{}: {}", host.short(&path), gone.join(", "));
         let change = Change::WriteText { path: host.at(&path), before: Some(text), after };
-        let change = (!gone.is_empty()).then(|| host.still(change, &[])).flatten()?;
+        let places: Vec<_> = gone.iter().flat_map(places).collect();
+        let change = (!gone.is_empty()).then(|| host.still(change, &places, &[])).flatten()?;
         Some(Hit { kind: Kind::Defaults, label, change: Some(change), admin: false, files: Vec::new() })
     };
     lists.into_iter().filter_map(hit).collect()
@@ -189,15 +198,12 @@ fn shared(host: &Host) -> Vec<String> {
     host.data_dirs().into_iter().chain(flatpaks).chain(["/var/lib/snapd/desktop".to_owned()]).collect()
 }
 
-/// The IDs of all starters. `None` when a folder with some cannot be seen right now.
-fn known(host: &Host, data: String) -> Option<HashSet<String>> {
+/// The IDs of all starters in these folders. `None` when one of them cannot be seen right now.
+fn known(host: &Host, folders: &[String]) -> Option<HashSet<String>> {
     let mut files = Vec::new();
-    let is_seen = |folder: String| {
-        let folder = format!("{folder}/applications");
-        host.reach(&folder) != Presence::Unknown && collect(host, &folder, "", DEPTH, true, &mut files)
-    };
-    let all = host.flatpaks().iter().all(|(_, there)| *there == Presence::Here)
-        && shared(host).into_iter().chain([data]).all(is_seen);
+    let is_seen =
+        |folder: &String| host.reach(folder) != Presence::Unknown && collect(host, folder, "", DEPTH, true, &mut files);
+    let all = host.flatpaks().iter().all(|(_, there)| *there == Presence::Here) && folders.iter().all(is_seen);
     all.then(|| files.into_iter().map(|(id, ..)| id).collect())
 }
 

@@ -4,7 +4,8 @@
 use super::packages::Call;
 use crate::context::{self, Context};
 use crate::finding::Change;
-use crate::{journal, sweep};
+use crate::journal::{self, MOVED};
+use crate::sweep;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -30,8 +31,7 @@ pub(super) struct Entry {
 pub(super) struct By {
     /// The desktop with its `PATH`. systemd and cron only know [`SYSTEM_BIN`].
     pub desktop: bool,
-    /// An entry of this user. In one for all users a name without a path, or a flatpak, may belong to somebody else:
-    /// the answer must be the same for everybody who asks, above all for the helper with administrator rights.
+    /// An entry of this user. In one for all users a name without a path, or a flatpak, may belong to somebody else.
     pub own: bool,
 }
 
@@ -40,8 +40,8 @@ pub(super) struct Start {
     pub there: Presence,
     /// The program, the script behind `python3`, or the app behind `flatpak run`: what is missing if it is.
     pub what: String,
-    /// The place on the disk where nothing is
-    pub place: Option<String>,
+    /// Where it is missing: once there is something in one of these places, the program is back
+    pub places: Vec<String>,
 }
 
 /// What lies below a folder, up to a limit.
@@ -66,6 +66,9 @@ const PLACES: &[(&str, bool)] = &[
     ("/var/lib/snapd/snap", false),
     ("/var/lib/snapd/snap/bin", true),
 ];
+
+/// Where snapd mounts its programs, depending on the distribution
+const SNAPS: [&str; 2] = ["/snap", "/var/lib/snapd/snap"];
 
 /// Where systemd looks for a program without a path.
 const SYSTEM_BIN: &[&str] = &["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"];
@@ -401,11 +404,12 @@ impl<'a> Host<'a> {
     }
 
     /// A file of any size that we know, empty when there is none. Letters that are not UTF-8 do not matter. An error
-    /// when it is there but cannot be read.
+    /// when it is there but cannot be read. A pipe or a device would keep us waiting for ever.
     pub fn read_any(&self, path: &str) -> std::io::Result<String> {
-        match fs::read(self.at(path)) {
+        match fs::metadata(self.at(path)) {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
-            bytes => Ok(String::from_utf8_lossy(&bytes?).into_owned()),
+            Ok(meta) if !meta.is_file() => Err(ErrorKind::InvalidInput.into()),
+            _ => Ok(String::from_utf8_lossy(&fs::read(self.at(path))?).into_owned()),
         }
     }
 
@@ -423,8 +427,7 @@ impl<'a> Host<'a> {
     /// Is what this command line starts still there? Behind `env`, `python3`, `flatpak run` and `snap run` it is the
     /// program, script or app that counts.
     pub fn starts(&self, words: &[String], by: By) -> Start {
-        let plain = |there, what: &str| Start { there, what: what.to_owned(), place: None };
-        let unknown = || plain(Presence::Unknown, "");
+        let unknown = || Start { there: Presence::Unknown, what: String::new(), places: Vec::new() };
         let Some(words) = behind_env(words) else { return unknown() };
         // Placeholders in what is started make it unclear, those in its arguments do not matter.
         let clear = |word: &&String| !word.contains(['%', '$']);
@@ -453,14 +456,15 @@ impl<'a> Host<'a> {
             "flatpak" => match app_of(&words[2..]).filter(|app| !app.contains(['%', '$'])) {
                 Some(app) => match self.flatpak(app) {
                     Presence::Missing if !by.own => unknown(),
-                    there => plain(there, app),
+                    there => Start { there, what: app.to_owned(), places: self.places_of_flatpak(app) },
                 },
                 None => unknown(),
             },
             "snap" => match words.get(2).filter(clear) {
                 Some(name) if !name.starts_with('-') => {
                     let name = name.split('.').next().unwrap_or(name);
-                    plain(self.snap(name), name)
+                    let places = SNAPS.map(|folder| format!("{folder}/{name}")).into();
+                    Start { there: self.snap(name), what: name.to_owned(), places }
                 }
                 _ => unknown(),
             },
@@ -469,16 +473,18 @@ impl<'a> Host<'a> {
     }
 
     pub fn program(&self, name: &str, by: By) -> Start {
-        let start = |there, place| Start { there, what: name.to_owned(), place };
+        let start = |there, places| Start { there, what: name.to_owned(), places };
         if name.starts_with('/') {
             let (there, place) = self.find(name);
-            return start(there, Some(place));
+            // Both: a link on the way may lead somewhere else by then.
+            return start(there, vec![name.to_owned(), place]);
         }
         if name.is_empty() || name.contains(['/', '~', '\\', '=']) {
-            return start(Presence::Unknown, None);
+            return start(Presence::Unknown, Vec::new());
         }
         let bins = if by.desktop && by.own { &self.session_bin } else { &self.system_bin };
-        let mut all = bins.iter().map(|bin| self.reach(&format!("{bin}/{name}")));
+        let places: Vec<_> = bins.iter().map(|bin| format!("{bin}/{name}")).collect();
+        let mut all = places.iter().map(|place| self.reach(place));
         let mut unknown = by.desktop && !by.own;
         let here = all.any(|there| {
             unknown |= there == Presence::Unknown;
@@ -489,7 +495,7 @@ impl<'a> Host<'a> {
             (_, true) => Presence::Unknown,
             _ => Presence::Missing,
         };
-        start(there, None)
+        start(there, places)
     }
 
     /// The folders with flatpaks. One that is set up but not there (an external drive) makes every answer unsure.
@@ -523,8 +529,7 @@ impl<'a> Host<'a> {
     /// Is this flatpak installed, for the user or for all? Tools of developers are runtimes, they have data too.
     pub fn flatpak(&self, app: &str) -> Presence {
         let all = self.flatpaks();
-        let kinds = |folder: &String| ["app", "runtime"].map(|kind| self.asked(&format!("{folder}/{kind}/{app}")));
-        let there: Vec<_> = all.iter().flat_map(|(folder, _)| kinds(folder)).collect();
+        let there: Vec<_> = self.places_of_flatpak(app).iter().map(|place| self.asked(place)).collect();
         if there.contains(&Presence::Here) {
             return Presence::Here;
         }
@@ -534,8 +539,13 @@ impl<'a> Host<'a> {
         Presence::Missing
     }
 
+    fn places_of_flatpak(&self, app: &str) -> Vec<String> {
+        let kinds = |(folder, _): &(String, _)| ["app", "runtime"].map(|kind| format!("{folder}/{kind}/{app}"));
+        self.flatpaks().iter().flat_map(kinds).collect()
+    }
+
     pub fn snap(&self, name: &str) -> Presence {
-        let mounted = ["/snap", "/var/lib/snapd/snap"].map(|folder| self.asked(&format!("{folder}/{name}")));
+        let mounted = SNAPS.map(|folder| self.asked(&format!("{folder}/{name}")));
         let Some(files) = self.list("/var/lib/snapd/snaps") else { return Presence::Unknown };
         let file = format!("{name}_");
         if mounted.contains(&Presence::Here) || files.iter().any(|snap| snap.name.starts_with(&file)) {
@@ -546,30 +556,33 @@ impl<'a> Host<'a> {
 
     /// Takes a file or link out of the way so that it can come back. It goes into our own folder, or, because moving
     /// only works on the same drive, into a hidden folder beside it. The ending keeps everybody from reading it there.
-    /// `missing` as for [`Host::still`].
-    pub fn away(&self, path: &str, computer: bool, missing: &[String]) -> Option<Change> {
+    /// `missing` and `others` as for [`Host::still`].
+    pub fn away(&self, path: &str, computer: bool, missing: &[String], others: &[String]) -> Option<Change> {
         let ours = if computer {
             Some("/var/lib/the-cleaner".to_owned())
         } else {
             self.xdg("XDG_STATE_HOME", ".local/state").map(|state| format!("{state}/the-cleaner"))
         };
         let from = self.at(path);
-        let to = match ours.map(|ours| self.at(&format!("{ours}/moved/{}{path}.moved", self.run))) {
+        let to = match ours.map(|ours| self.at(&format!("{ours}/{MOVED}/{}{path}.moved", self.run))) {
             Some(to) if same_drive(&from, &to) => to,
             _ => {
                 let (folder, name) = path.rsplit_once('/').unwrap_or_default();
-                self.at(&format!("{folder}/.the-cleaner/{}/{name}.moved", self.run))
+                self.at(&format!("{folder}/{MOVED}/{}/{name}.moved", self.run))
             }
         };
-        self.still(Change::MoveFile { from, to }, missing)
+        self.still(Change::MoveFile { from, to }, missing, others)
     }
 
-    /// The change, but only when everything is as it is now and nothing has come back to the places in `missing`. `None`
-    /// when it is not possible.
-    pub fn still(&self, change: Change, missing: &[String]) -> Option<Change> {
-        let Some((first, more)) = missing.split_first() else { return sweep::if_still(change, None).ok() };
-        let change = sweep::if_still(change, Some(self.at(first))).ok()?;
-        more.iter().try_fold(change, |change, place| sweep::if_still(change, Some(self.at(place))).ok())
+    /// The change, but only when everything is as it is now, nothing has come back to the places in `missing`, and the
+    /// text of the files in `others` is the same. `None` when it would be refused, so it is not even offered.
+    pub fn still(&self, change: Change, missing: &[String], others: &[String]) -> Option<Change> {
+        // The folder of a test never belongs to the administrators.
+        if self.root.parent().is_none() {
+            sweep::possible(&change).ok()?;
+        }
+        let others = others.iter().map(|file| self.at(file).to_str().map(str::to_owned)).collect::<Option<_>>()?;
+        sweep::if_still_with(change, missing.iter().map(|place| self.at(place)), others).ok()
     }
 }
 

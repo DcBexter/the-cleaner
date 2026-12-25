@@ -13,7 +13,7 @@ pub(super) fn commands(host: &Host) -> Vec<Hit> {
             let path = format!("{folder}/{}", link.name);
             let (Presence::Missing, place) = host.find(&path) else { continue };
             let label = format!("{} -> {}", link.name, host.link(&path).unwrap_or_default());
-            let Some(change) = host.away(&path, computer, &[place]) else { continue };
+            let Some(change) = host.away(&path, computer, &[place], &[]) else { continue };
             let files = Vec::from_iter(computer.then_some(path));
             hits.push(Hit { kind: Kind::Commands, label, change: Some(change), admin: computer, files });
         }
@@ -61,7 +61,7 @@ fn in_file(host: &Host, home: &str, path: &str, shell: Shell) -> Option<Hit> {
         return None;
     }
     let label = format!("{}: {}", host.short(path), folders.join(", "));
-    let change = host.still(Change::WriteText { path: host.at(path), before: Some(text), after }, &places)?;
+    let change = host.still(Change::WriteText { path: host.at(path), before: Some(text), after }, &places, &[])?;
     Some(Hit { kind: Kind::Path, label, change: Some(change), admin: false, files: Vec::new() })
 }
 
@@ -70,8 +70,7 @@ fn in_file(host: &Host, home: &str, path: &str, shell: Shell) -> Option<Hit> {
 /// `None` when the blocks do not add up at the end: then we did not understand the file and leave it alone.
 fn lines(text: &str, shell: Shell) -> Option<Vec<(&str, bool)>> {
     let mut all = Vec::new();
-    let mut blocks = Blocks { open: Vec::new(), quote: None, fish: shell == Shell::Fish };
-    let mut goes_on = false;
+    let mut blocks = Blocks { fish: shell == Shell::Fish, ..Blocks::default() };
     let mut until: Option<String> = None;
     for line in text.split_inclusive('\n') {
         let plain = line.trim();
@@ -83,10 +82,13 @@ fn lines(text: &str, shell: Shell) -> Option<Vec<(&str, bool)>> {
             continue;
         }
         let quoted = blocks.quote.is_some();
-        let alone = blocks.open.is_empty() && !quoted && !goes_on && !line.starts_with(char::is_whitespace);
+        let alone = blocks.open.is_empty()
+            && !quoted
+            && !blocks.goes_on
+            && !blocks.joined
+            && !line.starts_with(char::is_whitespace);
         all.push((line, alone));
         blocks.read(line.trim_end_matches(['\r', '\n']))?;
-        goes_on = ["\\", "&&", "||", "|"].iter().any(|end| plain.ends_with(end));
         if shell != Shell::Fish && !quoted && !plain.starts_with('#') {
             until = here_document(plain);
         }
@@ -95,10 +97,15 @@ fn lines(text: &str, shell: Shell) -> Option<Vec<(&str, bool)>> {
 }
 
 /// What is open at a place in a script
+#[derive(Default)]
 struct Blocks {
     /// `f` ends with `fi`, `d` with `done`, `c` with `esac`, `e` with `end`, brackets with their other half.
     open: Vec<char>,
     quote: Option<char>,
+    /// The last command waits for another one: `&&`, `||` or `|`. Comments and empty lines may come before that.
+    goes_on: bool,
+    /// A `\` at the end takes the next line along, whatever that is.
+    joined: bool,
     fish: bool,
 }
 
@@ -111,12 +118,18 @@ impl Blocks {
         let mut first = true;
         let mut word = String::new();
         let mut chars = line.chars();
+        let mut before = ' ';
+        self.joined = false;
         while let Some(c) = chars.next() {
+            if !c.is_whitespace() && c != '\\' && !(c == '#' && word.is_empty() && self.quote.is_none()) {
+                self.goes_on = self.quote.is_none() && (c == '|' || (c == '&' && matches!(before, '&' | '|')));
+            }
+            before = c;
             match (self.quote, c) {
                 (Some(quote), c) if c == quote => self.quote = None,
                 // In single quotes `\` is a letter, except for fish.
                 (quote, '\\') if quote != Some('\'') || self.fish => {
-                    chars.next();
+                    self.joined = chars.next().is_none();
                     word.push('\\');
                 }
                 (Some(_), _) => {}
@@ -388,6 +401,9 @@ mod tests {
         assert_eq!(alone("if a; then b; fi\nX\n", Shell::Sh), 1);
         assert_eq!(alone("case $- in\n *i*) ;;\n *) return;;\nesac\nX\n", Shell::Sh), 1);
         assert_eq!(alone("[ -d /x ] &&\nX\na \\\nX\n  X\n", Shell::Sh), 0);
+        // The other command may come after a comment or an empty line.
+        assert_eq!(alone("[ -n \"$X\" ] || # why\nX\na &&\n\n# b\nX\nX\n", Shell::Sh), 1);
+        assert_eq!(alone("a || \\\n\nX\na \\\n\nX\na &\nX\nb '|'\nX # c |\nX\n", Shell::Sh), 4);
         assert_eq!(alone("cat <<'END' >x\nX\nEND\nX\n", Shell::Sh), 1);
         assert_eq!(alone("if status\nX\nelse if b\nX\nend\nX\n", Shell::Fish), 1);
         // Taking this line out would leave `then` right before `fi`.

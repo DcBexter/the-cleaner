@@ -5,54 +5,44 @@ use super::packages::Owners;
 use super::{Found, Hit, Kind, hint};
 use crate::finding::{Area, FileSet, Finding, Fixed, Part, Plan, Risk, Way};
 use crate::text::{Text, t};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
-/// Removed packages that may take data along when they are purged, each with the folders.
+/// Removed packages that nobody seems to use any more. The package manager has to say first whether that is true.
 #[derive(Default)]
-pub(super) struct WithData {
-    pub open: Vec<(Package, Vec<String>)>,
+pub(super) struct Removed {
+    open: Vec<(Package, Goes)>,
     /// Everything that is removed. What only belongs to these is used by nobody.
-    removed: HashSet<String>,
+    names: HashSet<String>,
 }
 
-/// Packages that dpkg has removed but whose settings are still there (state "rc"). Only dpkg itself takes them away.
-/// Returns those where the package manager has to say first whether somebody else uses the folders.
-pub(super) fn settings(host: &Host, found: &Found) -> WithData {
-    let Ok(status) = host.read_any("/var/lib/dpkg/status") else { return WithData::default() };
-    if !host.is_there("/usr/bin/dpkg") {
-        return WithData::default();
-    }
+/// Packages that dpkg has removed but whose settings are still there (state "rc"). Only dpkg itself takes them away, and
+/// that cannot be undone, so each one is a finding of its own.
+pub(super) fn settings(host: &Host, found: &Found) -> Removed {
+    let mut left = Removed::default();
+    let Ok(status) = host.read_any("/var/lib/dpkg/status") else { return left };
     let removed: Vec<Package> = status.split("\n\n").filter_map(removed).collect();
-    if removed.is_empty() {
-        return WithData::default();
+    if removed.is_empty() || !host.is_there("/usr/bin/dpkg") {
+        return left;
     }
     let near = Installed::new(&status);
-    let names = removed.iter().map(|package| package.name.clone()).filter(|name| !near.names.contains(name.as_str()));
-    let mut left = WithData { open: Vec::new(), removed: names.collect() };
-    let mut plain = Vec::new();
+    // Another architecture of the same program may still be there, and both share their settings.
+    let removed: Vec<_> = removed.into_iter().filter(|package| !near.names.contains(package.name.as_str())).collect();
+    left.names = removed.iter().map(|package| package.name.clone()).collect();
     for package in removed {
-        let name = &package.name;
-        // Another architecture of the same program is still there, and both share their settings.
-        if near.names.contains(name.as_str()) {
-            continue;
-        }
+        let name = package.name.as_str();
         let place = |end: &str| {
-            let names = [format!("{name}:{}", package.arch), name.clone()];
+            let names = [format!("{name}:{}", package.arch), name.to_owned()];
             let mut files = names.iter().map(|name| format!("/var/lib/dpkg/info/{name}.{end}"));
             files.find(|file| host.is_there(file))
         };
         // The script that runs when it is purged. Without one only the settings go that dpkg knows about.
-        let Some(script) = place("postrm") else {
-            plain.push(package);
-            continue;
-        };
-        let Ok(script) = host.read_any(&script) else { continue };
+        let Ok(script) = place("postrm").map_or(Ok(String::new()), |script| host.read_any(&script)) else { continue };
         if script.contains("db_input") {
             // We could only let the default answer, and that may be "delete the certificates".
             found(hint(
-                &format!("orphan:settings:{name}"),
-                Text::same(name.clone()),
+                &package.id(),
+                Text::same(name),
                 t(
                     "Das Programm ist entfernt, seine Einstellungen sind noch da. Beim Löschen fragt es selbst nach, ob auch Wichtiges weg soll, etwa Datenbanken oder Zertifikate.",
                     "The program is removed, its settings are still there. When they are deleted, it asks itself whether important things such as databases or certificates should go too.",
@@ -68,79 +58,52 @@ pub(super) fn settings(host: &Host, found: &Found) -> WithData {
             ));
             continue;
         }
-        let folders = data_of(host, &package, &script);
-        if folders.is_empty() {
-            plain.push(package);
-            continue;
-        }
+        let goes = goes_along(host, &package, &script);
         let short = short(name);
         // dpkg writes this list when it removes a package. What changed later was changed by somebody who is still here.
         let since = place("list").and_then(|list| host.changed(&list)).map(|time| time + Duration::from_secs(60));
-        let is_newer = |folder: &String| since.is_none_or(|since| host.below(folder).newest.is_none_or(|n| n > since));
-        let is_used = near.related.contains(name.as_str())
+        let is_newer = |place: &String| since.is_none_or(|since| host.below(place).newest.is_none_or(|n| n > since));
+        // Without a place of its own only settings go that dpkg knows about, and "python3" says nothing about those.
+        let runs =
+            |program: &str| program == name || short.len() > 2 && !goes.places.is_empty() && program.starts_with(short);
+        let is_used = near.related.contains(name)
             || [name, short].iter().any(|name| host.snap(name) != Presence::Missing)
-            || short.len() > 2 && host.is_running(|program| program.starts_with(short))
-            || folders.iter().any(is_newer);
-        if is_used { found(still_used(name, &folders)) } else { left.open.push((package, folders)) }
-    }
-    if !plain.is_empty() {
-        found(purge(
-            "orphan:settings",
-            t("Einstellungen entfernter Programme", "Settings of removed programs"),
-            t(
-                "Diese Programme sind entfernt, nur ihre Einstellungen für alle Benutzer sind noch da.",
-                "These programs are removed, only their settings for all users are still there.",
-            ),
-            t(
-                "Nicht umkehrbar. Nach einer neuen Installation gelten die Vorgaben.",
-                "Cannot be undone. After a new installation the defaults apply.",
-            ),
-            &plain,
-        ));
+            || host.is_running(runs)
+            || goes.places.iter().chain(&goes.settings).any(is_newer);
+        if is_used { found(still_used(&package, &goes)) } else { left.open.push((package, goes)) }
     }
     left
 }
 
-/// The packages with data, now that it is known who owns the folders.
-pub(super) fn with_data(left: WithData, owners: &Owners, found: &Found) {
-    let removed = left.removed;
-    for (package, folders) in left.open {
+impl Removed {
+    /// The files and folders that the package manager is asked about
+    pub fn files(&self) -> impl Iterator<Item = &String> {
+        self.open.iter().flat_map(|(_, goes)| goes.places.iter().chain(&goes.settings))
+    }
+
+    /// Now that it is known who owns them.
+    pub fn report(&self, owners: &Owners, found: &Found) {
         let is_used =
-            |folder: &String| owners.of(folder).is_none_or(|all| all.iter().any(|name| !removed.contains(*name)));
-        if folders.iter().any(is_used) {
-            found(still_used(&package.name, &folders));
-            continue;
+            |file: &String| owners.of(file).is_none_or(|all| all.iter().any(|name| !self.names.contains(*name)));
+        for (package, goes) in &self.open {
+            let is_used = goes.places.iter().chain(&goes.settings).any(is_used);
+            found(if is_used { still_used(package, goes) } else { purge(package, goes) });
         }
-        // Its own finding, because a database may go with it.
-        let folders = folders.join(", ");
-        found(purge(
-            &format!("orphan:settings:{}", package.name),
-            Text::same(package.name.clone()),
-            t(
-                "Das Programm ist entfernt, seine Einstellungen und Daten sind noch da.",
-                "The program is removed, its settings and data are still there.",
-            ),
-            t(
-                &format!("Nicht umkehrbar. Der Paketdienst kann auch löschen, was hier liegt: {folders}"),
-                &format!("Cannot be undone. The package manager may delete what is in these places, too: {folders}"),
-            ),
-            &[package],
-        ));
     }
 }
 
-fn still_used(name: &str, folders: &[String]) -> Finding {
-    let folders = folders.join(", ");
+fn still_used(package: &Package, goes: &Goes) -> Finding {
+    let all = if goes.places.is_empty() { &goes.settings } else { &goes.places }.join(", ");
     hint(
-        &format!("orphan:settings:{name}"),
-        Text::same(name),
+        &package.id(),
+        Text::same(package.name.as_str()),
         t(
-            "Das Programm ist entfernt, aber ein anderes benutzt seine Daten wohl noch.",
-            "The program is removed, but another one probably still uses its data.",
+            "Das Programm ist entfernt, aber ein anderes benutzt seine Daten oder Einstellungen wohl noch.",
+            "The program is removed, but another one probably still uses its data or settings.",
         ),
         t(
-            &format!("Nur ein Hinweis, The Cleaner ändert hier nichts. Es geht um: {folders}"),
-            &format!("Only a hint, The Cleaner changes nothing here. This is about: {folders}"),
+            &format!("Nur ein Hinweis, The Cleaner ändert hier nichts. Es geht um: {all}"),
+            &format!("Only a hint, The Cleaner changes nothing here. This is about: {all}"),
         ),
     )
 }
@@ -190,6 +153,17 @@ pub(super) struct Package {
     files: Vec<String>,
 }
 
+impl Package {
+    /// As dpkg wants to be told
+    fn full_name(&self) -> String {
+        if self.arch == "all" { self.name.clone() } else { format!("{}:{}", self.name, self.arch) }
+    }
+
+    fn id(&self) -> String {
+        format!("orphan:settings:{}", self.full_name())
+    }
+}
+
 /// The package of a paragraph in dpkg's list, when only its settings are left.
 fn removed(paragraph: &str) -> Option<Package> {
     if !field(paragraph, "Status")?.ends_with(" config-files") {
@@ -207,9 +181,19 @@ fn removed(paragraph: &str) -> Option<Package> {
     (is_plain(name) && is_plain(arch)).then_some(package)
 }
 
-/// Everything with something in it that the script for purging this package names, except for its settings. Databases
-/// and keys lie in such places.
-fn data_of(host: &Host, package: &Package, script: &str) -> Vec<String> {
+/// What goes when a package is purged
+#[derive(Default)]
+struct Goes {
+    /// The settings that dpkg knows about and that are there
+    settings: Vec<String>,
+    /// Everything else with something in it that the script names
+    places: Vec<String>,
+    /// More than settings: those of `places` with other files in them, and patterns such as `/etc/ssl/x-*.pem`.
+    /// Databases and keys lie in such places.
+    data: Vec<String>,
+}
+
+fn goes_along(host: &Host, package: &Package, script: &str) -> Goes {
     // Programs, logs, caches and notes of the system itself. No data, and mostly only looked at.
     const HARMLESS: &[&str] = &[
         "/usr",
@@ -248,46 +232,117 @@ fn data_of(host: &Host, package: &Package, script: &str) -> Vec<String> {
         "/etc/ssl",
         "/etc/alternatives",
     ];
-    let mut data = Vec::new();
+    let is_harmless = |path: &str| HARMLESS.iter().any(|place| is_in(path, place));
+    let script = resolved(script);
+    let mut goes = Goes::default();
     for line in script.lines().map(str::trim) {
         // rmdir only takes empty folders.
         if line.starts_with(['#']) || line.starts_with("rmdir ") {
             continue;
         }
         // A single file is often only looked at. A folder may stand in a variable first.
-        let deletes = line.contains("rm ") || line.contains("unlink ");
+        let deletes = ["rm ", "unlink ", "-delete"].iter().any(|word| line.contains(word));
+        let searches = deletes && line.contains("find ");
         let paths = line.split(|c: char| !(c.is_ascii_alphanumeric() || "/._+-".contains(c)));
         let paths = paths.map(|path| path.trim_end_matches(['/', '.'])).filter(|path| path.starts_with('/'));
-        data.extend(paths.filter(|path| deletes || host.is_folder(path)).map(str::to_owned));
+        let paths = paths.filter(|path| searches || !SHARED.contains(path) && (deletes || host.is_folder(path)));
+        goes.places.extend(paths.map(str::to_owned));
+        let words = line.split(|c: char| c.is_whitespace() || "\"'`;()<>|&=".contains(c));
+        goes.data.extend(words.filter(|word| deletes && is_pattern(host, package, word)).map(str::to_owned));
     }
-    // Scripts with a variable in the path do not name the folder.
-    for name in [package.name.as_str(), short(&package.name)] {
-        data.extend(["/var/lib", "/etc"].map(|place| format!("{place}/{name}")));
+    // Scripts with a variable in the path do not name the folder. `$1` only says what is going on.
+    if script.split('$').skip(1).any(|part| part.starts_with(|c: char| c.is_ascii_alphabetic() || "_{".contains(c))) {
+        for name in [package.name.as_str(), short(&package.name)] {
+            goes.places.extend(["/var/lib", "/etc"].map(|place| format!("{place}/{name}")));
+        }
     }
-    data.retain(|path| {
-        let is_plain = path.matches('/').count() > 1 && !path.contains("..") && !SHARED.contains(&path.as_str());
-        is_plain && !HARMLESS.iter().any(|place| is_in(path, place)) && {
+    goes.places.sort();
+    goes.places.dedup();
+    goes.places.retain(|path| {
+        path.matches('/').count() > 1 && !path.contains("..") && !is_harmless(path) && {
             let below = host.below(path);
-            below.more || below.files.iter().any(|file| !package.files.contains(file))
+            let more = below.more || below.files.iter().any(|file| !package.files.contains(file));
+            goes.data.extend(more.then(|| path.clone()));
+            more || !below.files.is_empty()
         }
     });
-    data.sort();
+    goes.data.retain(|path| !is_harmless(path));
+    goes.data.sort();
     // What is in a folder that is named already says nothing new.
-    data.dedup_by(|path, before| is_in(path, before));
-    data
+    goes.data.dedup_by(|path, before| is_in(path, before));
+    goes.settings = package.files.iter().filter(|file| host.is_there(file)).cloned().collect();
+    goes
 }
 
-fn purge(id: &str, title: Text, what: Text, after: Text, packages: &[Package]) -> Finding {
+/// Is this a path with a part that only the shell knows (`*`, `{a,b}`, `$x`), and is there something it may mean?
+fn is_pattern(host: &Host, package: &Package, word: &str) -> bool {
+    let Some((known, _)) = word.find(['*', '?', '[', '{', '$']).map(|at| word.split_at(at)) else { return false };
+    let Some((folder, begin)) = known.rsplit_once('/').filter(|(folder, _)| folder.starts_with('/')) else {
+        return false;
+    };
+    let is_other = |name: &str| name.starts_with(begin) && !package.files.contains(&format!("{folder}/{name}"));
+    // One we may not look into may have something.
+    host.list(folder).is_none_or(|all| all.iter().any(|entry| is_other(&entry.name)))
+}
+
+/// The script with every command on one line, and with the path instead of a variable that stands for one.
+fn resolved(script: &str) -> String {
+    let script = script.replace("\\\n", " ");
+    let path = |line| {
+        let (name, path) = str::trim(line).split_once('=')?;
+        let path = path.trim_matches(['"', '\'']);
+        (path.starts_with('/') && !path.contains([' ', ';', '$', '`'])).then_some((name, path))
+    };
+    let paths: HashMap<&str, &str> = script.lines().filter_map(path).collect();
+    let mut parts = script.split('$');
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let inside = part.strip_prefix('{');
+        let text = inside.unwrap_or(part);
+        let end = text.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(text.len());
+        let (name, rest) = text.split_at(end);
+        let rest = if inside.is_some() { rest.strip_prefix('}') } else { Some(rest) };
+        match paths.get(name).zip(rest) {
+            Some((path, rest)) => out.extend([path, rest]),
+            None => out.extend(["$", part]),
+        }
+    }
+    out
+}
+
+fn purge(package: &Package, goes: &Goes) -> Finding {
     // Without a terminal dpkg must not ask anything. `env` sets that, a command of ours has no variables of its own.
     let mut args = ["DEBIAN_FRONTEND=noninteractive", "/usr/bin/dpkg", "--purge"].map(str::to_owned).to_vec();
-    args.extend(
-        packages.iter().map(|p| if p.arch == "all" { p.name.clone() } else { format!("{}:{}", p.name, p.arch) }),
-    );
-    let plan = Plan::Command(vec![Fixed { program: "/usr/bin/env".into(), args, interactive: false }]);
-    let parts = packages.iter().map(|package| Part { name: package.name.clone(), bytes: 0 }).collect();
-    let mut finding = Finding::new(id, Area::Orphans, Risk::Touchy, title, what, after, plan);
+    args.push(package.full_name());
+    let plan = Plan::Command(vec![Fixed { program: "/usr/bin/env".into(), args, ..Fixed::default() }]);
+    let (what, after) = if goes.data.is_empty() {
+        (
+            t(
+                "Das Programm ist entfernt, nur seine Einstellungen für alle Benutzer sind noch da.",
+                "The program is removed, only its settings for all users are still there.",
+            ),
+            t(
+                "Nicht umkehrbar. Nach einer neuen Installation gelten die Vorgaben.",
+                "Cannot be undone. After a new installation the defaults apply.",
+            ),
+        )
+    } else {
+        let places = goes.data.join(", ");
+        (
+            t(
+                "Das Programm ist entfernt, seine Einstellungen und Daten sind noch da.",
+                "The program is removed, its settings and data are still there.",
+            ),
+            t(
+                &format!("Nicht umkehrbar. Der Paketdienst kann auch löschen, was hier liegt: {places}"),
+                &format!("Cannot be undone. The package manager may delete what is in these places, too: {places}"),
+            ),
+        )
+    };
+    let title = Text::same(package.name.as_str());
+    let mut finding = Finding::new(&package.id(), Area::Orphans, Risk::Touchy, title, what, after, plan);
     finding.admin = true;
-    finding.measured(0, packages.len() as u64, parts)
+    finding.measured(0, 1, vec![Part { name: package.name.clone(), bytes: 0 }])
 }
 
 pub(super) fn flatpak_data(host: &Host, found: &Found) {

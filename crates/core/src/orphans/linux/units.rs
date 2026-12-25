@@ -1,7 +1,7 @@
 //! Units of systemd whose program is gone, and links that switch on units nobody has any more. systemd looks for units
 //! by name in a list of folders, so a link counts by its name and not by where it leads.
 
-use super::host::{By, Host, Presence, words};
+use super::host::{By, Host, Presence, is_in, words};
 use super::{Hit, Kind};
 use std::collections::{HashMap, HashSet};
 
@@ -30,7 +30,7 @@ pub(super) fn of_the_system(host: &Host) -> Vec<Hit> {
     folders.extend(below("/run/systemd", "system"));
     folders.push(folder("/usr/local/lib/systemd/system", Of::Computer));
     folders.push(folder("/usr/lib/systemd/system", Of::Computer));
-    search(host, &folders).unwrap_or_default()
+    search(host, &folders, false).unwrap_or_default()
 }
 
 pub(super) fn of_users(host: &Host) -> Vec<Hit> {
@@ -50,7 +50,7 @@ pub(super) fn of_users(host: &Host) -> Vec<Hit> {
     folders.push(folder("/usr/local/lib/systemd/user".into(), Of::Computer));
     folders.push(folder("/usr/lib/systemd/user".into(), Of::Computer));
     folders.extend(host.data_dirs().iter().map(|data| folder(format!("{data}/systemd/user"), Of::Nobody)));
-    search(host, &folders).unwrap_or_default()
+    search(host, &folders, true).unwrap_or_default()
 }
 
 fn below(run: &str, name: &str) -> Vec<Folder> {
@@ -77,12 +77,15 @@ struct Gone {
     what: String,
     /// Where it is missing
     places: Vec<String>,
+    /// The text that says so: the unit and its extra settings
+    texts: Vec<String>,
     /// The files a package may own. When it does, the unit stays, and with it everything that starts it.
     files: Vec<String>,
 }
 
-/// `None` when one of the folders cannot be read: then there may be a unit we do not know about.
-fn search(host: &Host, folders: &[Folder]) -> Option<Vec<Hit>> {
+/// `None` when one of the folders cannot be read: then there may be a unit we do not know about. `users`: there are more
+/// folders in the profiles of others. A unit for all users that is missing here may be in one of those.
+fn search(host: &Host, folders: &[Folder], users: bool) -> Option<Vec<Hit>> {
     // Without systemd as the first process nobody uses the units, and some may be leftovers of a package that is fine.
     if !host.is_there("/run/systemd/system") {
         return None;
@@ -98,6 +101,7 @@ fn search(host: &Host, folders: &[Folder]) -> Option<Vec<Hit>> {
     let mut requires: Vec<(String, String)> = Vec::new();
     let mut everything: Vec<(String, String)> = Vec::new();
     let (mut files, mut links, mut wants, mut others) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut open = Vec::new();
     // XDG_DATA_DIRS may name one of them again.
     for folder in folders.iter().filter(|folder| seen.insert(&folder.path)) {
         let entries = match host.list(&folder.path) {
@@ -106,6 +110,7 @@ fn search(host: &Host, folders: &[Folder]) -> Option<Vec<Hit>> {
             None if folder.path.starts_with("/run/user/") => continue,
             None => return None,
         };
+        open.push(folder.path.as_str());
         for entry in entries {
             let path = format!("{}/{}", folder.path, entry.name);
             let of = folder.of;
@@ -165,18 +170,24 @@ fn search(host: &Host, folders: &[Folder]) -> Option<Vec<Hit>> {
         files.dedup_by(|again, first| again.0 == first.0);
     }
     let extra = |name: &str| extras.get(name).map_or(&[][..], Vec::as_slice);
-    // As systemd reads it: the unit and then its extra settings. `None` when a part of it cannot be read.
+    // As systemd reads it: the unit and then its extra settings.
+    let texts = |file: &File| -> Vec<String> {
+        let first = file.text.as_ref().unwrap_or(&file.path);
+        std::iter::once(first).chain(extra(&file.name).iter().map(|(_, path)| path)).cloned().collect()
+    };
+    // `None` when a part of it cannot be read.
     let text = |file: &File| -> Option<String> {
-        let paths = std::iter::once(file.text.as_ref().unwrap_or(&file.path))
-            .chain(extra(&file.name).iter().map(|(_, path)| path));
-        let parts = paths.map(|path| host.read(path));
-        Some(parts.collect::<Option<Vec<_>>>()?.join("\n"))
+        Some(texts(file).iter().map(|path| host.read(path)).collect::<Option<Vec<_>>>()?.join("\n"))
     };
 
     // A second file with the same name would take over when the first one goes, and settings for one instance of a
     // template may name another program. Both are more than we can judge.
     let single: HashSet<String> = extras.keys().filter_map(|unit| template(unit).filter(|all| all != unit)).collect();
     files.retain(|file| file.of != Of::Nobody && names[&file.name] == 1 && !single.contains(&file.name));
+    // `users`: what this user has changed for himself says nothing about the unit of all.
+    let is_for_all = |path: &str| folders.iter().any(|folder| folder.of == Of::Computer && is_in(path, &folder.path));
+    let is_sure = |file: &File| !users || file.of == Of::User;
+    files.retain(|file| is_sure(file) || extra(&file.name).iter().all(|(_, path)| is_for_all(path)));
     let own = |file: &File| Vec::from_iter((file.of == Of::Computer).then(|| file.path.clone()));
     let mut services: HashMap<&str, Gone> = HashMap::new();
     // Timers, sockets and paths with the service they start
@@ -187,12 +198,16 @@ fn search(host: &Host, folders: &[Folder]) -> Option<Vec<Hit>> {
             let home = host.home().filter(|_| file.of == Of::User);
             let by = By { desktop: false, own: file.of == Of::User };
             if let Some((what, places)) = text(file).and_then(|text| program_gone(host, &text, home, by)) {
-                services.insert(&file.name, Gone { what, places, files: own(file) });
+                services.insert(&file.name, Gone { what, places, texts: texts(file), files: own(file) });
             }
         } else if is_starter(&file.name) {
             starters.extend(text(file).and_then(|text| starts(&file.name, &text)).map(|service| (file, service)));
         }
     }
+    let everywhere = |unit: &str| -> Vec<String> {
+        let names = [Some(unit.to_owned()), template(unit)];
+        open.iter().flat_map(|folder| names.iter().flatten().map(move |name| format!("{folder}/{name}"))).collect()
+    };
     let is_there =
         |unit: &str| names.contains_key(unit) || template(unit).is_some_and(|unit| names.contains_key(&unit));
     // Units that start one of these, or a service that is gone already
@@ -200,13 +215,15 @@ fn search(host: &Host, folders: &[Folder]) -> Option<Vec<Hit>> {
         let mut gone: HashMap<String, Gone> =
             services.iter().map(|(name, gone)| ((*name).to_owned(), gone.clone())).collect();
         for (file, service) in starters.iter().filter(|(file, _)| !stay.contains(file.name.as_str())) {
-            let (places, more) = match of_gone(&gone, service) {
-                Some(gone) => (gone.places.clone(), gone.files.clone()),
-                None if !is_there(service) => Default::default(),
+            let (places, texts, more) = match of_gone(&gone, service) {
+                // For others the service of this name may be another one.
+                Some(gone) if !is_sure(file) && gone.files.is_empty() => continue,
+                Some(gone) => (gone.places.clone(), gone.texts.clone(), gone.files.clone()),
+                None if is_sure(file) && !is_there(service) => (everywhere(service), Vec::new(), Vec::new()),
                 None => continue,
             };
             let files = own(file).into_iter().chain(more).collect();
-            gone.insert(file.name.clone(), Gone { what: service.clone(), places, files });
+            gone.insert(file.name.clone(), Gone { what: service.clone(), places, texts, files });
         }
         gone
     };
@@ -244,7 +261,7 @@ fn search(host: &Host, folders: &[Folder]) -> Option<Vec<Hit>> {
         Some(Hit {
             kind,
             label: format!("{label} -> {}", gone.what),
-            change: Some(host.away(&file.path, file.of == Of::Computer, &gone.places)?),
+            change: Some(host.away(&file.path, file.of == Of::Computer, &gone.places, &gone.texts)?),
             admin: file.of == Of::Computer,
             files: gone.files,
         })
@@ -255,8 +272,10 @@ fn search(host: &Host, folders: &[Folder]) -> Option<Vec<Hit>> {
     }
     // What leads to a unit goes with it, so nothing is left behind.
     let along = |file: &File, gone: &Gone| Gone { files: [own(file), gone.files.clone()].concat(), ..gone.clone() };
+    let gone_for =
+        |file: &File, unit: &str| of_gone(&gone, unit).filter(|gone| is_sure(file) || !gone.files.is_empty());
     for file in others.iter().filter(|file| file.of != Of::Nobody) {
-        let gone = aliases.get(&file.name).and_then(|unit| of_gone(&gone, unit));
+        let gone = aliases.get(&file.name).and_then(|unit| gone_for(file, unit));
         hits.extend(gone.and_then(|gone| hit(Kind::Units, file.name.clone(), file, along(file, gone))));
     }
 
@@ -266,24 +285,31 @@ fn search(host: &Host, folders: &[Folder]) -> Option<Vec<Hit>> {
         let notes = ["deb-systemd-helper-enabled", "deb-systemd-user-helper-enabled"];
         notes.iter().any(|folder| host.is_there(&format!("/var/lib/systemd/{folder}/{unit}.dsh-also")))
     };
-    let dead = |file: &File, place: String| Gone { what: place.clone(), places: vec![place], files: own(file) };
-    for (link, place) in links {
+    let dead = |file: &File, place: String, unit: &str| Gone {
+        what: place.clone(),
+        places: [vec![place], everywhere(unit), everywhere(&file.name)].concat(),
+        texts: Vec::new(),
+        files: own(file),
+    };
+    for (link, place) in links.into_iter().filter(|(link, _)| is_sure(link)) {
         // An alias: systemd takes the name at its end and looks for that unit in all folders.
         let Some(target) = host.link(&link.path) else { continue };
         let is_gone = |unit: &str| !names.contains_key(unit) && !of_debian(unit);
-        if is_gone(&link.name) && target.rsplit('/').next().is_some_and(is_gone) {
-            hits.extend(hit(Kind::UnitLinks, link.name.clone(), &link, dead(&link, place)));
+        let unit = target.rsplit('/').next().unwrap_or_default();
+        if is_gone(&link.name) && is_gone(unit) {
+            hits.extend(hit(Kind::UnitLinks, link.name.clone(), &link, dead(&link, place, unit)));
         }
     }
     for (folder, link) in wants.iter().filter(|(_, link)| !of_debian(&link.name)) {
         let label = format!("{folder}/{}", link.name);
-        if let Some(gone) = of_gone(&gone, &link.name) {
+        if let Some(gone) = gone_for(link, &link.name) {
             hits.extend(hit(Kind::Units, label, link, along(link, gone)));
         } else if is_file(&link.name)
+            && is_sure(link)
             && !is_there(&link.name)
             && let (Presence::Missing, place) = host.find(&link.path)
         {
-            hits.extend(hit(Kind::UnitLinks, label, link, dead(link, place)));
+            hits.extend(hit(Kind::UnitLinks, label, link, dead(link, place, &link.name)));
         }
     }
     Some(hits)
@@ -364,10 +390,10 @@ fn program_gone(host: &Host, text: &str, home: Option<&str>, by: By) -> Option<(
         return None;
     }
     let lines = |wanted: &str| {
-        let mut lines: Vec<&str> = Vec::new();
+        let mut lines = Vec::new();
         for (_, value) in settings.iter().filter(|(key, _)| key == wanted) {
             // An empty one forgets all before it.
-            if value.is_empty() { lines.clear() } else { lines.push(value) }
+            if value.is_empty() { lines.clear() } else { lines.extend(commands(value)) }
         }
         lines
     };
@@ -375,13 +401,25 @@ fn program_gone(host: &Host, text: &str, home: Option<&str>, by: By) -> Option<(
     let starts = lines("ExecStart");
     let gone = starts.iter().map(|line| missing(line)).collect::<Option<Vec<_>>>()?;
     // With a `-` in front systemd takes the missing program for a success and does the rest.
-    let may_fail = |line: &&str| line.split(|c| !"@:+!-".contains(c)).next().is_some_and(|front| front.contains('-'));
+    let may_fail = |line: &String| line.split(|c| !"@:+!-".contains(c)).next().is_some_and(|front| front.contains('-'));
     let rest = ["ExecCondition", "ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost"];
-    if starts.iter().all(may_fail) && rest.iter().flat_map(|key| lines(key)).any(|line| missing(line).is_none()) {
+    if starts.iter().all(may_fail) && rest.iter().flat_map(|key| lines(key)).any(|line| missing(&line).is_none()) {
         return None;
     }
     let what = gone.first()?.what.clone();
-    Some((what, gone.into_iter().filter_map(|start| start.place).collect()))
+    Some((what, gone.into_iter().flat_map(|start| start.places).collect()))
+}
+
+/// The commands of one line, there may be several with a `;` in between. One inside of quotes belongs to the command.
+fn commands(line: &str) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for part in line.split(" ; ") {
+        match all.last_mut().filter(|last| words(last).is_none()) {
+            Some(last) => last.extend([" ; ", part]),
+            None => all.push(part.trim().to_owned()),
+        }
+    }
+    all
 }
 
 /// The words of `ExecStart` without what systemd puts in front. `None` when it is not clear what it starts.

@@ -27,7 +27,9 @@ libc = "0.2"
 # Every feature the areas need, so nobody else has to touch this file.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
+    "Wdk_System_Registry",
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_NetworkManagement_WindowsFirewall",
     "Win32_Security",
     "Win32_Security_Authorization",
@@ -40,6 +42,7 @@ windows = { version = "0.62", features = [
     "Win32_System_IO",
     "Win32_System_Ioctl",
     "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
     "Win32_System_Ole",
     "Win32_System_Pipes",
     "Win32_System_Power",

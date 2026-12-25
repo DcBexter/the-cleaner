@@ -2,8 +2,10 @@
 //! belongs to the user is reported at once. For what lies outside of the profile the package manager is asked first, in
 //! one call for everything: a file that belongs to a package stays, even when its program is missing.
 //!
-//! Two findings per kind at most, like on Windows: what belongs to this user, and what belongs to the computer (ID with
-//! `:all`) and needs administrator rights.
+//! What belongs to this user is one finding per kind. What belongs to the computer needs administrator rights, and there
+//! every entry is a finding of its own (ID with `:all:` and its path): the helper gets only IDs and searches again, and
+//! as root it sees more than the user or none of what protects an entry in his profile. So it never removes anything
+//! that was not chosen.
 
 mod desktop;
 mod host;
@@ -33,7 +35,7 @@ struct Hit {
     change: Option<Change>,
     /// Outside of the profile, so it needs administrator rights.
     admin: bool,
-    /// When a package owns one of these, the entry stays: its own file and those it only makes sense with.
+    /// When a package owns one of these, the entry stays: its own file first, then those it only makes sense with.
     files: Vec<String>,
 }
 
@@ -154,8 +156,25 @@ impl Kind {
         }
     }
 
-    /// The finding for all hits of this kind, for the user or for the whole computer.
-    fn finding(self, mut hits: Vec<Hit>) -> Option<Finding> {
+    fn findings(self, hits: Vec<Hit>) -> impl Iterator<Item = Finding> {
+        // cron is only shown, so it needs no rights and there is only one finding.
+        let (all, own): (Vec<_>, Vec<_>) = hits.into_iter().partition(|hit| hit.admin && self != Self::Cron);
+        let own = (!own.is_empty()).then(|| self.finding(own));
+        own.into_iter().chain(all.into_iter().map(move |hit| {
+            let path = hit.files.first().cloned().unwrap_or_default();
+            let name = path.rsplit('/').next().unwrap_or(&path);
+            let mut finding = self.finding(vec![hit]);
+            finding.title = t(
+                &format!("{}: {name} (alle Benutzer)", finding.title.de),
+                &format!("{}: {name} (all users)", finding.title.en),
+            );
+            finding.id = format!("{}:all:{path}", finding.id);
+            finding.admin = true;
+            finding
+        }))
+    }
+
+    fn finding(self, mut hits: Vec<Hit>) -> Finding {
         hits.sort_by(|a, b| a.label.cmp(&b.label));
         // The name of a program can be there twice, then the file tells them apart.
         for at in 1..hits.len() {
@@ -166,23 +185,12 @@ impl Kind {
             }
         }
         let (id, title, what, after) = self.texts();
-        // cron is only shown, so it needs no rights and there is only one finding.
-        let admin = hits.first()?.admin && self != Self::Cron;
-        let (id, title) = if admin {
-            let title = t(&format!("{} (alle Benutzer)", title.de), &format!("{} (all users)", title.en));
-            (format!("{id}:all"), title)
-        } else {
-            (id.to_owned(), title)
-        };
         // One for every change, in the same order.
         let parts: Vec<_> = hits.iter().map(|hit| Part { name: hit.label.clone(), bytes: 0 }).collect();
         let plan = Plan::Changes(hits.into_iter().filter_map(|hit| hit.change).collect());
         // Never ticked beforehand: it frees nothing, so it should be a decision.
         let count = parts.len() as u64;
-        let mut finding =
-            Finding::new(&id, Area::Orphans, Risk::Touchy, title, what, after, plan).measured(0, count, parts);
-        finding.admin = admin;
-        Some(finding)
+        Finding::new(id, Area::Orphans, Risk::Touchy, title, what, after, plan).measured(0, count, parts)
     }
 }
 
@@ -236,23 +244,19 @@ fn search(host: &Host, found: &Found) {
         // One that crashes keeps what it has reported, the others go on.
         let mut hits: Vec<Hit> = searches.into_iter().flat_map(|s| s.join().unwrap_or_default()).collect();
         let settings = settings.join().unwrap_or_default();
-        let folders = settings.open.iter().flat_map(|(_, folders)| folders);
-        let files: Vec<&str> = hits.iter().flat_map(|hit| &hit.files).chain(folders).map(String::as_str).collect();
+        let files = hits.iter().flat_map(|hit| &hit.files).chain(settings.files());
+        let files: Vec<&str> = files.map(String::as_str).collect();
         let owners = packages::ask(host, &files);
         hits.retain(|hit| !hit.files.iter().any(|file| owners.have(file)));
         report(hits, found);
-        leftovers::with_data(settings, &owners, found);
+        settings.report(&owners, found);
     });
 }
 
 fn report(mut hits: Vec<Hit>, found: &Found) {
     for kind in KINDS {
-        for admin in [false, true] {
-            // cron is one finding for both.
-            let is_this = |hit: &Hit| hit.kind == kind && (hit.admin == admin || kind == Kind::Cron);
-            let (these, rest) = hits.into_iter().partition(is_this);
-            hits = rest;
-            kind.finding(these).into_iter().for_each(found);
-        }
+        let (these, rest) = hits.into_iter().partition(|hit| hit.kind == kind);
+        hits = rest;
+        kind.findings(these).for_each(found);
     }
 }
