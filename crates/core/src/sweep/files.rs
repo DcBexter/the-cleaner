@@ -232,9 +232,9 @@ struct Names {
 impl Names {
     /// What is free when this name goes, after all that were asked about before.
     fn freed(&self, entry: &Entry) -> u64 {
-        // On Windows a listing does not say how many names a file has, and asking takes ten times as long as listing it.
+        // On Windows a listing does not say how many names a file has, and asking takes as long as listing it.
         // ponytail: so only large files are asked about, and the first small ones. Once there is one with several names,
-        // all are. What may be missed is a few small files, so the size is a little too large then.
+        // all are. A few small files before it may be missed, then the size is a little too large.
         const LARGE: u64 = 64 * 1024;
         const FIRST: u64 = 64;
         let ask = entry.bytes >= LARGE || self.met.load(Relaxed) || self.asked.fetch_add(1, Relaxed) < FIRST;
@@ -252,22 +252,37 @@ impl Names {
     }
 }
 
-/// The number of a file, with that of its drive, and how many names it has.
+/// Drive and number of a file, and how many names it has. `None` when the drive does not say: those with FAT know no
+/// second names.
+///
+/// A listing does not have this on Windows. Asking by name takes a few microseconds, opening the file ten times that.
 #[cfg(windows)]
 fn names_of(path: &Path) -> Option<((u64, u64), u64)> {
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, GetFileInformationByHandle,
-    };
-    let mut open = fs::OpenOptions::new();
-    let file = open.access_mode(FILE_READ_ATTRIBUTES.0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0).open(path).ok()?;
-    let mut about = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY: the file is open, and `about` is valid memory for the result.
-    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut about) }.ok()?;
-    let number = u64::from(about.nFileIndexHigh) << 32 | u64::from(about.nFileIndexLow);
-    Some(((about.dwVolumeSerialNumber.into(), number), about.nNumberOfLinks.into()))
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
+    use windows::Wdk::Storage::FileSystem::{FILE_STAT_INFORMATION, FileStatInformation, NtQueryInformationByName};
+    use windows::Win32::Foundation::UNICODE_STRING;
+    use windows::Win32::System::IO::IO_STATUS_BLOCK;
+    use windows::core::PWSTR;
+    // The way Windows itself writes paths: `\??\C:\x`, and `\??\UNC\server\share\x`
+    let text: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let share = text.starts_with(&[92, 92]);
+    let start = if share { r"\??\UNC" } else { r"\??\" };
+    let mut name: Vec<u16> = start.encode_utf16().chain(text.iter().skip(usize::from(share)).copied()).collect();
+    let length = u16::try_from(size_of_val(name.as_slice())).ok()?;
+    let name = UNICODE_STRING { Length: length, MaximumLength: length, Buffer: PWSTR(name.as_mut_ptr()) };
+    let place =
+        OBJECT_ATTRIBUTES { Length: size_of::<OBJECT_ATTRIBUTES>() as u32, ObjectName: &name, ..Default::default() };
+    let mut about = FILE_STAT_INFORMATION::default();
+    // SAFETY: the name and all structures live through the call, and the size is that of `about`.
+    unsafe {
+        let (out, size) = ((&raw mut about).cast(), size_of::<FILE_STAT_INFORMATION>() as u32);
+        NtQueryInformationByName(&place, &mut IO_STATUS_BLOCK::default(), out, size, FileStatInformation)
+    }
+    .ok()
+    .ok()?;
+    // Two files on two drives may have the same number, the letter tells them apart.
+    Some(((text.first().copied().unwrap_or_default().into(), about.FileId as u64), about.NumberOfLinks.into()))
 }
 
 #[cfg(unix)]
