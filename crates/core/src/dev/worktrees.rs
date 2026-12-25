@@ -531,6 +531,8 @@ pub(crate) struct Checked {
     pub entry: FileSet,
     /// The names of what is only here
     own: Vec<String>,
+    /// See [`Worktree::all_in_bin`]
+    all_in_bin: bool,
     /// Files Git has that are missing in the folder already: none or all
     missing: usize,
     /// The last change of a file in it
@@ -715,6 +717,7 @@ impl Round<'_> {
             linked: Linked::default(),
             entry,
             own: Vec::new(),
+            all_in_bin: false,
             missing: 0,
             newest: 0,
             notes: Vec::new(),
@@ -1011,6 +1014,7 @@ impl Round<'_> {
                 built.push(FileSet { keep, ..proven(&part.folder, newest) });
             }
         }
+        let all_in_bin = !unknown.is_empty() && own.len() == unknown.len();
         notes.sort_by(|a, b| a.de.cmp(&b.de));
         notes.dedup();
         if self.used.leads_to(&key(top)) {
@@ -1035,6 +1039,7 @@ impl Round<'_> {
             linked: seen.linked,
             entry,
             own,
+            all_in_bin,
             missing,
             newest,
             notes,
@@ -1537,9 +1542,9 @@ fn of_entries(common: &Path, mut list: Vec<Checked>, ticked: bool) -> Finding {
 
 impl Checked {
     fn plan(&self) -> Worktree {
-        let Self { pair, own, newest, .. } = self;
+        let Self { pair, own, all_in_bin, newest, .. } = self;
         let (entry, folder) = (pair.entry.clone(), pair.folder.clone());
-        Worktree { entry, folder, gone: pair.gone, own: own.clone(), newest: *newest }
+        Worktree { entry, folder, gone: pair.gone, own: own.clone(), all_in_bin: *all_in_bin, newest: *newest }
     }
 }
 

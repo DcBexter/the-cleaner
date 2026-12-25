@@ -536,6 +536,7 @@ pub fn runs() -> Vec<Run> {
                 title: finding.title.clone(),
                 path: finding.parts.first().map(|part| part.name.clone()).unwrap_or_default(),
                 bytes: if open.is_some() { 0 } else { finding.bytes },
+                in_bin: if open.is_some() { 0 } else { in_bin(finding) },
                 count: if open.is_some() { 0 } else { finding.count },
                 open,
                 back: finding.way_back(),
@@ -548,6 +549,10 @@ pub fn runs() -> Vec<Run> {
         Run { run, time, bytes, count, entries, undoable, undone, admin: false }
     };
     rows.iter().map(run).collect()
+}
+
+fn in_bin(finding: &Finding) -> u64 {
+    if finding.way_back() == WayBack::Bin { finding.bytes } else { 0 }
 }
 
 /// The folder of a sample finding and what goes from it. The plans of the samples are empty, so its parts tell.
@@ -744,7 +749,8 @@ pub fn sweep(findings: &[Finding], progress: &Progress) -> Report {
         } else {
             progress.start(&finding.id);
             progress.advance(finding.bytes, finding.count);
-            report.done.push(Done { id: finding.id.clone(), bytes: finding.bytes, count: finding.count });
+            let Finding { id, bytes, count, .. } = finding;
+            report.done.push(Done { id: id.clone(), bytes: *bytes, in_bin: in_bin(finding), count: *count });
         }
     }
     report

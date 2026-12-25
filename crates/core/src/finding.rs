@@ -483,6 +483,8 @@ pub(crate) struct Worktree {
     pub gone: bool,
     /// Files that lie only there. The user was told their names.
     pub own: Vec<String>,
+    /// All of them go into the recycle bin. It takes no links, and nothing out of build folders goes there.
+    pub all_in_bin: bool,
     /// The last change of a file in it, in Unix seconds
     pub newest: i64,
 }
@@ -714,8 +716,9 @@ impl Finding {
             _ if self.area == Area::Traces => WayBack::None,
             Plan::Changes(_) => WayBack::History,
             Plan::Files(sets) if sets.iter().all(|set| set.way == Way::Bin) => WayBack::Bin,
-            // What Git has comes back with one command, and the text names it. The rest is in the bin.
-            Plan::Worktrees(list) if list.iter().any(|one| !one.own.is_empty()) => WayBack::Bin,
+            // What Git has comes back with one command, and the text names it. Is only a part of the rest in the bin, the
+            // text says so, and nobody shall count on it here.
+            Plan::Worktrees(list) if list.iter().any(|one| one.all_in_bin) => WayBack::Bin,
             Plan::Chosen(_, Way::Bin) => WayBack::Bin,
             _ => WayBack::None,
         }
@@ -750,6 +753,9 @@ pub struct Report {
 pub struct Done {
     pub id: String,
     pub bytes: u64,
+    /// So many of the bytes are in the recycle bin now, and still take up room.
+    #[serde(default)]
+    pub in_bin: u64,
     pub count: u64,
 }
 

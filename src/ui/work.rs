@@ -5,7 +5,7 @@ use super::say::{bytes, t};
 use crate::world::{Found, Installed, Task, World, merged};
 use cleaner_core::background::Item;
 use cleaner_core::context::{self, Context};
-use cleaner_core::finding::{Finding, Report, WayBack};
+use cleaner_core::finding::{Finding, Report};
 use cleaner_core::journal::{Journal, Run};
 use cleaner_core::programs::Program;
 use cleaner_core::settings::Settings;
@@ -143,17 +143,12 @@ pub struct Freed {
 }
 
 impl Freed {
-    pub fn add(&mut self, bytes: u64, back: WayBack) {
-        *(if back == WayBack::Bin { &mut self.bin } else { &mut self.free }) += bytes;
-    }
-
-    /// `about` knows where each finding went.
-    pub fn of(report: &Report, about: &HashMap<String, About>) -> Self {
-        let mut freed = Self::default();
-        for done in &report.done {
-            freed.add(done.bytes, about.get(&done.id).map_or(WayBack::None, |about| about.back));
-        }
-        freed
+    /// From all bytes of something, and those of them that went into the recycle bin.
+    pub fn of(all: impl Iterator<Item = (u64, u64)>) -> Self {
+        all.fold(Self::default(), |sum, (bytes, bin)| Self {
+            free: sum.free + bytes.saturating_sub(bin),
+            bin: sum.bin + bin,
+        })
     }
 
     /// The large line: never says something is free that is not.
@@ -182,7 +177,6 @@ impl Freed {
 /// What the window remembers about a finding while it is worked on, for the time after.
 pub struct About {
     pub name: String,
-    pub back: WayBack,
 }
 
 /// Where the log of this program is written right now.

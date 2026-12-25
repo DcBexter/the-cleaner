@@ -110,7 +110,7 @@ With `--json` every command answers with one JSON document on the standard outpu
 - `ticked`: `clean` takes it without `--only`
 - `new`: The rule is new and nobody has reviewed it yet.
 - `running`: This program is running and has to be closed first.
-- `way_back`: `history` can be undone with `history undo`, `bin` is in the recycle bin, `none` is for good
+- `way_back`: `history` can be undone with `history undo`, `bin` is in the recycle bin (of a worktree that is what was only there), `none` is for good
 
 `orphans --json` and `clean --dry-run --json` have the same form.
 

@@ -117,6 +117,11 @@ pub(crate) fn now() -> i64 {
     crate::journal::now() + if cfg!(test) { 30 * 24 * 60 * 60 } else { 0 }
 }
 
+/// So many of these bytes still take up room.
+fn in_bin(way: Way, bytes: u64) -> u64 {
+    if way == Way::Bin { bytes } else { 0 }
+}
+
 /// What does not change while a finding is measured or deleted.
 struct Work<'a> {
     places: &'a Places,
@@ -306,6 +311,7 @@ impl<'a> Work<'a> {
                 Ok(Some((place, real))) => {
                     let (gone, all_reached) = self.remove(place, &real, None, progress, stop);
                     total.bytes += gone.bytes;
+                    total.in_bin += in_bin(set.way, gone.bytes);
                     total.count += gone.files;
                     skipped.extend(gone.skipped);
                     if !all_reached {
@@ -373,7 +379,7 @@ impl<'a> Work<'a> {
         }
         // An empty folder counts too, otherwise nobody would hear that it is gone.
         let count = (gone.files + gone.links).max(u64::from(!stays));
-        Outcome { bytes: gone.bytes, count, open: joined(&why), backup: None }
+        Outcome { bytes: gone.bytes, in_bin: in_bin(way, gone.bytes), count, open: joined(&why), backup: None }
     }
 
     /// A file right at the top of a drive. `files` holds the folder open while it deletes and never does that with a
@@ -1050,7 +1056,7 @@ mod tests {
         let places = Places::default();
         assert_eq!(measure_in(&places, elevated, vec![set.clone()]).count, 1);
         let gone = clean_in(&places, elevated, &[set], &Progress::new());
-        assert_eq!((gone.count, gone.bytes, gone.open), (1, 5, None));
+        assert_eq!((gone.count, gone.bytes, gone.in_bin, gone.open), (1, 5, 5, None));
         assert!(!root.join("a.log").exists());
 
         // The same by hand: a folder with all in it, and a single file.

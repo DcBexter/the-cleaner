@@ -72,6 +72,7 @@ fn holds_only(folder: &Path, names: &[String]) -> bool {
 
 fn add(all: &mut Outcome, more: Outcome) {
     all.bytes += more.bytes;
+    all.in_bin += more.in_bin;
     all.count += more.count;
     all.open = more.open.or(all.open.take());
 }
@@ -366,6 +367,30 @@ mod tests {
         bed.stays("target/other.pfx");
     }
 
+    /// Nothing out of a build folder goes into the recycle bin, so nobody may say that it does.
+    #[test]
+    fn own_files_among_built_ones_are_never_promised_in_the_bin() {
+        let bed = Bed::new();
+        let tree = bed.tree("fix-7");
+        build(&tree, 5);
+        plant(&tree, "target/debug/notes.docx", "mine");
+        let one = bed.offer();
+        assert!(one.what.en.contains("target/debug/notes.docx") && one.after.en.contains("They are gone afterwards."));
+        assert_eq!((one.risk, one.way_back()), (Risk::Touchy, WayBack::None));
+        // Another file that does go there does not save this one.
+        plant(&tree, ".env", "A=1");
+        let one = bed.offer();
+        assert!(one.after.en.contains("except links and what is in build folders"));
+        assert_eq!(one.way_back(), WayBack::None);
+        fs::remove_file(tree.join("target/debug/notes.docx")).unwrap();
+        assert_eq!(bed.offer().way_back(), WayBack::Bin);
+        fs::remove_file(tree.join(".env")).unwrap();
+        plant(&tree, "target/debug/notes.docx", "mine");
+        let report = bed.clean(&bed.offer());
+        assert!(report.open.is_empty() && !tree.exists());
+        assert!(report.done[0].bytes > 0 && report.done[0].in_bin == 0);
+    }
+
     /// On the runners of GitHub only: it fills the recycle bin there.
     #[test]
     fn system_own_files_of_a_worktree_go_into_the_bin() {
@@ -375,7 +400,10 @@ mod tests {
         let bed = Bed::new();
         let tree = bed.tree("fix-7");
         plant(&tree, ".env", "A=1");
+        build(&tree, 5000);
         let report = bed.clean(&bed.offer());
+        // Only the small file takes up room there.
+        assert!(report.done.iter().all(|done| done.in_bin == 3 && done.bytes > 5000));
         // With administrator rights the bin is only for folders of administrators. Then nothing goes at all.
         assert_eq!(report.open.is_empty(), !tree.exists());
         assert_eq!(tree.join(".env").exists(), tree.join("src/a.txt").exists());

@@ -377,7 +377,11 @@ mod tests {
                 progress.advance(5, 1);
                 progress.start("next");
                 until(|| progress.cancelled());
-                Report { run: 7, done: vec![Done { id: "x".into(), bytes: 5, count: 2 }], ..Report::default() }
+                Report {
+                    run: 7,
+                    done: vec![Done { id: "x".into(), bytes: 5, in_bin: 3, count: 2 }],
+                    ..Report::default()
+                }
             };
             talk(|link| _ = serve(link, || Ok(()), work), &progress)
         });

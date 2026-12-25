@@ -308,8 +308,12 @@ impl Task {
                 Task::Clean { own, .. } => demo::sweep(own, progress),
                 Task::Undo { run, .. } => {
                     let run = demo::runs().into_iter().find(|one| one.run == *run);
-                    let done =
-                        run.iter().map(|run| Done { id: run.run.to_string(), bytes: 0, count: run.undoable as u64 });
+                    let done = run.iter().map(|run| Done {
+                        id: run.run.to_string(),
+                        bytes: 0,
+                        in_bin: 0,
+                        count: run.undoable as u64,
+                    });
                     Report { run: run.as_ref().map_or(0, |run| run.run), done: done.collect(), open: Vec::new() }
                 }
                 Task::Clear { .. } => Report::default(),
@@ -377,7 +381,7 @@ mod tests {
         let why = Text::same("why");
         Report {
             run,
-            done: done.iter().map(|id| Done { id: (*id).into(), bytes: 5, count: 1 }).collect(),
+            done: done.iter().map(|id| Done { id: (*id).into(), bytes: 5, in_bin: 0, count: 1 }).collect(),
             open: open.iter().map(|id| Open { id: (*id).into(), why: why.clone() }).collect(),
         }
     }

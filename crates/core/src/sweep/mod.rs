@@ -55,6 +55,8 @@ const LOG_EVERY: Duration = Duration::from_secs(1);
 #[derive(Default)]
 struct Outcome {
     bytes: u64,
+    /// So many of them went into the recycle bin.
+    in_bin: u64,
     count: u64,
     open: Option<Text>,
     /// The number of its backup in this run, when one was needed
@@ -94,10 +96,10 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
         } else {
             apply(finding, journal, report.run, &mut backups, progress)
         };
-        let Outcome { bytes, count, open, backup } = outcome;
+        let Outcome { bytes, in_bin, count, open, backup } = outcome;
         progress.advance(bytes, count);
         if count > 0 || bytes > 0 {
-            report.done.push(Done { id: finding.id.clone(), bytes, count });
+            report.done.push(Done { id: finding.id.clone(), bytes, in_bin, count });
         }
         // Cancelling is not in the log, it was no decision about this finding
         if !cancelled {
@@ -109,6 +111,7 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
                 // Of traces only the number stays, not even where they were.
                 path: if finding.area == Area::Traces { String::new() } else { first_path(finding) },
                 bytes,
+                in_bin,
                 count,
                 back: finding.way_back(),
                 backup,

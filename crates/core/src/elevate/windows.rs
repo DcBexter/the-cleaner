@@ -650,7 +650,7 @@ mod tests {
             while !progress.cancelled() {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            Report { run, done: vec![Done { id: id.clone(), bytes: 7, count: 1 }], open: Vec::new() }
+            Report { run, done: vec![Done { id: id.clone(), bytes: 7, in_bin: 0, count: 1 }], open: Vec::new() }
         };
         let _ = serve(link, || Ok(()), check);
     }
