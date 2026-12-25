@@ -1,0 +1,31 @@
+[package]
+name = "mein-tool"
+# Platzhalter: Die Nummer vergibt der Ablauf beim Release, siehe AGENTS.md
+version = "0.0.0"
+edition = "2024"
+description = "Short description"
+license = "MIT"
+repository = "https://github.com/DcBexter/mein-tool"
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
+# Aussehen, Einstellungen und Updates, für alle Programme gleich
+rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.7", features = ["look", "settings", "update", "window"] }
+serde = { version = "1", features = ["derive"] }
+rfd = "0.18"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1", default-features = false }
+
+# Bibliotheken auch zum Testen optimieren
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 2
+strip = true
+# Kleinere Datei, dafür dauert der Bau länger.
+# panic bleibt unwind, das braucht der Updater.
+lto = "fat"
+codegen-units = 1

@@ -1,0 +1,31 @@
+# Clippy und Tests auf beiden Systemen, das Format nur unter Linux. Die Schritte stehen in DcBexter/rust-bausteine, Pakete baut nur release.yml.
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'LICENSE']
+  # ohne paths-ignore: Verlangt main einmal beide Prüfungen, hinge ein PR nur mit Doku sonst fest
+  pull_request:
+  workflow_dispatch:
+  workflow_call: # von release.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  # github.workflow ist beim Aufruf aus release.yml deren Name, so bricht keiner den anderen ab
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: DcBexter/rust-bausteine/ablauf/pruefen@13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d # v0.4.4
