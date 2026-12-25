@@ -8,6 +8,7 @@ use crate::programs;
 use crate::progress::Progress;
 use crate::rules;
 use crate::scan::{Wanted, scan};
+use crate::speed::{self, Help};
 use crate::sweep;
 use crate::text::{Text, t};
 use std::collections::{BTreeMap, HashMap};
@@ -146,6 +147,8 @@ pub(super) fn find(
     cx.only(asked.iter().map(|(_, id)| id.clone()).collect());
     let (cx, ways) = (Arc::new(cx), Arc::new(ways));
     let (background, program) = (|id: &str| id.starts_with("background:"), |id: &str| id.starts_with("program:"));
+    // What a card of the speed check offers. The search does not know it.
+    let card = |id: &str| id.starts_with("speed:");
     let search = Arc::new(Progress::new());
     let mut sources: Vec<Source> = Vec::new();
     if asked.iter().any(|(_, id)| background(id)) {
@@ -168,7 +171,16 @@ pub(super) fn find(
             });
         }));
     }
-    if asked.iter().any(|(_, id)| !background(id) && !program(id)) {
+    if asked.iter().any(|(_, id)| card(id)) {
+        let (cx, ways) = (Arc::clone(&cx), Arc::clone(&ways));
+        sources.push(Box::new(move |tell| {
+            speed::check(&cx, &|card| match card.help {
+                Some(Help::Finding(offer)) if ways.contains_key(&offer.id) => tell(&offer.id.clone(), Ok(*offer)),
+                _ => {}
+            });
+        }));
+    }
+    if asked.iter().any(|(_, id)| !background(id) && !program(id) && !card(id)) {
         let (search, wanted) = (Arc::clone(&search), wanted.clone());
         sources.push(Box::new(move |tell| {
             scan(&cx, &wanted, &search, &|finding| {
@@ -246,6 +258,27 @@ mod tests {
         let found = look_for(&[ids, ids].concat(), &Progress::new());
         assert!(found.findings.is_empty());
         assert_eq!(found.open.iter().map(|open| open.id.clone()).collect::<Vec<_>>(), ids);
+    }
+
+    /// Switches TRIM off on a computer that is thrown away. The card appears, and the helper finds its way out by ID.
+    #[cfg(windows)]
+    #[test]
+    fn system_what_a_card_offers_is_found_again() {
+        if std::env::var_os("CLEANER_SYSTEM_TESTS").is_none() {
+            return;
+        }
+        let _turn = speed::TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        let set = |value: &str| {
+            let args = ["behavior", "set", "disabledeletenotify", value];
+            let limits = crate::run::Limits { timeout: Duration::from_secs(60), max_output: 1 << 16 };
+            let never = std::sync::atomic::AtomicBool::new(false);
+            let out = crate::run::run(std::path::Path::new(r"C:\Windows\System32\fsutil.exe"), &args, limits, &never);
+            assert!(out.unwrap().success());
+        };
+        set("1");
+        let found = look_for(&["speed:trim"], &Progress::new());
+        set("0");
+        assert!(found.open.is_empty() && found.findings.len() == 1 && found.findings[0].id == "speed:trim");
     }
 
     #[test]

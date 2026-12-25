@@ -52,8 +52,9 @@ pub enum Help {
     Finding(Box<Finding>),
 }
 
-/// What a card offers, found again by its ID. The helper with administrator rights only gets the ID.
-pub fn finding(cx: &Context, id: &str) -> Option<Finding> {
+/// What a card offers, found again by its ID.
+#[cfg(test)]
+fn finding(cx: &Context, id: &str) -> Option<Finding> {
     let hit = Mutex::new(None);
     check(cx, &|card| match card.help {
         Some(Help::Finding(finding)) if finding.id == id => {
