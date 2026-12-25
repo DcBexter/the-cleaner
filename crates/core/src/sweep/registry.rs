@@ -625,11 +625,22 @@ mod win {
         Ok(Some(hkey))
     }
 
-    /// Opens a key level by level. `create`: makes what is missing. The bool says whether the last one is new.
-    ///
+    /// Opens a key level by level. `create`: makes what is missing. The bool says whether the last one is new. Another
+    /// program can make or delete a key above it at the same moment, then it works the next time.
+    fn reach(key: &str, access: REG_SAM_FLAGS, create: Option<Rights>) -> Result<Option<(Hkey, bool)>, Text> {
+        let mut found = walk(key, access, create);
+        for _ in 0..3 {
+            if found.is_ok() || create.is_none() {
+                break;
+            }
+            found = walk(key, access, create);
+        }
+        found
+    }
+
     /// On the way two links are followed: the classes of the user, and those of the computer that only administrators
     /// can change, such as `CurrentControlSet`. Everything else is somebody's trap or a mistake.
-    fn reach(key: &str, access: REG_SAM_FLAGS, create: Option<Rights>) -> Result<Option<(Hkey, bool)>, Text> {
+    fn walk(key: &str, access: REG_SAM_FLAGS, create: Option<Rights>) -> Result<Option<(Hkey, bool)>, Text> {
         let (root, path) = split(key)?;
         let of_computer = root != HKEY_CURRENT_USER;
         let mut here: Option<Hkey> = None;
