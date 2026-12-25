@@ -2,8 +2,8 @@
 //! the user about.
 
 use super::{Outcome, files};
-use crate::dev::worktrees::{is_empty, still};
-use crate::finding::Worktree;
+use crate::dev::worktrees::{Checked, still};
+use crate::finding::{FileSet, Worktree};
 use crate::progress::Progress;
 use crate::text::t;
 use std::fs;
@@ -24,27 +24,50 @@ pub(super) fn clean(list: &[Worktree], progress: &Progress) -> Outcome {
 }
 
 fn remove(one: &Worktree, progress: &Progress) -> Outcome {
-    let checked = match still(one, progress) {
-        Ok(checked) => checked,
-        Err(why) => return Outcome::stuck(why),
-    };
+    still(one, progress).map_or_else(Outcome::stuck, |checked| carry_out(&checked, progress))
+}
+
+fn carry_out(checked: &Checked, progress: &Progress) -> Outcome {
     #[cfg(unix)]
-    checked.steps.last().into_iter().flatten().for_each(super::unlock::folders);
-    // Each step only when the one before left nothing behind.
+    checked.sources.last().into_iter().for_each(super::unlock::folders);
     let mut all = Outcome::default();
-    for sets in checked.steps {
-        add(&mut all, files::clean(&sets, progress));
+    for sets in &checked.steps {
+        add(&mut all, files::clean_proven(sets, &checked.linked, false, progress));
         if all.open.is_some() || progress.cancelled() {
-            all.open.get_or_insert_with(left);
+            all.open.get_or_insert_with(|| t("Abgebrochen", "Cancelled"));
             return all;
         }
     }
-    if is_gone(&one.folder) || is_empty(&one.folder) {
-        add(&mut all, files::clean(&[checked.entry], progress));
-    } else {
-        all.open = Some(left());
+    // Files that are newer than the check stay without a word.
+    if !checked.is_unchanged() {
+        all.open = Some(t(
+            "Während des Löschens kam etwas dazu oder wurde geöffnet, die eingecheckten Dateien bleiben deshalb",
+            "Something was added or opened while deleting, so the files of the repository stay",
+        ));
+        return all;
+    }
+    // Half of what Git has would look like work without a commit, so from here on nobody can cancel. Only when nothing but
+    // `.git` is left that goes too: without it nobody knows what the rest is.
+    let mut to_the_end = |set: &FileSet| {
+        add(&mut all, files::clean_proven(std::slice::from_ref(set), &checked.linked, true, progress));
+        all.open.is_none()
+    };
+    let is_gone = checked.sources.iter().all(|set| to_the_end(set) && holds_only(&set.folder, &set.keep))
+        && holds_only(checked.folder(), &[])
+        && to_the_end(&checked.entry)
+        && holds_only(&checked.entry.folder, &[]);
+    if !is_gone {
+        all.open.get_or_insert_with(left);
     }
     all
+}
+
+/// Also when the folder itself is gone
+fn holds_only(folder: &Path, names: &[String]) -> bool {
+    match fs::read_dir(folder) {
+        Ok(inside) => inside.flatten().all(|entry| names.iter().any(|name| entry.file_name() == name.as_str())),
+        Err(e) => e.kind() == ErrorKind::NotFound,
+    }
 }
 
 fn add(all: &mut Outcome, more: Outcome) {
@@ -60,10 +83,6 @@ fn left() -> crate::text::Text {
     )
 }
 
-fn is_gone(folder: &Path) -> bool {
-    fs::symlink_metadata(folder).is_err_and(|e| e.kind() == ErrorKind::NotFound)
-}
-
 /// With real repositories, made by the installed Git. Everything looks a month old, see `files::now`.
 #[cfg(test)]
 mod tests {
@@ -75,6 +94,7 @@ mod tests {
     use crate::sweep::{rights, sweep};
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::time::{Duration, UNIX_EPOCH};
 
     const DAY: i64 = 24 * 60 * 60;
@@ -200,7 +220,11 @@ mod tests {
         }
 
         fn clean(&self, finding: &Finding) -> Report {
-            sweep(std::slice::from_ref(finding), &Journal::at(self.root.join("journal"), false), &Progress::new())
+            self.clean_with(finding, &Progress::new())
+        }
+
+        fn clean_with(&self, finding: &Finding, progress: &Progress) -> Report {
+            sweep(std::slice::from_ref(finding), &Journal::at(self.root.join("journal"), false), progress)
         }
 
         fn is_clean(&self, finding: &Finding) {
@@ -636,13 +660,125 @@ mod tests {
         let bed = Bed::new();
         let tree = bed.tree("fix-7");
         fs::remove_file(tree.join("src/a.txt")).unwrap();
-        bed.stays("1 file without a commit");
+        bed.stays("1 file of the repository is missing (src/a.txt), “git restore .” in the folder brings them back.");
+        // The command in the text works.
+        git(&tree, &["restore", "."]);
+        bed.offer();
+        fs::remove_file(tree.join("src/a.txt")).unwrap();
         fs::remove_file(tree.join("Cargo.toml")).unwrap();
         fs::remove_file(tree.join(".gitignore")).unwrap();
         let one = bed.offer();
         assert!(one.risk == Risk::Touchy && one.what.en.contains("All 3 files of the repository are missing"));
         bed.is_clean(&one);
         assert!(!tree.exists() && !bed.entry("fix-7").exists());
+    }
+
+    /// Times are in seconds, so what comes later has to wait for the next one.
+    fn a_moment() {
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+
+    /// When one name of a file goes, the system notes a change for all others. Cargo and uv give nearly all files several.
+    #[test]
+    fn files_with_several_names_go_with_all_of_them() {
+        let bed = Bed::new();
+        plant(&bed.shop, ".gitignore", ".venv/\ntarget/\nown/\n");
+        ["a", "b"].iter().for_each(|part| plant(&bed.shop, &format!("{part}/requirements.txt"), "x\n"));
+        git(&bed.shop, &["add", "."]);
+        git(&bed.shop, &["commit", "-q", "-m", "python"]);
+        let tree = bed.tree("fix-7");
+        build(&tree, 1 << 20);
+        plant(&tree, "a/.venv/lib/big.py", &"x".repeat(1 << 20));
+        for (first, second) in [
+            ("target/debug/deps/libshop.rlib", "target/debug/libshop.rlib"),
+            ("target/debug/deps/libshop.rlib", "target/debug/deep/er/libshop.rlib"),
+            ("a/.venv/lib/big.py", "b/.venv/lib/big.py"),
+            // One name in a build folder and one Git knows
+            ("src/a.txt", "target/debug/a.txt"),
+            ("src/a.txt", "a/.venv/lib/a.txt"),
+        ] {
+            fs::create_dir_all(tree.join(second).parent().unwrap()).unwrap();
+            fs::hard_link(tree.join(first), tree.join(second)).unwrap();
+        }
+        ["a", "b"].iter().for_each(|part| plant(&tree, &format!("{part}/.venv/pyvenv.cfg"), "home = x\n"));
+        let one = bed.offer();
+        a_moment();
+        bed.is_clean(&one);
+        assert!(!tree.exists() && !bed.entry("fix-7").exists());
+    }
+
+    /// Large build folders take a while. Whoever comes back meanwhile finds everything Git has.
+    #[test]
+    fn what_comes_while_build_folders_go_keeps_the_rest_whole() {
+        type Change = fn(&Bed, &Path);
+        let changes: [(Change, &str); 3] = [
+            (|_, tree| plant(tree, "src/new.txt", "mine"), "?? src/new.txt\n"),
+            (|_, tree| plant(tree, "src/a.txt", "mine"), " M src/a.txt\n"),
+            (|bed, tree| _ = git(&bed.shop, &["worktree", "lock", tree.to_str().unwrap()]), ""),
+        ];
+        for (change, status) in changes {
+            let bed = Bed::new();
+            let tree = bed.tree("fix-7");
+            build(&tree, 5);
+            let Plan::Worktrees(list) = bed.offer().plan else { panic!() };
+            let checked = still(&list[0], &Progress::new()).ok().unwrap();
+            a_moment();
+            change(&bed, &tree);
+            let report = carry_out(&checked, &Progress::new());
+            assert!(report.open.unwrap().en.contains("Something was added or opened"));
+            assert!(!tree.join("target/debug").exists() && bed.entry("fix-7").exists());
+            assert_eq!(git(&tree, &["status", "--porcelain"]), status);
+        }
+    }
+
+    #[test]
+    fn whoever_cancels_gets_all_that_git_has_or_nothing_of_it() {
+        const MANY: u64 = 2000;
+        let bed = Bed::new();
+        let names =
+            |folder: &'static str| (0..MANY).map(move |number| format!("{folder}/{}/{number}.txt", number % 20));
+        names("src").for_each(|name| plant(&bed.shop, &name, &name));
+        git(&bed.shop, &["add", "."]);
+        git(&bed.shop, &["commit", "-q", "-m", "many"]);
+        // In the build folder, right behind it and among the sources
+        for (nr, files) in [1, MANY + 2, MANY + 100, MANY + 1000].into_iter().enumerate() {
+            let tree = bed.tree(&format!("fix-{nr}"));
+            build(&tree, 5);
+            names("target").for_each(|name| plant(&tree, &name, "x"));
+            let one = bed.look().into_iter().find(|one| one.title.en.ends_with(&format!("fix-{nr}"))).unwrap();
+            let (progress, over) = (Progress::new(), AtomicBool::new(false));
+            let report = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while progress.files() < files && !over.load(Relaxed) {}
+                    progress.cancel();
+                });
+                let report = bed.clean_with(&one, &progress);
+                over.store(true, Relaxed);
+                report
+            });
+            // Where exactly it was cancelled is up to the system.
+            assert_eq!(report.open.is_empty(), !tree.exists());
+            assert_eq!(bed.entry(&format!("fix-{nr}")).exists(), tree.exists());
+            assert!(!tree.exists() || git(&tree, &["status", "--porcelain"]).is_empty());
+        }
+    }
+
+    /// An earlier version or somebody else deleted half of it.
+    #[test]
+    fn a_folder_without_its_link_to_the_repository_is_told() {
+        let bed = Bed::new();
+        let tree = bed.tree("fix-7");
+        fs::remove_file(tree.join(".git")).unwrap();
+        // The search only hands over folders with a `.git`.
+        bed.stays("its file “.git” is missing");
+        // The command in the text works.
+        git(&bed.shop, &["worktree", "repair"]);
+        bed.offer();
+
+        // Moved by hand, and the old place is used for something else: that is no worktree any more.
+        fs::rename(&tree, bed.root.join("moved")).unwrap();
+        plant(&tree, "mine.txt", "x");
+        assert!(bed.look().is_empty());
     }
 
     #[test]
@@ -867,6 +1003,26 @@ mod tests {
         // Linux tells Git when a file was touched, Windows does not.
         assert!(!cfg!(windows) || git(&tree, &["status", "--porcelain"]).is_empty());
         bed.stays("1 file without a commit (src/a.txt)");
+    }
+
+    /// Git would change the line ends today, but the file is in the repository just as it is.
+    #[test]
+    fn windows_line_ends_in_the_repository_are_no_change() {
+        let bed = Bed::new();
+        plant(&bed.shop, "run.bat", "echo\r\n");
+        git(&bed.shop, &["add", "."]);
+        git(&bed.shop, &["commit", "-q", "-m", "bat"]);
+        git(&bed.shop, &["config", "core.autocrlf", "true"]);
+        let tree = bed.tree("fix-7");
+        let file = tree.join("run.bat");
+        since(&file, 60);
+        git(&tree, &["status"]);
+        assert_eq!(git(&tree, &["status", "--porcelain"]), "");
+        bed.offer();
+        let before = fs::metadata(&file).unwrap().modified().unwrap();
+        fs::write(&file, "ohce\r\n").unwrap();
+        fs::OpenOptions::new().write(true).open(&file).unwrap().set_modified(before).unwrap();
+        bed.stays("1 file without a commit (run.bat)");
     }
 
     #[test]

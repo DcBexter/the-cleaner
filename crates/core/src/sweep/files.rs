@@ -3,7 +3,7 @@
 
 use super::{Outcome, rights};
 use crate::context::{self, Context};
-use crate::finding::{FileSet, Part, Way};
+use crate::finding::{Built, FileSet, Part, Way};
 use crate::places::{self, Places};
 use crate::programs::holds_program;
 use crate::progress::Progress;
@@ -81,6 +81,31 @@ pub(super) fn clean(sets: &[FileSet], progress: &Progress) -> Outcome {
     Work::new(&places::now(), context::is_elevated(), now()).clean(sets, progress)
 }
 
+/// The same for sets of a worktree. `linked` knows the files with several names. `to_the_end`: whoever cancels has to wait.
+pub(super) fn clean_proven(sets: &[FileSet], linked: &Linked, to_the_end: bool, progress: &Progress) -> Outcome {
+    let places = places::now();
+    let work = Work { linked: Some(linked), to_the_end, ..Work::new(&places, context::is_elevated(), now()) };
+    work.clean(sets, progress)
+}
+
+/// Would everything that is left in this folder go with the set, and has nobody opened anything in it?
+pub(crate) fn all_goes(set: &FileSet, linked: &Linked) -> bool {
+    let places = places::now();
+    let work = Work { linked: Some(linked), ..Work::new(&places, context::is_elevated(), now()) };
+    let Ok(Some((_, real))) = work.open(set) else { return false };
+    let (untimed, all) = (untimed(&real), AtomicBool::new(!is_held(&real.folder)));
+    files::walk(&real.folder, &|entry: &Entry| {
+        let is_plain_folder = entry.is_folder && !entry.is_link && !entry.is_cloud;
+        let goes = is_plain_folder || work.judge(&real, &untimed, entry).fits(entry, work.now);
+        if goes && !is_held(&entry.folder.join(entry.name)) {
+            return Go::Into;
+        }
+        all.store(false, Relaxed);
+        Go::Stop
+    });
+    all.into_inner()
+}
+
 /// Deletes one file or folder a person has chosen by hand, with all that is in it.
 pub(super) fn clean_chosen(path: &Path, way: Way, progress: &Progress) -> Outcome {
     Work::new(&places::now(), context::is_elevated(), now()).clean_chosen(path, way, progress)
@@ -102,11 +127,22 @@ struct Work<'a> {
     closed: RwLock<HashMap<PathBuf, (bool, bool)>>,
     /// The answers of [`Work::in_copy`]
     copies: RwLock<HashMap<PathBuf, bool>>,
+    /// See [`Linked`], only for worktrees
+    linked: Option<&'a Linked>,
+    /// Cancelling does not stop it.
+    to_the_end: bool,
 }
 
 impl<'a> Work<'a> {
     fn new(places: &'a Places, elevated: bool, now: i64) -> Self {
-        Self { places, elevated, now, closed: RwLock::default(), copies: RwLock::default() }
+        let (closed, copies) = Default::default();
+        Self { places, elevated, now, closed, copies, linked: None, to_the_end: false }
+    }
+
+    /// The set to ask about this entry: `untimed` when it only looks new because another name of the file went.
+    fn judge<'s>(&self, set: &'s FileSet, untimed: &'s FileSet, entry: &Entry) -> &'s FileSet {
+        let is_new = || set.built.as_ref().is_some_and(|built| entry.touched() > built.newest);
+        if self.linked.is_some_and(|linked| is_new() && linked.has(entry)) { untimed } else { set }
     }
 
     /// Does this file go with this set? The one question for measuring and for deleting. `set` comes from
@@ -257,8 +293,10 @@ impl<'a> Work<'a> {
     fn clean(&self, sets: &[FileSet], progress: &Progress) -> Outcome {
         let mut total = Outcome::default();
         let (mut skipped, mut why) = (Vec::new(), Vec::new());
+        let never = AtomicBool::new(false);
+        let stop = if self.to_the_end { &never } else { progress.flag() };
         for set in sets {
-            if progress.cancelled() {
+            if stop.load(Relaxed) {
                 break;
             }
             match self.open(set) {
@@ -266,7 +304,7 @@ impl<'a> Work<'a> {
                     why.push(t("Dort liegt wieder ein Programm", "There is a program in it again"));
                 }
                 Ok(Some((place, real))) => {
-                    let (gone, all_reached) = self.remove(place, &real, None, progress);
+                    let (gone, all_reached) = self.remove(place, &real, None, progress, stop);
                     total.bytes += gone.bytes;
                     total.count += gone.files;
                     skipped.extend(gone.skipped);
@@ -278,7 +316,7 @@ impl<'a> Work<'a> {
                 Err(reason) => why.push(reason),
             }
         }
-        if progress.cancelled() {
+        if stop.load(Relaxed) {
             why = vec![t("Abgebrochen", "Cancelled")];
         } else {
             why.extend(reasons(&skipped));
@@ -318,7 +356,7 @@ impl<'a> Work<'a> {
         }
         let set = FileSet { whole: true, ..FileSet::all(place.real().to_path_buf(), way) };
         let place = if name.is_some() { place.flat() } else { place };
-        let (gone, all_reached) = self.remove(place, &set, name, progress);
+        let (gone, all_reached) = self.remove(place, &set, name, progress, progress.flag());
         let stays = fs::symlink_metadata(path).is_ok();
         let mut why = Vec::new();
         if progress.cancelled() {
@@ -369,7 +407,14 @@ impl<'a> Work<'a> {
     /// Deletes through the open folder. Every file is looked at again right before it goes. `set` comes from
     /// [`Work::open`]. With `only` nothing but the entry of exactly this name. `false` when files had to stay because of
     /// [`Work::reaches`].
-    fn remove(&self, place: Place, set: &FileSet, only: Option<&OsStr>, progress: &Progress) -> (Gone, bool) {
+    fn remove(
+        &self,
+        place: Place,
+        set: &FileSet,
+        only: Option<&OsStr>,
+        progress: &Progress,
+        stop: &AtomicBool,
+    ) -> (Gone, bool) {
         let way = match set.way {
             Way::Bin => files::Way::Bin,
             Way::ForGood => files::Way::ForGood,
@@ -379,6 +424,7 @@ impl<'a> Work<'a> {
         let itself = set.whole && only.is_none() && set.rested(touched(&set.folder), self.now);
         let all_reached = AtomicBool::new(true);
         let spares = self.spares_copies(set);
+        let untimed = untimed(set);
 
         let which = |entry: &Entry| {
             if spares
@@ -391,7 +437,7 @@ impl<'a> Work<'a> {
                 return false;
             }
             if entry.is_link {
-                return set.whole && set.fits(entry, self.now);
+                return set.whole && self.judge(set, &untimed, entry).fits(entry, self.now);
             }
             if entry.is_folder {
                 return empty_folders
@@ -399,7 +445,7 @@ impl<'a> Work<'a> {
                     && set.rested(entry.touched(), self.now)
                     && !set.spares(&entry.folder.join(entry.name), None);
             }
-            if !set.accepts(entry, self.now) {
+            if !self.judge(set, &untimed, entry).accepts(entry, self.now) {
                 return false;
             }
             if !self.reaches(set, entry.folder) {
@@ -412,8 +458,8 @@ impl<'a> Work<'a> {
             true
         };
         let place = if set.deep { place } else { place.flat() };
-        let gone = files::remove(&place, &which, way, progress.flag());
-        if itself && !progress.cancelled() {
+        let gone = files::remove(&place, &which, way, stop);
+        if itself && !stop.load(Relaxed) {
             // Only works when it is empty, and that is all we want.
             let _ = place.remove_empty();
         }
@@ -456,6 +502,34 @@ fn is_top(folder: &Path) -> bool {
         let _ = above;
         false
     }
+}
+
+/// The files with several names in a worktree, as they were when it was checked. When one name goes, the system says the
+/// file was touched, and the others would look like something that came later. Cargo gives most of its files two names,
+/// uv shares its files among all projects.
+#[derive(Default)]
+pub(crate) struct Linked(Mutex<HashMap<(u64, u64), (i64, u64)>>);
+
+impl Linked {
+    pub fn note(&self, entry: &Entry) {
+        // On Linux the listing says already that it has only this name.
+        let about = entry.file().and_then(|_| names_of(&entry.folder.join(entry.name)));
+        if let Some(OneFile { file, names: 2.., changed, bytes }) = about {
+            lock(&self.0).insert(file, (changed, bytes));
+        }
+    }
+
+    /// Is this one of them, with the same content?
+    fn has(&self, entry: &Entry) -> bool {
+        let about = names_of(&entry.folder.join(entry.name));
+        about.is_some_and(|about| lock(&self.0).get(&about.file) == Some(&(about.changed, about.bytes)))
+    }
+}
+
+/// The same set for files of any age
+fn untimed(set: &FileSet) -> FileSet {
+    let built = set.built.clone().map(|built| Built { newest: i64::MAX, ..built });
+    FileSet { built, ..set.clone() }
 }
 
 /// Keeps count of files with several names (hard links). Their bytes are free once the last name is gone, and some names
@@ -502,7 +576,7 @@ impl Names {
             self.skipped.store(true, Relaxed);
             return if self.seen.first(entry) { entry.bytes } else { 0 };
         }
-        let Some((file, names)) = names_of(&entry.folder.join(entry.name)).filter(|(_, names)| *names > 1) else {
+        let Some(OneFile { file, names: names @ 2.., .. }) = names_of(&entry.folder.join(entry.name)) else {
             return entry.bytes;
         };
         if small {
@@ -515,12 +589,21 @@ impl Names {
     }
 }
 
-/// Drive and number of a file, and how many names it has. `None` when the drive does not say: those with FAT know no
-/// second names.
+/// What all names of a file have in common.
+struct OneFile {
+    /// Drive and number
+    file: (u64, u64),
+    names: u64,
+    /// When the content changed, as exactly as the system knows it
+    changed: i64,
+    bytes: u64,
+}
+
+/// `None` when the drive does not say: those with FAT know no second names.
 ///
 /// A listing does not have this on Windows. Asking by name takes a few microseconds, opening the file ten times that.
 #[cfg(windows)]
-fn names_of(path: &Path) -> Option<((u64, u64), u64)> {
+fn names_of(path: &Path) -> Option<OneFile> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
     use windows::Wdk::Storage::FileSystem::{FILE_STAT_INFORMATION, FileStatInformation, NtQueryInformationByName};
@@ -545,14 +628,17 @@ fn names_of(path: &Path) -> Option<((u64, u64), u64)> {
     .ok()
     .ok()?;
     // Two files on two drives may have the same number, the letter tells them apart.
-    Some(((text.first().copied().unwrap_or_default().into(), about.FileId as u64), about.NumberOfLinks.into()))
+    let file = (text.first().copied().unwrap_or_default().into(), about.FileId as u64);
+    let (changed, bytes) = (about.LastWriteTime, about.EndOfFile as u64);
+    Some(OneFile { file, names: about.NumberOfLinks.into(), changed, bytes })
 }
 
 #[cfg(unix)]
-fn names_of(path: &Path) -> Option<((u64, u64), u64)> {
+fn names_of(path: &Path) -> Option<OneFile> {
     use std::os::unix::fs::MetadataExt;
     let about = fs::symlink_metadata(path).ok()?;
-    Some(((about.dev(), about.ino()), about.nlink()))
+    let changed = about.mtime().saturating_mul(1_000_000_000).saturating_add(about.mtime_nsec());
+    Some(OneFile { file: (about.dev(), about.ino()), names: about.nlink(), changed, bytes: about.len() })
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

@@ -20,6 +20,7 @@ use crate::places;
 use crate::progress::Progress;
 use crate::run::{Limits, Vars, run_with};
 use crate::sweep;
+use crate::sweep::files::{Linked, all_goes};
 use crate::text::{Text, t};
 use rust_bausteine::files::{Entry, Place};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -40,7 +41,7 @@ const DONE_DAYS: i64 = 1;
 /// A build folder that changed so recently belongs to a build that is running, or to one that just ended.
 const BUILDING: i64 = 60 * 60;
 /// Worktrees looked at, and so questions to Git, at the same time.
-const AT_ONCE: usize = 8;
+const AT_ONCE: usize = 4;
 const LIMITS: Limits = Limits { timeout: Duration::from_secs(30), max_output: 64 << 20 };
 /// Of files Git does not know, more are not compared with the main copy. Then they count as different.
 const COMPARED: u64 = 64 << 20;
@@ -93,15 +94,28 @@ impl No {
         Self { tell: false, ..Self::tell(de, en) }
     }
 
-    /// "2 files without a commit (a, b)"
-    fn without_commit(names: &[String]) -> Self {
-        let count = names.len();
-        let (de, en) = if count == 1 { ("Datei", "file") } else { ("Dateien", "files") };
-        let (names_de, names_en) = list(names);
-        Self::tell(
-            &format!("{count} {de} ohne Commit ({names_de})"),
-            &format!("{count} {en} without a commit ({names_en})"),
-        )
+    /// "2 files without a commit (a, b)". Missing ones have a commit, so nobody shall look for work in them.
+    fn without_commit(changed: &[String], missing: &[String]) -> Self {
+        let (mut all_de, mut all_en) = (Vec::new(), Vec::new());
+        if !changed.is_empty() {
+            let count = changed.len();
+            let (de, en) = if count == 1 { ("Datei", "file") } else { ("Dateien", "files") };
+            let (names_de, names_en) = list(changed);
+            all_de.push(format!("{count} {de} ohne Commit ({names_de})"));
+            all_en.push(format!("{count} {en} without a commit ({names_en})"));
+        }
+        if !missing.is_empty() {
+            let count = missing.len();
+            let (de, en) = if count == 1 {
+                ("eingecheckte Datei fehlt", "file of the repository is missing")
+            } else {
+                ("eingecheckte Dateien fehlen", "files of the repository are missing")
+            };
+            let (names_de, names_en) = list(missing);
+            all_de.push(format!("{count} {de} ({names_de}), im Ordner holt „git restore .“ sie zurück"));
+            all_en.push(format!("{count} {en} ({names_en}), “git restore .” in the folder brings them back"));
+        }
+        Self::tell(&all_de.join("; "), &all_en.join("; "))
     }
 
     fn unclear() -> Self {
@@ -127,6 +141,8 @@ struct Pair {
     folder: PathBuf,
     /// Nothing is left of the folder, or only the empty folder itself.
     gone: bool,
+    /// Something is left of the folder, but not the file `.git`. So nobody knows what the rest is.
+    cut: bool,
 }
 
 /// A path somebody wrote into a file, seen from `base`. `None` when it belongs to another system (WSL and containers write
@@ -188,7 +204,8 @@ impl Pair {
         if gone && is_away(&folder) {
             return None;
         }
-        if !gone && !is_same_place(&named(&folder, &pointer(&folder)?)?, entry) {
+        let cut = !gone && fs::symlink_metadata(&dot).is_err_and(|e| e.kind() == ErrorKind::NotFound);
+        if !gone && !cut && !is_same_place(&named(&folder, &pointer(&folder)?)?, entry) {
             return None;
         }
         // The real place, as the walk names it. A link at the end is refused here.
@@ -198,7 +215,7 @@ impl Pair {
         }
         let main = common.parent().filter(|_| common.file_name().is_some_and(|name| name == ".git"));
         let main = main.map(Path::to_path_buf);
-        Some(Self { entry: entry.to_path_buf(), common, main, folder, gone })
+        Some(Self { entry: entry.to_path_buf(), common, main, folder, gone, cut })
     }
 
     /// `shop, Worktree fix-7`
@@ -504,9 +521,13 @@ pub(crate) struct Checked {
     head: Option<Head>,
     work: Work,
     days: i64,
-    /// The folder, one step after the other. Files that are only here go first, into the recycle bin, and what Git has goes
-    /// last. So whatever cannot be deleted, the worktree is still whole, and the next search says the same about it.
+    /// The folder, one step after the other. Files that are only here go first, into the recycle bin, then what was built
+    /// or is somewhere else. So whatever cannot be deleted, the worktree is still whole, and the next search says the same
+    /// about it.
     pub steps: Vec<Vec<FileSet>>,
+    /// What Git has, and then the file `.git` with the folder itself. Empty when only the entry is left.
+    pub sources: Vec<FileSet>,
+    pub linked: Linked,
     pub entry: FileSet,
     /// The names of what is only here
     own: Vec<String>,
@@ -518,6 +539,21 @@ pub(crate) struct Checked {
     notes: Vec<Text>,
     bytes: [u64; sweep::files::KINDS],
     count: u64,
+}
+
+impl Checked {
+    pub fn folder(&self) -> &Path {
+        &self.pair.folder
+    }
+
+    /// Asked once more when only the sources are left, because everything before may have taken minutes: is nothing new,
+    /// open or unfinished, and does nobody work there?
+    pub fn is_unchanged(&self) -> bool {
+        let sets = self.sources.last().into_iter().chain([&self.entry]);
+        is_free(&self.pair.entry).is_ok()
+            && !Used::running().runs_in(&key(&self.pair.folder))
+            && sets.into_iter().all(|set| all_goes(set, &self.linked))
+    }
 }
 
 /// Where the bytes of a file count: with the sources, in a build folder, or in one that has a finding of its own.
@@ -553,6 +589,14 @@ impl<'a> Round<'a> {
         // Whoever still works on it knows why it has to stay, and need not be told.
         let is_old = self.now - last_step(entry) >= QUIET_DAYS * DAY;
         let checked = is_free(&pair.entry).and_then(|()| {
+            if pair.cut {
+                return Err(No::tell(
+                    "im Ordner liegt noch etwas, aber seine Datei „.git“ fehlt, „git worktree repair“ im Projekt \
+                     verbindet ihn wieder",
+                    "something is left in the folder, but its file “.git” is missing, “git worktree repair” in the \
+                     project connects it again",
+                ));
+            }
             // Whoever carried it out would have administrator rights, and could not ask Git, see `Git::find`.
             if !context::is_elevated()
                 && (places::needs_admin(&pair.entry) || (!pair.gone && places::needs_admin(&pair.folder)))
@@ -661,8 +705,22 @@ impl Round<'_> {
             return Err(No::unclear());
         }
         let days = (self.now - last_step(&pair.entry)).max(0) / DAY;
-        let (steps, own, notes, newest) = (Vec::new(), Vec::new(), Vec::new(), 0);
-        Ok(Checked { pair, head, work, days, steps, entry, own, missing: 0, newest, notes, bytes: [0; 3], count: 0 })
+        Ok(Checked {
+            pair,
+            head,
+            work,
+            days,
+            steps: Vec::new(),
+            sources: Vec::new(),
+            linked: Linked::default(),
+            entry,
+            own: Vec::new(),
+            missing: 0,
+            newest: 0,
+            notes: Vec::new(),
+            bytes: [0; 3],
+            count: 0,
+        })
     }
 }
 
@@ -751,19 +809,24 @@ fn name_behind(line: &str, fields: usize) -> String {
 }
 
 /// Are these files really what the index says? `git status` believes the size and the date, and some tools put the old date
-/// back. Asked about the few where the system says something else. `names` are seen from the top.
+/// back. Asked about the few where the system says something else. `names` are seen from the top. A file may also be in
+/// the repository just as it is here, although Git would change its line ends today.
 fn really_changed(repo: &Repo, tracked: &HashMap<String, String>, names: &[String]) -> Result<Vec<String>, No> {
-    let mut changed = Vec::new();
-    for names in names.chunks(ASKED) {
-        let ask: Vec<&str> = ["hash-object", "--"].into_iter().chain(names.iter().map(String::as_str)).collect();
-        let ids = repo.ask_here(&ask).ok_or_else(No::unclear)?;
-        if ids.lines().count() != names.len() {
-            return Err(No::unclear());
+    let mut left = names.to_vec();
+    for how in [&["hash-object", "--"][..], &["hash-object", "--no-filters", "--"]] {
+        let mut changed = Vec::new();
+        for names in left.chunks(ASKED) {
+            let ask: Vec<&str> = how.iter().copied().chain(names.iter().map(String::as_str)).collect();
+            let ids = repo.ask_here(&ask).ok_or_else(No::unclear)?;
+            if ids.lines().count() != names.len() {
+                return Err(No::unclear());
+            }
+            let other = names.iter().zip(ids.lines()).filter(|(name, id)| tracked[&comparable(name)] != *id);
+            changed.extend(other.map(|(name, _)| name.clone()));
         }
-        let other = names.iter().zip(ids.lines()).filter(|(name, id)| tracked[&comparable(name)] != *id);
-        changed.extend(other.map(|(name, _)| name.clone()));
+        left = changed;
     }
-    Ok(changed)
+    Ok(left)
 }
 
 /// What the walk through a worktree sees.
@@ -780,6 +843,7 @@ struct Seen {
     /// A repository in it that is no part of a build
     nested: AtomicBool,
     held: AtomicBool,
+    linked: Linked,
     newest: AtomicI64,
     /// The last change of a file that was not built, and of one that was
     worked: AtomicI64,
@@ -827,12 +891,10 @@ impl Round<'_> {
         let main = pair.main.as_deref();
         // Deleting a file is a change like any other. When not a single one is left, nobody works on them: then the rest is
         // what an earlier cleaning could not delete.
-        if missing.len() < tracked.len() {
-            changed.extend(missing.iter().cloned());
-        }
+        let some_left = missing.len() < tracked.len();
         changed.extend(untracked.into_iter().filter(|name| !is_shared_link(top, main, name)));
-        if !changed.is_empty() {
-            return Err(No::without_commit(&changed));
+        if !changed.is_empty() || (some_left && !missing.is_empty()) {
+            return Err(No::without_commit(&changed, if some_left { &missing } else { &[] }));
         }
         let head = head.ok_or_else(No::unclear)?;
         let work = commits(&repo, &head)?;
@@ -882,7 +944,7 @@ impl Round<'_> {
         touched.sort();
         let changed = really_changed(&repo, &tracked, &touched)?;
         if !changed.is_empty() {
-            return Err(No::without_commit(&changed));
+            return Err(No::without_commit(&changed, &[]));
         }
 
         let mut unknown = into_inner(seen.unknown);
@@ -937,12 +999,26 @@ impl Round<'_> {
             bin.into_iter().map(|set| FileSet { built: all.built.clone(), ..set }).collect(),
             built,
             ignored.iter().filter_map(|path| one_or_all(path, newest)).collect(),
-            vec![FileSet { keep: vec![".git".to_owned()], ..all.clone() }],
-            vec![all],
         ];
+        let sources = vec![FileSet { keep: vec![".git".to_owned()], ..all.clone() }, all];
         let days = (self.now - step) / DAY;
         let missing = missing.len();
-        Ok(Checked { pair, head: Some(head), work, days, steps, entry, own, missing, newest, notes, bytes, count })
+        Ok(Checked {
+            pair,
+            head: Some(head),
+            work,
+            days,
+            steps,
+            sources,
+            linked: seen.linked,
+            entry,
+            own,
+            missing,
+            newest,
+            notes,
+            bytes,
+            count,
+        })
     }
 }
 
@@ -1007,6 +1083,9 @@ impl Look<'_> {
             return;
         }
         seen.newest.fetch_max(entry.touched(), Relaxed);
+        if self.last {
+            seen.linked.note(entry);
+        }
         if at_top && entry.name == ".git" {
             return;
         }
@@ -1145,7 +1224,9 @@ pub(crate) fn found_in(
     named: &[&Path],
 ) -> Vec<Finding> {
     let named: Vec<String> = named.iter().map(|folder| key(folder)).collect();
-    let used = Used::fake(&[], &named.iter().map(String::as_str).collect::<Vec<_>>(), "");
+    let running = super::running::programs();
+    let running: Vec<&str> = running.iter().map(String::as_str).collect();
+    let used = Used::fake(&running, &named.iter().map(String::as_str).collect::<Vec<_>>(), "");
     let (cx, found) = (Context::default(), Mutex::new(Vec::new()));
     search(&Round::new(&cx, git, &used, offered), repositories, &|one| lock(&found).push(one));
     into_inner(found)
@@ -1154,7 +1235,7 @@ pub(crate) fn found_in(
 /// The worktrees in temp folders. The search for projects does not go there.
 pub(super) fn among_temp(repositories: &[PathBuf]) -> Vec<PathBuf> {
     let pairs = entries(repositories).0.into_iter().filter_map(|entry| Pair::of(&entry));
-    pairs.filter(|pair| !pair.gone && places::temp_root(&pair.folder)).map(|pair| pair.folder).collect()
+    pairs.filter(|pair| !pair.gone && !pair.cut && places::temp_root(&pair.folder)).map(|pair| pair.folder).collect()
 }
 
 /// One that was seen and stays
@@ -1181,6 +1262,10 @@ fn search(round: &Round, repositories: &[PathBuf], found: &(dyn Fn(Finding) + Sy
                 Ok(one) => found(of_tree(&one)),
                 Err(no) if no.tell => {
                     let Ok(pair) = Pair::read(entry) else { return };
+                    // Moved, and something else is in the old place now.
+                    if pair.cut && moved.has(entry) {
+                        return;
+                    }
                     lock(&stay).entry(pair.common.clone()).or_default().push(Kept { pair, no });
                 }
                 Err(_) => {}
@@ -1581,6 +1666,7 @@ mod tests {
             main: None,
             folder: folder.into(),
             gone: false,
+            cut: false,
         };
         let head = |branch: &str| Head { branch: Some(branch.to_owned()), commit: "1234".to_owned() };
         let plain = command(&pair("/x/my shop"), &head("fix/7"));
