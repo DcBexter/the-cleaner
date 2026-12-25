@@ -26,13 +26,17 @@ pub struct Entry {
     pub result: String,
 }
 
-/// Eine Sicherung: die Änderung und, wo nötig, der alte Inhalt.
+/// Eine Sicherung: die Änderung und, wo nötig, der alte Inhalt. Oder eine ganze Datei (Datenbank), dann
+/// steht hier das Ziel und die Kopie, die zurückkopiert wird.
 #[derive(Serialize, Deserialize)]
 struct Backup {
-    change: Change,
+    change: Option<Change>,
     /// Die alten Bytes, nicht Text: auch eine Datei mit fremder Kodierung kommt unverändert zurück.
     /// `None` heißt, es gab die Datei nicht.
     before: Option<Vec<u8>>,
+    /// Ziel und Kopie einer ganzen Datei. Fehlt in alten Sicherungen, dann gilt `change`.
+    #[serde(default)]
+    copy: Option<(PathBuf, PathBuf)>,
 }
 
 pub struct Journal {
@@ -116,7 +120,18 @@ impl Journal {
         };
         let dir = self.dir.join("backups");
         fs::create_dir_all(&dir)?;
-        let backup = Backup { change: change.clone(), before };
+        let backup = Backup { change: Some(change.clone()), before, copy: None };
+        let json = serde_json::to_string(&backup).map_err(io::Error::other)?;
+        fs::write(dir.join(format!("{run}-{n:04}.json")), json)
+    }
+
+    /// Kopiert eine ganze Datei (Datenbank) vor der Änderung. Zurückholen kopiert sie wieder an ihren Ort.
+    pub fn backup_db(&self, run: u64, n: usize, db: &std::path::Path) -> io::Result<()> {
+        let dir = self.dir.join("backups");
+        fs::create_dir_all(&dir)?;
+        let copy = dir.join(format!("{run}-{n:04}.db"));
+        fs::copy(db, &copy)?;
+        let backup = Backup { change: None, before: None, copy: Some((db.to_path_buf(), copy)) };
         let json = serde_json::to_string(&backup).map_err(io::Error::other)?;
         fs::write(dir.join(format!("{run}-{n:04}.json")), json)
     }
@@ -127,24 +142,38 @@ impl Journal {
         let mut files: Vec<PathBuf> = fs::read_dir(&dir)?
             .flatten()
             .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "json"))
             .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&format!("{run}-"))))
             .collect();
         files.sort();
         let mut undone = 0;
         for file in files.iter().rev() {
             let backup: Backup = serde_json::from_str(&fs::read_to_string(file)?).map_err(io::Error::other)?;
-            match backup.change {
-                Change::MoveFile { from, to } => fs::rename(to, from)?,
-                Change::WriteText { path, .. } => match backup.before {
-                    Some(bytes) => fs::write(path, bytes)?,
-                    None => fs::remove_file(path)?,
-                },
+            if let Some((original, copy)) = backup.copy {
+                fs::copy(&copy, original)?;
+                fs::remove_file(copy)?;
+            } else {
+                match backup.change {
+                    Some(Change::MoveFile { from, to }) => fs::rename(to, from)?,
+                    Some(Change::WriteText { path, .. }) => match backup.before {
+                        Some(bytes) => fs::write(path, bytes)?,
+                        None => fs::remove_file(path)?,
+                    },
+                    None => {}
+                }
             }
             fs::remove_file(file)?;
             undone += 1;
         }
         Ok(undone)
     }
+}
+
+/// Legt eine Testdatei an. Hier, weil `journal.rs` schreiben darf und der Guard in `tests/guard.rs` alle anderen
+/// Module davon freihält. Nur für Tests, Tests arbeiten in Temp-Ordnern.
+#[cfg(test)]
+pub(crate) fn write_fixture(path: &std::path::Path, text: &str) {
+    fs::write(path, text).expect("Testdatei anlegen");
 }
 
 /// Die Zeit jetzt in Unix-Sekunden.

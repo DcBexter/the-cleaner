@@ -1,0 +1,48 @@
+//! Welche Seiten ihre Cookies behalten. Verglichen wird der Host, nicht der Text: `example.com` behält
+//! `example.com`, `.example.com` und `www.example.com`, aber nicht `notexample.com` und nicht `example.com.evil.org`.
+
+/// Der Host einer Adresse oder Eingabe wie `https://www.Example.com:443/login`. Ohne Schema, Pfad, Port und Nutzer.
+pub(crate) fn host_of(text: &str) -> String {
+    let rest = text.trim().rsplit("://").next().unwrap_or_default();
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = host.split(':').next().unwrap_or_default();
+    host.trim_matches('.').to_ascii_lowercase()
+}
+
+/// Bleibt der Cookie-Host erhalten? Ja, wenn er auf der Liste steht oder eine Subdomain davon ist.
+pub(crate) fn kept(cookie_host: &str, keep: &[String]) -> bool {
+    let host = host_of(cookie_host);
+    keep.iter()
+        .map(|site| host_of(site))
+        .filter(|site| !site.is_empty())
+        .any(|site| host == site || host.strip_suffix(site.as_str()).is_some_and(|rest| rest.ends_with('.')))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn domains_and_subdomains_are_kept_but_look_alikes_are_not() {
+        let keep = list(&["example.com"]);
+        assert!(kept("example.com", &keep));
+        assert!(kept(".example.com", &keep), "Domain-Cookies beginnen mit einem Punkt");
+        assert!(kept("www.example.com", &keep));
+        assert!(!kept("notexample.com", &keep), "gleiche Endung, andere Domain");
+        assert!(!kept("example.com.evil.org", &keep));
+        assert!(!kept("", &keep));
+    }
+
+    #[test]
+    fn a_full_address_in_the_list_counts_by_its_host() {
+        let keep = list(&["https://Example.com:443/login?x=1"]);
+        assert!(kept("sub.example.com", &keep));
+        assert!(!kept("other.org", &keep));
+        assert!(!kept("example.com", &list(&[""])), "ein leerer Eintrag behält nichts");
+    }
+}
