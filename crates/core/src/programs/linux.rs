@@ -7,6 +7,7 @@
 //! What is left over of a program is what no installed one uses. So every source here says when it did not answer:
 //! that must never look as if nothing was installed.
 
+use super::leftovers::{bare, names_of};
 use super::{Kind, Program, known, unix_day};
 use crate::context::Context;
 use crate::finding::{FileSet, Fixed, Part, Plan, Way};
@@ -67,6 +68,12 @@ struct Starter {
     file: PathBuf,
     title: String,
     exec: String,
+    /// The menu shows it. Others only say which program opens a file.
+    shown: bool,
+}
+
+fn in_menu(cx: &Context, folder: &Path) -> Vec<Starter> {
+    starters(cx, folder).into_iter().filter(|starter| starter.shown).collect()
 }
 
 fn starters(cx: &Context, folder: &Path) -> Vec<Starter> {
@@ -78,14 +85,14 @@ fn starters(cx: &Context, folder: &Path) -> Vec<Starter> {
         .map(|entry| folder.join(&entry.name))
         .filter(|file| file.extension().is_some_and(|e| e == "desktop"));
     let read = |file: PathBuf| {
-        let (title, exec) = parse_starter(&fs::read_to_string(&file).ok()?, &language)?;
-        Some(Starter { file, title, exec })
+        let (title, exec, shown) = parse_starter(&fs::read_to_string(&file).ok()?, &language)?;
+        Some(Starter { file, title, exec, shown })
     };
     files.filter_map(read).collect()
 }
 
-/// Title and command, `None` for what the menu does not show either.
-fn parse_starter(text: &str, language: &str) -> Option<(String, String)> {
+/// Title, command, and whether the menu shows it. `None` for one that counts as deleted, and for links and folders.
+fn parse_starter(text: &str, language: &str) -> Option<(String, String, bool)> {
     let mut lines = text.lines().map(str::trim).skip_while(|line| *line != "[Desktop Entry]").skip(1);
     let fields: HashMap<&str, &str> = lines
         .by_ref()
@@ -94,15 +101,19 @@ fn parse_starter(text: &str, language: &str) -> Option<(String, String)> {
         .map(|(key, value)| (key.trim(), value.trim()))
         .collect();
     let is = |key: &str| fields.get(key).is_some_and(|value| *value == "true");
-    if is("NoDisplay") || is("Hidden") || fields.get("Type") != Some(&"Application") {
+    if is("Hidden") || fields.get("Type") != Some(&"Application") {
         return None;
     }
     let title = fields.get(format!("Name[{language}]").as_str()).or_else(|| fields.get("Name"))?;
-    Some(((*title).to_owned(), fields.get("Exec").copied().unwrap_or_default().to_owned()))
+    Some(((*title).to_owned(), fields.get("Exec").copied().unwrap_or_default().to_owned(), !is("NoDisplay")))
 }
 
-/// The program of a command such as `env A=b "/home/x/My Tool.AppImage" %U`
+/// The program of a command such as `env A=b "/home/x/My Tool.AppImage" %U`, `None` when it has no full path.
 fn program_of(exec: &str) -> Option<PathBuf> {
+    first_word(exec).map(PathBuf::from).filter(|path| path.is_absolute())
+}
+
+fn first_word(exec: &str) -> Option<String> {
     let (mut words, mut word, mut quoted, mut chars) = (Vec::new(), String::new(), false, exec.chars());
     while let Some(c) = chars.next() {
         match c {
@@ -116,7 +127,7 @@ fn program_of(exec: &str) -> Option<PathBuf> {
     let skip = |word: &String| {
         word.is_empty() || word == "env" || word.ends_with("/env") || (word.contains('=') && !word.starts_with('/'))
     };
-    words.into_iter().find(|word| !skip(word)).map(PathBuf::from).filter(|path| path.is_absolute())
+    words.into_iter().find(|word| !skip(word))
 }
 
 // ---- Packages of the distribution ----
@@ -160,7 +171,7 @@ const SETUP: i64 = 2 * 60 * 60;
 
 fn packages(cx: &Context, found: &(dyn Fn(Program) + Sync)) -> bool {
     let Some(manager) = manager() else { return true };
-    let starters = starters(cx, Path::new("/usr/share/applications"));
+    let starters = in_menu(cx, Path::new("/usr/share/applications"));
     let vital = vital_files(cx);
     let owners = owners(manager, starters.iter().map(|starter| &starter.file).chain(&vital));
     let vital: HashSet<&String> = vital.iter().filter_map(|file| owners.get(file)).collect();
@@ -642,11 +653,11 @@ const RPM_CHECK: &[&str] = &["-e", "--test"];
 fn remove_packages(manager: Manager, names: &[String]) -> Option<Vec<Fixed>> {
     let fixed = |program: PathBuf, before: &[&str]| {
         let args = before.iter().map(|arg| (*arg).to_owned()).chain(names.iter().cloned()).collect();
-        Fixed { program, args, interactive: false }
+        Fixed { program, args, ..Fixed::default() }
     };
     let check = match manager {
-        Manager::Rpm => Some(fixed(tool("rpm")?, RPM_CHECK)),
-        Manager::Dpkg => Some(fixed(tool("dpkg")?, &["--dry-run", "--remove"])),
+        Manager::Rpm => Some(Fixed { check: true, ..fixed(tool("rpm")?, RPM_CHECK) }),
+        Manager::Dpkg => Some(Fixed { check: true, ..fixed(tool("dpkg")?, &["--dry-run", "--remove"]) }),
         Manager::Pacman | Manager::Xbps => None,
     };
     let (name, before): (_, &[&str]) = match manager {
@@ -701,7 +712,7 @@ pub(super) fn remove(cx: &Context, program: &Program) -> Option<(Plan, Text, Vec
     }
     let fixed = |tool_name: &str, args: &[&str]| {
         let args = args.iter().chain([&name]).map(|arg| (*arg).to_owned()).collect();
-        Some(vec![Fixed { program: tool(tool_name)?, args, interactive: false }])
+        Some(vec![Fixed { program: tool(tool_name)?, args, ..Fixed::default() }])
     };
     let what = t("Die Paketverwaltung entfernt es.", "The package manager removes it.");
     let (plan, what, others) = match kind {
@@ -734,7 +745,7 @@ pub(super) fn remove(cx: &Context, program: &Program) -> Option<(Plan, Text, Vec
                     ),
                 )
             };
-            let parts = others.into_iter().map(|name| Part { name, bytes: 0 }).collect();
+            let parts = others.into_iter().map(|name| Part::new(name, 0)).collect();
             (remove_packages(manager, &names)?, what, parts)
         }
         _ => return None,
@@ -785,7 +796,7 @@ fn snaps(cx: &Context) -> Option<Vec<Program>> {
         return Some(Vec::new());
     }
     let text = ask("snap", &["list", "--unicode=never", "--color=never"])?;
-    let starters = starters(cx, Path::new("/var/lib/snapd/desktop/applications"));
+    let starters = in_menu(cx, Path::new("/var/lib/snapd/desktop/applications"));
     let read = |line: &str| {
         let (name, version, revision, maker, notes) = parse_snap(line)?;
         let file = PathBuf::from(format!("/var/lib/snapd/snaps/{name}_{revision}.snap"));
@@ -846,7 +857,7 @@ fn app_images(cx: &Context) -> Vec<Program> {
             admin: false,
         })
     };
-    own_starters(cx).into_iter().filter_map(read).collect()
+    own_starters(cx).into_iter().filter(|starter| starter.shown).filter_map(read).collect()
 }
 
 // ---- What is gone ----
@@ -857,6 +868,53 @@ pub(super) fn is_there(name: &str) -> bool {
     let Some(manager) = manager() else { return false };
     let (all, complete) = installed(manager, &HashSet::from([name.to_owned()]));
     !complete || all.iter().any(|package| package.name == name)
+}
+
+/// `gimp-3.2.8_3.x86_64.xbps` is gimp.
+fn downloaded(file: &str) -> Option<String> {
+    let (package, _arch) = file.strip_suffix(".xbps")?.rsplit_once('.')?;
+    Some(package.rsplit_once('-')?.0.to_owned())
+}
+
+/// Where people put programs they did not install.
+// ponytail: a fixed list. One that lies somewhere else and has no starter and no command in PATH is not seen.
+const BY_HAND: &[&str] =
+    &["Applications", "AppImages", "Apps", "apps", "opt", "bin", "Downloads", ".local/bin", ".local/opt"];
+
+/// Names of what is there without any package manager, such as a program from an archive. It has a starter, or only lies
+/// there. Its settings have the same folder as those of the package.
+pub(super) fn by_hand(cx: &Context) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let system = ["/usr/local/share/applications", "/usr/share/applications"];
+    let system = system.iter().flat_map(|folder| starters(cx, Path::new(folder)));
+    for starter in own_starters(cx).into_iter().chain(system) {
+        let Some(program) = first_word(&starter.exec) else { continue };
+        let path = Path::new(&program);
+        if !(if path.is_absolute() { path.exists() } else { has_command(cx, &program) }) {
+            continue;
+        }
+        names.extend(names_of(&starter.title));
+        let stem = starter.file.file_stem().unwrap_or_default().to_string_lossy();
+        // "org.gimp.GIMP"
+        names.extend(stem.rsplit('.').next().map(bare));
+        names.extend(starts_of(&stem));
+        names.extend(starts_of(&path.file_name().unwrap_or_default().to_string_lossy()));
+    }
+    let home = cx.var("HOME").map(PathBuf::from);
+    let folders = BY_HAND.iter().filter_map(|name| Some(home.as_ref()?.join(name))).chain([PathBuf::from("/opt")]);
+    for folder in folders {
+        names.extend(cx.listing(&folder).iter().flat_map(|entry| starts_of(&entry.name.to_string_lossy())));
+    }
+    names
+}
+
+/// Every name that "android-studio-2026.1-linux" may stand for: "android", "androidstudio", "androidstudio2026" and so on
+fn starts_of(name: &str) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for part in name.split(['-', '_', '.', ' ']).map(bare).filter(|part| !part.is_empty()) {
+        all.push(all.last().map_or_else(|| part.clone(), |before| format!("{before}{part}")));
+    }
+    all
 }
 
 /// Is there a command of this name, from wherever?
@@ -882,8 +940,11 @@ pub(super) fn removed(names: &HashSet<String>) -> HashSet<String> {
             logs.iter().flat_map(|file| removed_in(&read(file))).collect()
         }
         Manager::Pacman => removed_in(&read("/var/log/pacman.log")),
-        // Void writes no log of its own.
-        Manager::Xbps => return HashSet::new(),
+        // Void writes no log, but it keeps what it once downloaded for installing.
+        Manager::Xbps => {
+            let files = fs::read_dir("/var/cache/xbps").into_iter().flatten().flatten();
+            files.filter_map(|file| downloaded(file.file_name().to_str()?)).collect()
+        }
     };
     gone.retain(|name| names.contains(&name.to_lowercase()));
     if gone.is_empty() {
@@ -913,9 +974,10 @@ mod tests {
     #[test]
     fn starters_are_read_like_the_menu_does() {
         let text = "[Desktop Entry]\nType=Application\nName=Viewer\nName[de]=Betrachter\nExec=viewer %U\n[Desktop Action x]\nName=New";
-        assert_eq!(parse_starter(text, "de"), Some(("Betrachter".into(), "viewer %U".into())));
+        assert_eq!(parse_starter(text, "de"), Some(("Betrachter".into(), "viewer %U".into(), true)));
         assert_eq!(parse_starter(text, "fr").unwrap().0, "Viewer");
-        assert!(parse_starter(&text.replace("Exec=", "NoDisplay=true\nExec="), "de").is_none());
+        assert!(!parse_starter(&text.replace("Exec=", "NoDisplay=true\nExec="), "de").unwrap().2);
+        assert!(parse_starter(&text.replace("Exec=", "Hidden=true\nExec="), "de").is_none());
         assert_eq!(program_of(r#"env A=b "/home/x/My Tool.AppImage" %U"#), Some("/home/x/My Tool.AppImage".into()));
         assert_eq!(program_of("/opt/a\\ b --x=1"), Some("/opt/a b".into()));
         assert_eq!(program_of("viewer %U"), None);
@@ -1009,5 +1071,7 @@ mod tests {
         assert!(parse_snap("core24  2026  9  latest/stable  canonical**  base,disabled").is_none());
         let log = "2026-12-25 10:53:27 remove gimp:amd64 3.0 <none>\n2026-12-25 10:53:27 status installed x:all 1\n[2026-12-25T10:53:27+0000] [ALPM] removed vlc (3-2)\n2026-12-25 10:53:27|remove |krita|5|x86_64|root@h|\nä\n";
         assert_eq!(removed_in(log), ["gimp", "vlc", "krita"]);
+        assert_eq!(downloaded("gimp-data-3.2.8_3.x86_64.xbps").as_deref(), Some("gimp-data"));
+        assert!(downloaded("gimp-3.2.8_3.x86_64.xbps.sig2").is_none() && downloaded("x.xbps").is_none());
     }
 }

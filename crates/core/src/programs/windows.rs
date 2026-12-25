@@ -1,10 +1,9 @@
 //! Programs with an entry for uninstalling, from its three places. Windows Installer packages stand there too.
 
-use super::key::{Key, Unreadable};
 use super::{Kind, Program, known, leftovers};
 use crate::context::Context;
-use crate::finding::Uninstaller;
-use crate::places;
+use crate::finding::{Fixed, Gone};
+use crate::orphans::win::key::Key;
 use crate::text::{Text, t};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::thread;
@@ -18,20 +17,24 @@ const PLACES: [(&str, &str); 3] = [
 
 /// Says whether that was all of them.
 pub(super) fn list(cx: &Context, found: &(dyn Fn(Program) + Sync)) -> bool {
-    let one = |tag: &str, path: &str| -> Result<(), Unreadable> {
-        let Some(all) = Key::look(path)? else { return Ok(()) };
-        let mut done = Ok(());
-        for name in all.names()? {
-            match all.child(&name) {
+    let one = |tag: &str, path: &str| {
+        let Ok(all) = Key::try_open(path) else { return false };
+        let Some(all) = all else { return true };
+        let mut complete = true;
+        for name in all.all_names().unwrap_or_else(|| {
+            complete = false;
+            all.names()
+        }) {
+            match all.try_child(&name) {
                 Ok(entry) => entry.and_then(|entry| read(cx, tag, &name, &entry)).into_iter().for_each(found),
-                Err(e) => done = Err(e),
+                Err(_) => complete = false,
             }
         }
-        done
+        complete
     };
     thread::scope(|scope| {
         let all = PLACES.map(|(tag, path)| scope.spawn(move || one(tag, path)));
-        all.map(|place| place.join().is_ok_and(|done| done.is_ok())).iter().all(|done| *done)
+        all.map(|place| place.join().unwrap_or(false)) == [true; 3]
     })
 }
 
@@ -46,19 +49,26 @@ fn place_of(id: &str) -> Option<(&'static str, &'static str, &str)> {
 
 pub(super) fn find(cx: &Context, id: &str) -> Option<Program> {
     let (tag, path, name) = place_of(id)?;
-    read(cx, tag, name, &Key::open(path)?.child(name).ok()??).filter(|program| program.id == id)
+    read(cx, tag, name, &Key::open(path)?.child(name)?).filter(|program| program.id == id)
 }
 
-/// The command as it stands there now.
-pub(super) fn uninstaller(cx: &Context, id: &str) -> Option<Uninstaller> {
+/// The key of its entry
+pub(super) fn entry(id: &str) -> Option<String> {
+    place_of(id).map(|(_, path, name)| format!(r"{path}\{name}"))
+}
+
+/// The command as it stands there now, word for word. An uninstaller says little about whether it worked, many go on in
+/// a copy of themselves. So the list of programs decides.
+pub(super) fn uninstaller(cx: &Context, id: &str) -> Option<Fixed> {
     let (_, path, name) = place_of(id)?;
-    let (program, rest) = command(cx, name, &Key::open(path)?.child(name).ok()??).ok()?;
-    Some(Uninstaller::Own { program, rest, entry: format!(r"{path}\{name}") })
+    let (program, rest) = command(cx, name, &Key::open(path)?.child(name)?).ok()?;
+    let args = if rest.is_empty() { Vec::new() } else { vec![rest] };
+    Some(Fixed { program, args, interactive: true, gone: entry(id).map(Gone::Key), ..Fixed::default() })
 }
 
-/// Is the entry still there? For `sweep`, right after the uninstaller. Also yes when Windows does not say.
-pub(crate) fn is_entered(entry: &str) -> bool {
-    Key::look(entry).map_or(true, |entry| entry.is_some_and(|entry| entry.text("DisplayName").is_some()))
+/// A text without spaces around it
+fn text(entry: &Key, name: &str) -> Option<String> {
+    entry.text(name).map(|text| text.trim().to_owned())
 }
 
 /// Did a browser install this web app? It writes an entry here and adds a package as well, and only the way over the
@@ -66,19 +76,19 @@ pub(crate) fn is_entered(entry: &str) -> bool {
 pub(super) fn is_web_app(title: &str) -> bool {
     let Some(all) = Key::open(PLACES[2].1) else { return false };
     let is_it = |entry: Key| {
-        entry.text("DisplayName").is_some_and(|name| name == title)
+        text(&entry, "DisplayName").is_some_and(|name| name == title)
             && entry.text("UninstallString").is_some_and(|line| line.contains("--uninstall-app-id"))
     };
-    all.names().unwrap_or_default().iter().any(|name| all.child(name).ok().flatten().is_some_and(is_it))
+    all.names().iter().any(|name| all.child(name).is_some_and(is_it))
 }
 
 /// `None` for what Windows does not show either: parts of other programs and updates.
 fn read(cx: &Context, tag: &str, name: &str, entry: &Key) -> Option<Program> {
-    let title = entry.text("DisplayName")?;
+    let title = text(entry, "DisplayName")?;
     let update = |kind: String| kind.contains("Update") || kind == "Hotfix";
     if entry.number("SystemComponent") == Some(1)
-        || entry.text("ParentKeyName").is_some()
-        || entry.text("ReleaseType").is_some_and(update)
+        || text(entry, "ParentKeyName").is_some()
+        || text(entry, "ReleaseType").is_some_and(update)
     {
         return None;
     }
@@ -96,12 +106,12 @@ fn read(cx: &Context, tag: &str, name: &str, entry: &Key) -> Option<Program> {
     Some(Program {
         id: format!("program:{}:{tag}:{name}", if msi { "msi" } else { "setup" }),
         kind,
-        publisher: entry.text("Publisher"),
-        version: entry.text("DisplayVersion"),
+        publisher: text(entry, "Publisher"),
+        version: text(entry, "DisplayVersion"),
         // In KB
         bytes: entry.number("EstimatedSize").filter(|size| *size > 0).map(|size| u64::from(size) * 1024),
         // The entry itself is written when a program is installed or updated.
-        installed: entry.text("InstallDate").and_then(|date| day(&date)).or_else(|| entry.written()),
+        installed: text(entry, "InstallDate").and_then(|date| day(&date)).or_else(|| entry.written()),
         folder,
         preinstalled: known::came_along(kind, &title),
         needed,
@@ -122,7 +132,7 @@ fn is_guid(name: &str) -> bool {
 }
 
 fn is_msi(name: &str, entry: &Key) -> bool {
-    let line = || entry.text("UninstallString").unwrap_or_default().to_lowercase();
+    let line = || text(entry, "UninstallString").unwrap_or_default().to_lowercase();
     entry.number("WindowsInstaller") == Some(1) || (is_guid(name) && line().starts_with("msiexec"))
 }
 
@@ -133,7 +143,7 @@ fn command(cx: &Context, name: &str, entry: &Key) -> Result<(PathBuf, String), T
         let msiexec = full_path(cx, "msiexec").filter(|_| is_guid(name)).ok_or_else(unclear)?;
         return Ok((msiexec, format!("/X{name}")));
     }
-    let line = entry.text("UninstallString").ok_or_else(|| {
+    let line = text(entry, "UninstallString").ok_or_else(|| {
         t("Es nennt kein eigenes Deinstallationsprogramm.", "It does not name an uninstaller of its own.")
     })?;
     split(cx, &line, &|file| file.is_file())
@@ -279,16 +289,16 @@ fn day(date: &str) -> Option<i64> {
 /// Where it is installed. When it does not say so itself, the folder of its icon or its uninstaller counts, but only if
 /// that folder carries its name: icons and setups often lie somewhere else.
 fn folder(cx: &Context, title: &str, entry: &Key, uninstaller: Option<&Path>) -> Option<PathBuf> {
-    let usable = |folder: &Path| is_clear(folder) && !places::protected(folder) && folder.is_dir();
+    let usable = |folder: &Path| is_clear(folder) && leftovers::may_go(folder) && folder.is_dir();
     // Collecting the parts drops a backslash at the end.
     let clean = |text: &str| -> PathBuf {
         Path::new(&expand(cx, text.trim_matches('"')).replace('/', "\\")).components().collect()
     };
-    if let Some(folder) = entry.text("InstallLocation").map(|text| clean(&text)).filter(|folder| usable(folder)) {
+    if let Some(folder) = text(entry, "InstallLocation").map(|text| clean(&text)).filter(|folder| usable(folder)) {
         return Some(folder);
     }
     // "C:\…\tool.exe,0": the number says which icon
-    let icon = entry.text("DisplayIcon").map(|icon| match icon.rsplit_once(',') {
+    let icon = text(entry, "DisplayIcon").map(|icon| match icon.rsplit_once(',') {
         Some((path, number)) if number.trim().parse::<i32>().is_ok() => clean(path),
         _ => clean(&icon),
     });

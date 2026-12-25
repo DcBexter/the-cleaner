@@ -1,8 +1,6 @@
 //! Installed programs, removing them and what they leave behind. A view of its own. Only the leftovers of programs that
 //! were removed earlier are findings of `scan`, see [`find_leftovers`].
 
-#[cfg(windows)]
-mod key;
 mod known;
 mod leftovers;
 #[cfg(unix)]
@@ -12,13 +10,12 @@ mod store;
 #[cfg(windows)]
 mod windows;
 
+pub(crate) use leftovers::holds_program;
 #[cfg(windows)]
-pub(crate) use windows::{is_entered, library};
+pub(crate) use windows::library;
 
 use crate::context::Context;
-#[cfg(windows)]
-use crate::finding::Plan;
-use crate::finding::{Area, Finding, Risk};
+use crate::finding::{Area, Finding, Plan, Risk};
 use crate::text::{Text, t};
 use rust_bausteine::files;
 use serde::Serialize;
@@ -96,18 +93,23 @@ pub fn remove(program: &Program) -> Option<Finding> {
     let (plan, what, others) = {
         // The command is read again now, never taken from the caller.
         let plan = if program.kind == Kind::Store {
-            store::uninstaller(&program.id)
+            Plan::App(store::full_name(&program.id)?)
         } else {
-            windows::uninstaller(cx, &program.id)
+            Plan::Command(vec![windows::uninstaller(cx, &program.id)?])
         };
         let what = match program.kind {
             Kind::Store => t("Windows entfernt die App für diesen Benutzer.", "Windows removes the app for this user."),
             _ => t("Startet das eigene Deinstallationsprogramm.", "Starts its own uninstaller."),
         };
-        (Plan::Uninstall(plan?), what, Vec::new())
+        (plan, what, Vec::new())
     };
     #[cfg(unix)]
     let (plan, what, others) = linux::remove(cx, program)?;
+    let mut plan = plan;
+    if let (Plan::Command(list), Some(folder)) = (&mut plan, &program.folder) {
+        // Measured again afterwards: many leave something in there.
+        list.iter_mut().for_each(|fixed| fixed.frees.push(folder.clone()));
+    }
     let after = without(program).unwrap_or_else(|| {
         if program.kind == Kind::Store {
             return t("Die App ist weg.", "The app is gone.");
@@ -173,16 +175,22 @@ fn all(cx: &Context) -> (Vec<Program>, bool) {
 /// so it can be asked right after `sweep`. What needs administrator rights is marked: `sweep` takes it only when this
 /// program itself has them.
 ///
-/// Leftovers are what no installed program uses. So nothing is offered when the list of programs has a hole.
-pub fn leftovers(cx: &Context, program: &Program) -> Vec<Finding> {
-    let (others, true) = all(cx) else { return Vec::new() };
+/// Leftovers are what no installed program uses. So when the list of programs has a hole nobody can say, and that is an
+/// error, for people: it is not the same as "nothing left".
+pub fn leftovers(cx: &Context, program: &Program) -> Result<Vec<Finding>, Text> {
+    let (others, true) = all(cx) else {
+        return Err(t(
+            "Reste lassen sich gerade nicht sicher bestimmen: Die Liste der Programme ist nicht vollständig lesbar.",
+            "Leftovers cannot be told for sure right now: the list of programs cannot be read completely.",
+        ));
+    };
     if others.iter().any(|other| other.id == program.id) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    leftovers::of(cx, program, &others)
+    Ok(leftovers::of(cx, program, &others))
 }
 
-/// Leftovers of programs that were removed earlier, a source of `scan`.
+/// Leftovers of programs that were removed earlier, a source of `scan`. None when the list of programs has a hole.
 pub fn find_leftovers(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
     if let (others, true) = all(cx) {
         leftovers::old(cx, &others, found);
@@ -253,6 +261,6 @@ mod tests {
             assert!(remove(program).is_none(), "{}", program.title);
         }
         // Still installed, so nothing of it is left over.
-        assert!(programs.first().is_none_or(|program| leftovers(&cx, program).is_empty()));
+        assert!(programs.first().is_none_or(|program| leftovers(&cx, program) == Ok(Vec::new())));
     }
 }

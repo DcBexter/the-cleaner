@@ -115,7 +115,7 @@ fn build(area: Area, risk: Risk, rows: &[Row]) -> Vec<Finding> {
             .iter()
             .zip([bytes / 2, bytes / 3, bytes - bytes / 2 - bytes / 3])
             .take(count.min(3) as usize)
-            .map(|(name, bytes)| Part { name: folder.join(name).display().to_string(), bytes })
+            .map(|(name, bytes)| Part::new(folder.join(name).display().to_string(), bytes))
             .collect();
         let mut finding = Finding::new(id, area, risk, title, what, after, plan).measured(bytes, count, parts);
         finding.source = Some(match id.split_once(':') {
@@ -506,7 +506,7 @@ pub fn runs() -> Vec<Run> {
         };
         let entries: Vec<Entry> = ids.iter().filter_map(entry).collect();
         let (bytes, count) = entries.iter().fold((0, 0), |(bytes, count), e| (bytes + e.bytes, count + e.count));
-        Run { run, time, bytes, count, entries, undoable, undone }
+        Run { run, time, bytes, count, entries, undoable, undone, admin: false }
     };
     rows.iter().map(run).collect()
 }
@@ -519,7 +519,8 @@ pub fn sweep(findings: &[Finding], progress: &Progress) -> Report {
             let why = t("Braucht Adminrechte", "Needs administrator rights");
             report.open.push(Open { id: finding.id.clone(), why });
         } else {
-            progress.advance(finding.bytes);
+            progress.start(&finding.id);
+            progress.advance(finding.bytes, finding.count);
             report.done.push(Done { id: finding.id.clone(), bytes: finding.bytes, count: finding.count });
         }
     }
@@ -562,7 +563,7 @@ pub fn leftovers(program: &Program) -> Vec<Finding> {
     let title = Text::same(&program.title);
     let id = format!("leftover:{}", program.id);
     let plan = Plan::Files(Vec::new());
-    let parts = vec![Part { name: folder.display().to_string(), bytes: 3 * MB }];
+    let parts = vec![Part::new(folder.display().to_string(), 3 * MB)];
     vec![Finding::new(&id, Area::Programs, Risk::Touchy, title, what, after, plan).measured(3 * MB, 41, parts)]
 }
 

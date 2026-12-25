@@ -4,6 +4,7 @@
 
 use crate::browsers::Keep;
 use crate::finding::Finding;
+use crate::journal;
 use crate::scan::Wanted;
 use rust_bausteine::settings;
 pub use rust_bausteine::settings::Problem;
@@ -23,6 +24,9 @@ pub struct Settings {
     pub update_rules: bool,
     /// Sites whose cookies stay
     pub keep_sites: Vec<String>,
+    /// That list was in a file that got damaged. Until somebody sets it again, or says here that there is none, cookies
+    /// and data of sites are not offered.
+    pub keep_sites_lost: bool,
     /// "Do not suggest again": IDs of findings
     pub ignored: BTreeSet<String>,
     /// Ticks the user set or removed himself, by ID
@@ -38,6 +42,7 @@ impl Default for Settings {
             log: true,
             update_rules: true,
             keep_sites: Vec::new(),
+            keep_sites_lost: false,
             ignored: BTreeSet::new(),
             ticks: BTreeMap::new(),
             rest: Map::new(),
@@ -51,13 +56,48 @@ impl Settings {
         Some(settings::folder("The Cleaner", "the-cleaner")?.join("settings.json"))
     }
 
-    /// The settings, or the defaults when there are none yet.
-    pub fn load(file: &Path) -> Result<Self, Problem> {
-        Ok(settings::load(file)?.unwrap_or_default())
+    /// What to go on with when [`Settings::load`] failed: the defaults, without what needs the list of kept sites.
+    pub fn unread() -> Self {
+        Self { keep_sites_lost: true, ..Self::default() }
     }
 
-    pub fn save(&self, file: &Path) -> io::Result<()> {
-        settings::save(file, self)
+    /// The settings, or the defaults when there are none yet. A damaged file is put aside, and that stays an error until
+    /// somebody saves again.
+    pub fn load(file: &Path) -> Result<Self, Problem> {
+        if let Some(settings) = settings::load(file)? {
+            return Ok(settings);
+        }
+        // `settings.damaged.json`, `settings.damaged-2.json` …
+        let kept = |path: &PathBuf| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+            name.strip_prefix(&*stem).is_some_and(|rest| rest.starts_with(".damaged"))
+        };
+        let beside = file.parent().and_then(|folder| std::fs::read_dir(folder).ok()).into_iter().flatten().flatten();
+        match beside.map(|entry| entry.path()).find(kept) {
+            Some(kept) => Err(Problem::Damaged { kept }),
+            None => Ok(Self::default()),
+        }
+    }
+
+    /// Changes the file: read, change, write, with nobody in between. Window, terminal and schedule may run at the
+    /// same time, and whoever saved a copy from some minutes ago would take back what the others have set. A damaged
+    /// file was put aside by [`Settings::load`], this starts a new one.
+    pub fn change(file: &Path, work: impl FnOnce(&mut Self)) -> io::Result<Self> {
+        if let Some(folder) = file.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let _lock = journal::lock(&file.with_extension("lock"))?;
+        let mut settings = match Self::load(file) {
+            Err(Problem::Unreadable(e)) => return Err(e),
+            other => other.unwrap_or_else(|_| Self::unread()),
+        };
+        let sites = settings.keep_sites.clone();
+        work(&mut settings);
+        // Whoever changes the list sees what is on it.
+        settings.keep_sites_lost &= settings.keep_sites == sites;
+        settings::save(file, &settings)?;
+        Ok(settings)
     }
 
     /// The fields of an interface, such as `rust_bausteine::update::Settings`.
@@ -65,16 +105,23 @@ impl Settings {
         serde_json::from_value(Value::Object(self.rest.clone())).unwrap_or_default()
     }
 
-    /// Takes over the fields of an interface. Fields with other names stay.
+    /// Takes over the fields of an interface. Fields with other names stay. One with the name of a field up here is
+    /// left out: twice in the file it would make all of it unreadable.
     pub fn set_extra(&mut self, fields: &impl Serialize) {
-        if let Ok(Value::Object(fields)) = serde_json::to_value(fields) {
-            self.rest.extend(fields);
+        if let (Ok(Value::Object(fields)), Ok(Value::Object(own))) =
+            (serde_json::to_value(fields), serde_json::to_value(Self::default()))
+        {
+            self.rest.extend(fields.into_iter().filter(|(name, _)| !own.contains_key(name)));
         }
     }
 
     /// What to search for with these settings: all areas, without the ignored, cookies of the kept sites stay.
     pub fn wanted(&self) -> Wanted {
-        Wanted { areas: Vec::new(), keep: Keep { sites: self.keep_sites.clone() }, ignored: self.ignored.clone() }
+        Wanted {
+            areas: Vec::new(),
+            keep: Keep { sites: self.keep_sites.clone(), lost: self.keep_sites_lost },
+            ignored: self.ignored.clone(),
+        }
     }
 
     /// Is this finding chosen? The user's own tick wins over ours. An unreviewed rule needs a tick in every run.
@@ -96,21 +143,55 @@ mod tests {
         dark: bool,
     }
 
+    /// The first call puts the damaged file aside. The second one must not take that for "no settings yet".
+    #[test]
+    fn a_damaged_file_costs_nobody_the_kept_sites() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        crate::journal::write_fixture(&file, r#"{"keep_sites":["example.com""#);
+        for _ in 0..3 {
+            assert!(matches!(Settings::load(&file), Err(Problem::Damaged { .. })));
+        }
+        assert!(Settings::unread().wanted().keep.lost);
+        // Any other change makes a new file, but the list is still unknown.
+        Settings::change(&file, |settings| settings.log = false).unwrap();
+        assert!(Settings::load(&file).unwrap().wanted().keep.lost);
+        Settings::change(&file, |settings| settings.keep_sites.push("example.com".into())).unwrap();
+        assert!(!Settings::load(&file).unwrap().wanted().keep.lost);
+    }
+
     #[test]
     fn nobody_loses_what_the_others_have_set() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.json");
-        let mut window = Settings::load(&file).unwrap();
+        let window = Settings::load(&file).unwrap();
         assert!(window.log && window.update_rules);
-        window.set_extra(&Window { dark: true });
-        window.save(&file).unwrap();
-
-        let mut terminal = Settings::load(&file).unwrap();
-        terminal.keep_sites.push("example.com".into());
-        terminal.save(&file).unwrap();
+        Settings::change(&file, |window| window.set_extra(&Window { dark: true })).unwrap();
+        Settings::change(&file, |terminal| terminal.keep_sites.push("example.com".into())).unwrap();
 
         let window = Settings::load(&file).unwrap();
         assert!(window.extra::<Window>().dark);
         assert_eq!(window.wanted().keep.sites, ["example.com"]);
+    }
+
+    #[test]
+    fn changes_at_the_same_time_all_arrive() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("new").join("settings.json");
+        std::thread::scope(|scope| {
+            for n in 0..8 {
+                let file = &file;
+                scope.spawn(move || Settings::change(file, |s| _ = s.ignored.insert(format!("own:{n}"))).unwrap());
+            }
+        });
+        assert_eq!(Settings::load(&file).unwrap().ignored.len(), 8);
+    }
+
+    #[test]
+    fn a_field_of_an_interface_never_stands_twice() {
+        let mut settings = Settings::default();
+        settings.set_extra(&serde_json::json!({ "log": false, "dark": true }));
+        let text = serde_json::to_string(&settings).unwrap();
+        assert!(serde_json::from_str::<Settings>(&text).unwrap().log && text.contains("dark"));
     }
 }

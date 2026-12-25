@@ -1,8 +1,7 @@
 //! Apps from the Microsoft Store and other packages of the same kind, only those of this user.
 
-use super::key::Key;
 use super::{Kind, Program, known, windows as setups};
-use crate::finding::Uninstaller;
+use crate::orphans::win::key::Key;
 use std::path::PathBuf;
 use std::thread;
 use windows::ApplicationModel::{Package, PackageSignatureKind};
@@ -48,11 +47,12 @@ pub(super) fn is_linux(id: &str) -> bool {
     const INSTALLED: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss";
     let Some((family, all)) = id.strip_prefix("program:store:").zip(Key::open(INSTALLED)) else { return false };
     let is_it = |entry: Key| entry.text("PackageFamilyName").is_some_and(|name| name.eq_ignore_ascii_case(family));
-    all.names().unwrap_or_default().iter().any(|name| all.child(name).ok().flatten().is_some_and(is_it))
+    all.names().iter().any(|name| all.child(name).is_some_and(is_it))
 }
 
-pub(super) fn uninstaller(id: &str) -> Option<Uninstaller> {
-    Some(Uninstaller::Store(package(id)?.Id().ok()?.FullName().ok()?.to_string()))
+/// The full name of its package
+pub(super) fn full_name(id: &str) -> Option<String> {
+    Some(package(id)?.Id().ok()?.FullName().ok()?.to_string())
 }
 
 fn package(id: &str) -> Option<Package> {

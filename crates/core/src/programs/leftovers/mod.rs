@@ -17,6 +17,7 @@ use super::Program;
 use crate::context::Context;
 use crate::finding::{Area, FileSet, Finding, Risk, Way};
 use crate::places;
+use crate::sweep::rights;
 use crate::text::t;
 use std::fs;
 use std::io::ErrorKind;
@@ -244,7 +245,15 @@ impl Gone {
             !there.may_use(name) && !short.into_iter().chain(long).any(|other| there.may_use(&other))
         });
         let mut own = distinct(own.iter().map(|name| bare(name)));
-        own.retain(|name| !there.may_use(name) && !there.makers.contains(name) && !HARDWARE.contains(&name.as_str()));
+        own.retain(|name| {
+            // "Kestrel Tool" may be the folder of "Tool Nightly" by Kestrel, even when nobody knows who made the one that
+            // is gone.
+            let short = without_maker(std::slice::from_ref(name), &there.makers);
+            !there.may_use(name)
+                && !short.iter().any(|other| there.may_use(other))
+                && !there.makers.contains(name)
+                && !HARDWARE.contains(&name.as_str())
+        });
         Self { names, maker_stays: there.makers.iter().any(|maker| makers.contains(maker)), makers, own }
     }
 
@@ -335,7 +344,7 @@ const LOOKED_AT: usize = 4_000;
 
 /// Is a program in there that could still be used? Then it is a portable one, or it is not gone after all. Also yes
 /// when it is too large to say, or when a part of it may not be read.
-fn holds_program(folder: &Path) -> bool {
+pub(crate) fn holds_program(folder: &Path) -> bool {
     let mut folders = vec![folder.to_path_buf()];
     let mut seen = 0;
     while let Some(folder) = folders.pop() {
@@ -359,10 +368,15 @@ fn holds_program(folder: &Path) -> bool {
     false
 }
 
-/// An uninstaller without an entry in the list of programs is no program any more.
 #[cfg(windows)]
 fn is_program(entry: &fs::DirEntry) -> bool {
-    let name = entry.file_name().to_string_lossy().to_lowercase();
+    is_exe(&entry.file_name())
+}
+
+/// An uninstaller without an entry in the list of programs is no program any more.
+#[cfg(windows)]
+fn is_exe(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy().to_lowercase();
     name.ends_with(".exe") && !name.starts_with("unins")
 }
 
@@ -376,12 +390,27 @@ fn is_program(entry: &fs::DirEntry) -> bool {
         || entry.metadata().map_or(true, |meta| meta.permissions().mode() & 0o111 != 0)
 }
 
+/// The whole folder of a program that is gone.
+fn left(folder: PathBuf) -> FileSet {
+    FileSet { whole: true, leftover: true, ..FileSet::all(folder, Way::Bin) }
+}
+
+/// May this be the folder of a single program, and go when that is gone? No drive, no folder of many, no library.
+#[cfg(windows)]
+pub(super) fn may_go(folder: &Path) -> bool {
+    places::now().guard(left(folder.to_path_buf())).is_some()
+}
+
 /// One finding for these folders, or two: some need administrator rights and some do not.
-fn of_folders(id: &str, area: Area, title: &str, folders: Vec<PathBuf>) -> Vec<Finding> {
-    let (admin, own): (Vec<_>, Vec<_>) = folders.into_iter().partition(|folder| places::needs_admin(folder));
+fn of_folders(cx: &Context, id: &str, area: Area, title: &str, folders: Vec<PathBuf>) -> Vec<Finding> {
+    let (mut admin, own): (Vec<_>, Vec<_>) = folders.into_iter().partition(|folder| places::needs_admin(folder));
+    // With administrator rights the recycle bin only takes what nobody else can swap in the meantime, see `sweep::files`.
+    // Whoever is signed in may write to most folders in %ProgramData%. Those stay: nobody could bring them back.
+    admin.retain(|folder| rights::only_admins(folder).unwrap_or(false));
     let find = |(end, folders): (&str, Vec<PathBuf>)| {
-        let sets = folders.into_iter().map(|folder| FileSet { whole: true, ..FileSet::all(folder, Way::Bin) });
+        let sets = folders.into_iter().map(left);
         Finding::of_files(
+            cx,
             &format!("{id}{end}"),
             area,
             Risk::Touchy,
@@ -402,13 +431,9 @@ mod tests {
     use super::*;
     use crate::programs::Kind;
 
-    /// A file with this ending, a month old: what is young in a temp folder is never offered. `tempfile` makes it,
-    /// because writing is only allowed in `sweep`.
+    /// A file with this ending. `tempfile` makes it, because writing is only allowed in `sweep`.
     pub(super) fn file_in(folder: &Path, ending: &str) -> PathBuf {
-        let file = tempfile::Builder::new().suffix(ending).tempfile_in(folder).unwrap();
-        let month = std::time::Duration::from_secs(30 * 24 * 60 * 60);
-        file.as_file().set_modified(std::time::SystemTime::now() - month).unwrap();
-        file.keep().unwrap().1
+        tempfile::Builder::new().suffix(ending).tempfile_in(folder).unwrap().keep().unwrap().1
     }
 
     pub(super) fn program(title: &str, publisher: &str, folder: Option<PathBuf>) -> Program {
@@ -491,6 +516,12 @@ mod tests {
         {
             assert!(gone("Tool", &[program(title, maker, None)]).is_empty(), "{title} by {maker} may use it");
         }
+        let together: &[(&str, &[&str])] = &[("Kestrel Tool", &[])];
+        let left = |others: &[Program]| {
+            hits(&Gone::new(Vec::new(), &["Kestrel Tool".into()], None, &There::of(others)), together).len()
+        };
+        assert_eq!((left(&[]), left(&[program("Player", "Kestrel", None)])), (1, 1));
+        assert_eq!(left(&[program("Tool Nightly", "Kestrel", None)]), 0, "another edition may use it");
         let shared: &[(&str, &[&str])] = &[("Intel", &[]), ("Common", &[]), ("Microsoft", &[])];
         for (name, _) in shared {
             assert!(hits(&Gone::new(Vec::new(), &[(*name).to_owned()], None, &There::of(&[])), shared).is_empty());
@@ -525,6 +556,8 @@ mod tests {
         assert!(!is_used(&dir.path().join("Kestrel2"), &other));
 
         assert!(!holds_program(&root) && !holds_program(&dir.path().join("missing")));
+        // Any other error means that nobody could look. A file is no folder, so there is always one.
+        assert!(holds_program(&file_in(dir.path(), ".ini")), "what cannot be read may hold a program");
         file_in(&root.join("Tool").join("deep"), if cfg!(windows) { ".EXE" } else { ".AppImage" });
         assert!(holds_program(&root));
     }

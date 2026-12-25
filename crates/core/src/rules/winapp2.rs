@@ -342,7 +342,7 @@ fn plan(cx: &Context, rules: &Rules, entry: &Entry) -> Vec<Finding> {
     // Alle Klassen des Eintrags, auch der Teile, die es hier nicht gibt. So bleibt die Kennung immer dieselbe.
     let mut all_classes = BTreeSet::new();
     let mut groups: BTreeMap<usize, Vec<FileSet>> = BTreeMap::new();
-    for key in entry.keys.iter().filter(|k| k.file) {
+    for key in entry.keys.iter().filter(|key| key.file && !of_a_browser(entry, key)) {
         let (deep, whole) = depth(&key.value);
         for (path, pattern) in file_parts(&key.value) {
             let text = format!("{path}|{pattern}").to_lowercase().replace('\\', "/");
@@ -403,7 +403,7 @@ fn plan(cx: &Context, rules: &Rules, entry: &Entry) -> Vec<Finding> {
             let risk = over.and_then(|o| o.risk).or(class.map(|c| c.risk)).unwrap_or(Risk::Touchy);
             let area = class.map_or(Area::Programs, |c| c.area);
             let id = if multi { format!("winapp2:{}#{nr}", entry.name) } else { format!("winapp2:{}", entry.name) };
-            let mut finding = Finding::of_files(&id, area, risk, Text::same(&title), what, after, sets)?;
+            let mut finding = Finding::of_files(cx, &id, area, risk, Text::same(&title), what, after, sets)?;
             finding.source = Some(format!("Winapp2: {}", entry.name));
             Some(if reviewed { finding } else { finding.unreviewed() })
         })
@@ -460,7 +460,16 @@ pub fn matching(cx: &Context) -> Vec<String> {
 
 /// Erkennen zuerst: nur Einträge, die passen und nicht übersprungen werden.
 fn matching_entries<'a>(cx: &Context, rules: &Rules, list: &'a List) -> Vec<&'a Entry> {
-    par_map(&list.entries, |entry| (!rules.skip.contains(&entry.name) && applies(cx, entry)).then_some(entry))
+    par_map(&list.entries, |entry| {
+        let ours = rules.skip.contains(&entry.name)
+            || crate::browsers::answers_for(&entry.name) && entry.keys.iter().all(|key| of_a_browser(entry, key));
+        (!ours && applies(cx, entry)).then_some(entry)
+    })
+}
+
+/// Does the browser module answer for this place?
+fn of_a_browser(entry: &Entry, key: &Key) -> bool {
+    crate::browsers::takes(&entry.name, key.value.split('|').next().unwrap_or_default())
 }
 
 #[cfg(windows)]
