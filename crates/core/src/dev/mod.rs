@@ -86,8 +86,9 @@ mod test {
         all.sort_by_key(|(_, finding)| std::cmp::Reverse(finding.bytes));
         for (at, f) in all {
             println!(
-                "{at:?} {} {:?} {} MB {} | {} | {}",
+                "{at:?} {}{} {:?} {} MB {} | {} | {}",
                 f.ticked,
+                if f.admin { " admin" } else { "" },
                 f.risk,
                 f.bytes >> 20,
                 f.title.de,
