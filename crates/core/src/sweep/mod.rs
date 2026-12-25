@@ -256,7 +256,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let journal = Journal::new(dir.path().join("h"), true);
         let branch = format!(r"HKCU\Software\The Cleaner Test\{}", journal::new_run());
-        let value = crate::journal::SavedValue { name: "App".into(), kind: 1, data: b"x\0".to_vec() };
+        // Ein gültiger Text (UTF-16 mit Endnull), so wie Windows ihn speichert. Ungültige Längen würde Windows auffüllen.
+        let value = crate::journal::SavedValue { name: "App".into(), kind: 1, data: vec![b'x', 0, 0, 0] };
         registry::restore(&format!(r"{branch}\Run"), std::slice::from_ref(&value)).unwrap();
         registry::restore(&format!(r"{branch}\Tool"), std::slice::from_ref(&value)).unwrap();
 
