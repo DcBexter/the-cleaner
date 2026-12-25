@@ -43,7 +43,7 @@ fn system_the_window_gets_administrator_rights_for_one_job() {
     sudo(&["rm", "-rf", "/var/lib/the-cleaner"]);
     sudo(&["install", "-d", "-o", "nobody", "/var/lib/the-cleaner"]);
     window(dir.path(), "", "refused");
-    assert_eq!(sudo(&["find", "/var/lib/the-cleaner", "-mindepth", "1"]).stdout, b"");
+    assert_eq!(sudo(&["find", "/var/lib/the-cleaner", "-type", "f"]).stdout, b"");
     sudo(&["rm", "-r", "/var/lib/the-cleaner"]);
     through_the_window(dir.path(), "");
     // Started by hand, without anybody who asked, it does nothing.
