@@ -480,6 +480,7 @@ impl Tui {
             if size > 0 {
                 line.push_span(format!("  {}", bytes(size)));
             }
+            line.spans.extend(job.stream.progress.hint().map(|hint| format!("  {}", harmless(get(&hint))).into()));
             return line;
         }
         if !self.note.is_empty() {

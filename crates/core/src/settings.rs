@@ -79,10 +79,13 @@ impl Settings {
         serde_json::from_value(Value::Object(self.rest.clone())).unwrap_or_default()
     }
 
-    /// Takes over the fields of an interface. Fields with other names stay.
+    /// Takes over the fields of an interface. Fields with other names stay. One with the name of a field up here is
+    /// left out: twice in the file it would make all of it unreadable.
     pub fn set_extra(&mut self, fields: &impl Serialize) {
-        if let Ok(Value::Object(fields)) = serde_json::to_value(fields) {
-            self.rest.extend(fields);
+        if let (Ok(Value::Object(fields)), Ok(Value::Object(own))) =
+            (serde_json::to_value(fields), serde_json::to_value(Self::default()))
+        {
+            self.rest.extend(fields.into_iter().filter(|(name, _)| !own.contains_key(name)));
         }
     }
 
@@ -135,5 +138,13 @@ mod tests {
             }
         });
         assert_eq!(Settings::load(&file).unwrap().ignored.len(), 8);
+    }
+
+    #[test]
+    fn a_field_of_an_interface_never_stands_twice() {
+        let mut settings = Settings::default();
+        settings.set_extra(&serde_json::json!({ "log": false, "dark": true }));
+        let text = serde_json::to_string(&settings).unwrap();
+        assert!(serde_json::from_str::<Settings>(&text).unwrap().log && text.contains("dark"));
     }
 }

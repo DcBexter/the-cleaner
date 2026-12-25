@@ -183,7 +183,8 @@ fn watched<T: Send>(progress: &Progress, so_far: impl Fn() -> Option<String>, wo
 /// How far cleaning up is.
 fn how_far(progress: &Progress, total: usize) -> String {
     let (size, count) = progress.done();
-    format!("{} {}/{total}, {}", t("Räumt auf …", "Cleaning up …"), number(count), bytes(size))
+    let hint = progress.hint().map_or(String::new(), |hint| format!("  {}", harmless(get(&hint))));
+    format!("{} {}/{total}, {}{hint}", t("Räumt auf …", "Cleaning up …"), number(count), bytes(size))
 }
 
 struct Cli {

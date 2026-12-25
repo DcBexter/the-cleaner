@@ -197,7 +197,7 @@ struct Tui {
     news_in: Option<Stream<News>>,
     rules_in: Option<Stream<Option<Outcome>>>,
     /// how far the work was when it was drawn last
-    drawn: (u64, u64),
+    drawn: (u64, u64, Option<Text>),
     changed: bool,
     quit: bool,
     install: bool,
@@ -292,7 +292,7 @@ impl Tui {
             bad: false,
             news_in: None,
             rules_in: None,
-            drawn: (0, 0),
+            drawn: Default::default(),
             changed: true,
             quit: false,
             install: false,
@@ -481,9 +481,10 @@ impl Tui {
 
     fn collect_job(&mut self) {
         let Some(job) = &self.job else { return };
-        let done = job.stream.progress.done();
-        self.changed |= done != self.drawn;
-        self.drawn = done;
+        let progress = &job.stream.progress;
+        let now = (progress.done().0, progress.done().1, progress.hint());
+        self.changed |= now != self.drawn;
+        self.drawn = now;
         let (mut reports, over) = job.stream.take();
         let report = reports.pop();
         if report.is_none() && !over {
@@ -1071,14 +1072,14 @@ impl Tui {
             let admin = task.as_admin(&wanted, progress);
             work::merged([admin, task.as_user(world, log, progress)])
         });
-        (self.job, self.drawn) = (Some(Job { then, stream, total }), (0, 0));
+        (self.job, self.drawn) = (Some(Job { then, stream, total }), Default::default());
     }
 
     /// Goes on with the half that needs no rights, the other one is done.
     fn start_with(&mut self, admin: Report, then: Then, task: Task, total: usize) {
         let (world, log) = (self.world, self.set.log);
         let stream = Stream::once(move |progress| work::merged([admin, task.as_user(world, log, progress)]));
-        (self.job, self.drawn, self.changed) = (Some(Job { then, stream, total }), (0, 0), true);
+        (self.job, self.drawn, self.changed) = (Some(Job { then, stream, total }), Default::default(), true);
     }
 
     fn finished(&mut self, then: Then, report: &Report) {
