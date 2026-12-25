@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 # Measure, read and delete folders without following links, and the settings file. For now the branch; the commit is in Cargo.lock.
-rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", branch = "dateikern", features = ["files", "settings"] }
+rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", branch = "main", features = ["files", "settings"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 # SQLite for browser history, cookies and form data. "bundled" ships its own library, the same on every system.
@@ -58,6 +58,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Ioctl",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Pipes",
     "Win32_System_Power",

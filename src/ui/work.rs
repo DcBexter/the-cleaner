@@ -97,7 +97,10 @@ impl<T> Drop for Stream<T> {
 }
 
 pub fn search(ctx: &egui::Context, world: World, wanted: Wanted) -> Stream<Found> {
-    Stream::start(ctx, move |progress, found| world.find(&wanted, progress, found))
+    Stream::start(ctx, move |progress, found| {
+        world.find(&wanted, progress, found);
+        context::give_back_memory();
+    })
 }
 
 /// The rest of a finding when one part of it is not wanted any more. Of files it is measured again.

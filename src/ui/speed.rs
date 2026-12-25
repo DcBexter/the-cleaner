@@ -81,7 +81,8 @@ impl View {
             ui.label(parts::weak(ui, text));
             ui.add_space(step::S);
             for card in &bad {
-                show_card(ui, card, env, acts);
+                // after a question the keyboard goes back to the button of this card and not to its neighbour
+                ui.push_id(&card.id, |ui| show_card(ui, card, env, acts));
             }
             if bad.is_empty() && self.stream.is_none() && good.is_empty() {
                 let text =
