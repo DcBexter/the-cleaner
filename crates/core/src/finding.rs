@@ -230,10 +230,11 @@ pub enum Change {
     /// Switches a systemd unit on or off, of the user or of the system. One of the user that is on for everybody gets a
     /// mask of his own, so afterwards systemd calls it `masked`. Such a one goes on again the same way.
     Unit { name: String, user: bool, on: bool },
-    /// One of the others, but only when everything is still as the search saw it, and `missing` is still missing. Made
-    /// by `sweep::if_still`. For everything that depends on what was found: a program may be installed again between
-    /// search and cleaning, and then its entry has to stay.
-    IfStill { change: Box<Change>, seen: String, missing: Option<PathBuf> },
+    /// One of the others, but only when everything is still as the search saw it, and all of `missing` are still missing.
+    /// Made by `sweep::if_still`. For everything that depends on what was found: a program may be installed again between
+    /// search and cleaning, and then its entry has to stay. `keys` are other keys the search went by, such as the class
+    /// that an entry in a menu names, each with its state. They may be gone by now, but not be different.
+    IfStill { change: Box<Change>, seen: String, missing: Vec<PathBuf>, keys: Vec<(String, String)> },
 }
 
 impl Change {

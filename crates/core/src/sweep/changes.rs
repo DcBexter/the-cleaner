@@ -6,6 +6,7 @@ use super::registry::SavedKey;
 use super::units::Link;
 use super::{Outcome, explain, failed, missing, registry, rights, services, tasks, units};
 use crate::finding::{Change, RegData, Start};
+use crate::journal::{Journal, MOVED};
 use crate::text::{Text, t};
 use crate::{context, places};
 use serde::{Deserialize, Serialize};
@@ -59,13 +60,49 @@ pub(super) trait Keeper {
 /// Is this change possible? Only reads. Sources ask it while searching, so nothing is offered that is refused later. For
 /// long lists of registry keys [`registry::allowed`] is the quick first question.
 pub fn possible(change: &Change) -> Result<(), Text> {
-    // Outside of the profile it is made with administrator rights, even when this process has none.
+    // Then it is made with administrator rights, even when this process has none.
     if let Change::MoveFile { from: path, .. } | Change::WriteText { path, .. } = change.plain()
-        && places::needs_admin(path)
+        && needs_admin(path)
     {
         check_place(path, true)?;
     }
     look(change).map(|_| ())
+}
+
+/// Does it take administrator rights to move this file away and bring it back? Asked of the system: folders for all users
+/// often let whoever is signed in delete, but not put anything there, and then nothing could be undone.
+pub(crate) fn needs_admin(path: &Path) -> bool {
+    if context::is_elevated() {
+        return places::needs_admin(path);
+    }
+    let there = path.ancestors().skip(1).find(|folder| folder.exists());
+    !there.is_some_and(|folder| sys::may_change(path, folder))
+}
+
+/// Deletes for good what [`Change::MoveFile`] put into a folder called [`MOVED`]. Afterwards nobody can bring it back.
+pub(crate) fn drop_moved(change: &Change) -> Result<(), Text> {
+    let Change::MoveFile { to, .. } = change.plain() else { return Ok(()) };
+    if !to.ancestors().skip(1).any(is_moved_folder) {
+        return Ok(());
+    }
+    check_place(to, context::is_elevated())?;
+    if is_file_or_link(to) {
+        fs::remove_file(to).map_err(|e| failed(&e))?;
+    }
+    drop_empty(to);
+    Ok(())
+}
+
+fn is_moved_folder(folder: &Path) -> bool {
+    folder.file_name().is_some_and(|name| name == MOVED)
+}
+
+/// Takes away the folders that were only made for this moved file, up to the one called [`MOVED`].
+fn drop_empty(moved: &Path) {
+    let Some(top) = moved.ancestors().skip(1).find(|folder| is_moved_folder(folder)) else { return };
+    // Stops at the first one that still has something in it.
+    let mut folders = moved.ancestors().skip(1).take_while(|folder| folder.starts_with(top));
+    while folders.next().is_some_and(|folder| fs::remove_dir(folder).is_ok()) {}
 }
 
 /// The same for a change among the traces ([`crate::finding::Area::Traces`]). Those are not saved, so a key may be as
@@ -82,12 +119,40 @@ fn goes_unread(change: &Change) -> bool {
     matches!(change, Change::RegKey { key } if !registry::is_class(key)) && registry::allowed(change).is_ok()
 }
 
-/// The change under the condition that everything is still as it is now, and that `missing` is still missing. An error
-/// when it is not allowed anyway.
+/// The change under the condition that everything is still as it is now, and that all of `missing` are still missing. An
+/// error when it is not allowed anyway.
 #[allow(dead_code, reason = "the areas orphans and background make their changes with it")]
-pub(crate) fn if_still(change: Change, missing: Option<PathBuf>) -> Result<Change, Text> {
+pub(crate) fn if_still(change: Change, missing: impl IntoIterator<Item = PathBuf>) -> Result<Change, Text> {
+    if_still_with(change, missing, Vec::new())
+}
+
+/// The same, and these other keys must be as they are now too, or gone.
+pub(crate) fn if_still_with(
+    change: Change,
+    missing: impl IntoIterator<Item = PathBuf>,
+    keys: Vec<String>,
+) -> Result<Change, Text> {
     let before = look(&change)?.ok_or_else(|| t("Hier ist nichts mehr zu tun", "There is nothing left to do here"))?;
-    Ok(Change::IfStill { seen: state(&change, before), change: Box::new(change), missing })
+    let with_state = |key: String| {
+        let state = key_state(&key)?.unwrap_or_default();
+        Ok((key, state))
+    };
+    Ok(Change::IfStill {
+        seen: state(&change, before),
+        change: Box::new(change),
+        missing: missing.into_iter().collect(),
+        keys: keys.into_iter().map(with_state).collect::<Result<_, Text>>()?,
+    })
+}
+
+/// A key with everything below it as a fingerprint, `None` when it is not there.
+fn key_state(key: &str) -> Result<Option<String>, Text> {
+    let values = |tree: Vec<SavedKey>| tree.into_iter().map(|key| (key.key, key.values)).collect::<Vec<_>>();
+    Ok(registry::tree(key)?.map(|tree| fingerprint(&format!("{:?}", values(tree)))))
+}
+
+fn fingerprint(text: &str) -> String {
+    Sha256::digest(text).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// What the search and `sweep` compare, as a fingerprint. The same with and without administrator rights, so nothing
@@ -109,7 +174,7 @@ fn state(change: &Change, before: Before) -> String {
         }
         (_, before) => format!("{before:?}"),
     };
-    Sha256::digest(text).iter().map(|byte| format!("{byte:02x}")).collect()
+    fingerprint(&text)
 }
 
 /// Without the changes in a key that goes as a whole anyway. Lists of winapp2 name a key and then those below it.
@@ -237,9 +302,14 @@ fn change_now(change: &Change, before: &Before) -> Result<bool, (Text, bool)> {
 fn look(change: &Change) -> Result<Option<Before>, Text> {
     let elevated = context::is_elevated();
     match change {
-        Change::IfStill { change, seen, missing } => {
-            if missing.as_ref().is_some_and(|path| !missing::path_is_missing(path)) {
+        Change::IfStill { change, seen, missing, keys } => {
+            if !missing.iter().all(|path| missing::path_is_missing(path)) {
                 return Err(t("Das Programm dazu ist wieder da", "Its program is there again"));
+            }
+            for (key, state) in keys {
+                if key_state(key)?.is_some_and(|now| now != *state) {
+                    return Err(moved_on());
+                }
             }
             match look(change)? {
                 Some(before) if state(change, before.clone()) != *seen => Err(moved_on()),
@@ -291,7 +361,8 @@ fn look(change: &Change) -> Result<Option<Before>, Text> {
             }
             let Some(now) = registry::value(key, name)? else { return Ok(None) };
             #[cfg(windows)]
-            if registry::program_of_rule(key, &now).is_some_and(|program| !missing::program_is_missing(&program, false))
+            if registry::program_of_rule(key, &now)
+                .is_some_and(|program| !missing::program_is_missing(&format!("\"{program}\""), false))
             {
                 return Err(t(
                     "Das Programm dieser Regel ist da oder nicht eindeutig",
@@ -301,8 +372,18 @@ fn look(change: &Change) -> Result<Option<Before>, Text> {
             Ok(Some(one_value(key, name, Some(now))))
         }
         Change::RegKey { key } => {
-            registry::allowed(change)?;
+            allowed(change)?;
             let tree = registry::tree(key)?;
+            #[cfg(windows)]
+            if registry::is_type(key)
+                && let Some(tree) = &tree
+                && !is_dead_type(tree, is_of_a_user(change))?
+            {
+                return Err(t(
+                    "Das Programm dieses Dateityps ist da oder nicht eindeutig",
+                    "The program of this file type exists or is not clear",
+                ));
+            }
             if tree.as_ref().is_some_and(|tree| registry::serves_windows(tree)) {
                 return Err(t(&format!("{key} gehört zu Windows"), &format!("{key} belongs to Windows")));
             }
@@ -325,6 +406,25 @@ fn look(change: &Change) -> Result<Option<Before>, Text> {
             Ok((now.on != *on).then_some(Before::Unit { on: now.on, links: now.links }))
         }
     }
+}
+
+/// The fixed list, and besides it file types: whether one of those may go depends on what is in it, and that is asked
+/// right after this.
+fn allowed(change: &Change) -> Result<(), Text> {
+    match change {
+        Change::RegKey { key } if registry::is_type(key) => Ok(()),
+        _ => registry::allowed(change),
+    }
+}
+
+/// Is there nothing in this file type that still works?
+#[cfg(windows)]
+fn is_dead_type(tree: &[SavedKey], own: bool) -> Result<bool, Text> {
+    let Some((mut commands, classes)) = registry::commands_of_type(tree) else { return Ok(false) };
+    for class in classes {
+        commands.extend(registry::commands_of_class(&class)?);
+    }
+    Ok(!commands.is_empty() && commands.iter().all(|line| missing::program_is_missing(line, own)))
 }
 
 fn one_value(key: &str, name: &str, data: Option<RegData>) -> Before {
@@ -393,7 +493,7 @@ fn bring_back(change: &Change, before: &Before) -> Result<(), Text> {
             check_place(from, elevated)?;
             check_place(to, elevated)?;
             match (is_file_or_link(from), is_file_or_link(to)) {
-                (false, true) => move_file(to, from),
+                (false, true) => move_file(to, from).inspect(|()| drop_empty(to)),
                 (true, false) => Ok(()),
                 _ => Err(moved_on()),
             }
@@ -431,7 +531,7 @@ fn bring_back(change: &Change, before: &Before) -> Result<(), Text> {
             }
         }
         (Change::RegValue { key, .. } | Change::RegKey { key }, Before::Registry(keys)) => {
-            registry::allowed(change)?;
+            allowed(change)?;
             let inside = |saved: &str| saved.strip_prefix(key).is_some_and(|r| r.is_empty() || r.starts_with('\\'));
             if !keys.iter().all(|saved| inside(&saved.key)) {
                 return Err(misfit());
@@ -492,9 +592,13 @@ fn check_place(path: &Path, elevated: bool) -> Result<(), Text> {
     if !elevated {
         return Ok(());
     }
+    // Our own folder is made and checked by the journal before the first change, and then this is asked again.
+    if Journal::admin_dir().is_some_and(|ours| folder.starts_with(&ours) && !ours.exists()) {
+        return Ok(());
+    }
     // A folder that is still missing is created in the nearest one there is.
     let there = folder.ancestors().find(|folder| folder.exists()).ok_or_else(odd)?;
-    if rights::only_admins(there).map_err(|e| failed(&e))? {
+    if rights::only_admins_add(there).map_err(|e| failed(&e))? {
         return Ok(());
     }
     Err(t(
@@ -576,6 +680,13 @@ mod sys {
     use std::os::unix::fs::{MetadataExt, chown};
     use std::path::Path;
 
+    /// May this process take the file out of this folder, and put it back?
+    pub(super) fn may_change(_file: &Path, folder: &Path) -> bool {
+        let Ok(folder) = CString::new(folder.as_os_str().as_bytes()) else { return false };
+        // SAFETY: the text ends with zero and lives during the call.
+        unsafe { libc::access(folder.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+    }
+
     pub(super) fn move_new(from: &Path, to: &Path) -> io::Result<()> {
         let [old, new] = [from, to].map(|path| CString::new(path.as_os_str().as_bytes()));
         let (old, new) = (old?, new?);
@@ -618,10 +729,29 @@ mod sys {
 #[cfg(windows)]
 mod sys {
     use crate::sweep::rights::io_error;
+    use std::fs::OpenOptions;
     use std::io;
+    use std::os::windows::fs::OpenOptionsExt;
     use std::path::Path;
-    use windows::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW, REPLACE_FILE_FLAGS, ReplaceFileW};
+    use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    use windows::Win32::Storage::FileSystem::{
+        DELETE, FILE_ADD_FILE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, MOVEFILE_WRITE_THROUGH,
+        MoveFileExW, REPLACE_FILE_FLAGS, ReplaceFileW,
+    };
     use windows::core::{HSTRING, PCWSTR};
+
+    /// May this process take the file out of this folder, and put it back? Only opens both and changes nothing.
+    pub(super) fn may_change(file: &Path, folder: &Path) -> bool {
+        let opens = |path: &Path, right: u32| {
+            let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+            match OpenOptions::new().access_mode(right).custom_flags(flags.0).open(path) {
+                Ok(_) => true,
+                // Windows looks at the rights first. In use by somebody else means that they were enough.
+                Err(e) => e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32),
+            }
+        };
+        opens(folder, FILE_ADD_FILE.0) && (opens(file, DELETE.0) || !file.exists())
+    }
 
     pub(super) fn move_new(from: &Path, to: &Path) -> io::Result<()> {
         // SAFETY: only reads the texts. Without the flag to replace Windows refuses a target that is there.
@@ -639,6 +769,22 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A desktop on another drive belongs to its user. In the start menu of all users most may only delete, and what
+    /// they took out of there they could not put back.
+    #[test]
+    fn whoever_can_bring_a_file_back_needs_no_administrator() {
+        if context::is_elevated() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.lnk");
+        assert!(!needs_admin(&file) && !needs_admin(&dir.path().join("not there yet").join("b")));
+        fs::write(&file, "x").unwrap();
+        assert!(!needs_admin(&file));
+        let shared = if cfg!(windows) { r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs" } else { "/usr/bin" };
+        assert!(needs_admin(&Path::new(shared).join("a.lnk")));
+    }
 
     /// Keeps in memory. `on_save` runs in between, as another program might.
     #[derive(Default)]

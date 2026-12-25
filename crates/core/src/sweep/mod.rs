@@ -13,7 +13,7 @@ mod missing;
 pub(crate) mod registry;
 pub(crate) mod rights;
 pub(crate) mod rows;
-mod services;
+pub(crate) mod services;
 #[cfg(test)]
 mod system_tests;
 pub(crate) mod tasks;
@@ -22,8 +22,7 @@ mod units;
 #[cfg(test)]
 pub(crate) use changes::Before;
 #[allow(unused_imports, reason = "for orphans and background, which have to make their changes with it")]
-pub(crate) use changes::if_still;
-pub(crate) use changes::{Backup, is_of_a_user, undo};
+pub(crate) use changes::{Backup, drop_moved, if_still, if_still_with, is_of_a_user, needs_admin, undo};
 pub use changes::{possible, possible_trace};
 pub(crate) use leveldb::varint;
 
