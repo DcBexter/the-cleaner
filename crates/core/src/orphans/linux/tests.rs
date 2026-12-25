@@ -977,8 +977,8 @@ fn a_link_that_leads_to_a_program_again_counts() {
     let found = linux.find();
     let ours: Vec<_> = found.into_iter().filter(|finding| finding.id == "orphan:autostart").collect();
     assert_eq!(ours.len(), 1);
-    linux.file("/usr/local/bin/new", "");
-    fs::rename(linux.at("/usr/local/bin/new"), linux.at("/usr/local/bin/app")).unwrap();
+    // Replaces the link itself.
+    linux.file("/usr/local/bin/app", "");
     let report = sweep(&ours, &Journal::at(linux.at("/journal"), true), &Progress::new());
     assert!(report.done.is_empty() && linux.at(path).exists(), "{report:?}");
 }
