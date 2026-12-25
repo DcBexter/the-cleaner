@@ -6,7 +6,7 @@ use cleaner_core::finding::{Area, Finding, Report, Risk};
 use cleaner_core::journal::{Journal, Run};
 use cleaner_core::settings::Settings;
 use cleaner_core::text::{Text, t};
-use cleaner_core::{Progress, browsers, elevate, scan, sweep};
+use cleaner_core::{Progress, elevate, scan, sweep};
 use serde::Serialize;
 use std::process::ExitCode;
 use std::sync::Mutex;
@@ -182,22 +182,19 @@ fn run(args: Args) -> Result<(), String> {
     let cx = Context::new();
     let german = german(&cx);
     // Damaged or missing settings hold nothing up, the defaults apply.
-    let (settings, unread) = match Settings::file().map(|file| Settings::load(&file)) {
-        Some(Err(_)) => (Settings::default(), true),
-        loaded => (loaded.and_then(Result::ok).unwrap_or_default(), false),
+    let settings = match Settings::file().map(|file| Settings::load(&file)) {
+        Some(Err(_)) => Settings::unread(),
+        loaded => loaded.and_then(Result::ok).unwrap_or_default(),
     };
-    // The list of sites to keep is among what could not be read. Both commands leave these findings out and say so.
     let search = || {
-        let mut all = find_all(&cx, &settings);
-        if unread {
-            all.retain(|finding| !browsers::spares_sites(finding));
+        if settings.keep_sites_lost {
             let why = t(
-                "Die Einstellungen waren nicht lesbar. Cookies und Daten von Webseiten bleiben deshalb stehen, bis wieder Einstellungen gespeichert sind.",
-                "The settings could not be read. Cookies and data of websites therefore stay until settings are saved again.",
+                "Die Einstellungen waren nicht lesbar, und mit ihnen die Liste der Seiten, deren Cookies bleiben. Cookies und Daten von Webseiten werden deshalb nicht angeboten, bis die Liste wieder gespeichert ist.",
+                "The settings could not be read, and with them the list of sites whose cookies stay. Cookies and data of websites are therefore not offered until the list is saved again.",
             );
             eprintln!("{}", why.get(german));
         }
-        all
+        find_all(&cx, &settings)
     };
     match args.command {
         Command::Help => println!("{HELP}"),

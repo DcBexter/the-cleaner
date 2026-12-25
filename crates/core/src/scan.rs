@@ -156,6 +156,9 @@ fn scan_with(sources: &[Source], cx: &Context, wanted: &Wanted, progress: &Progr
         if !wanted.has(finding.area) || wanted.ignored.contains(&finding.id) || progress.cancelled() {
             return;
         }
+        if wanted.keep.lost && browsers::spares_sites(&finding) {
+            return;
+        }
         let fresh = claims.lock().unwrap_or_else(PoisonError::into_inner).take(&finding);
         if fresh {
             found(finding);
@@ -263,12 +266,28 @@ mod tests {
             let command = crate::finding::Plan::Command(Vec::new());
             found(Finding { plan: command, ..files_at("second:command", "/x/cache") });
         }
+        assert_eq!(ids(&[first, second], &Wanted::all()), ["second:command", "first", "second:other"]);
+    }
+
+    /// The IDs these sources report on a computer without anything else.
+    fn ids(sources: &[Source], wanted: &Wanted) -> Vec<String> {
         let cx =
             Context::fake(&["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SYSTEMDRIVE"].map(|n| (n, "")), &[]);
         let found = Mutex::new(Vec::new());
-        let report = |finding: Finding| found.lock().unwrap().push(finding.id);
-        scan_with(&[first, second], &cx, &Wanted::all(), &Progress::new(), &report);
-        assert_eq!(found.into_inner().unwrap(), ["second:command", "first", "second:other"]);
+        scan_with(sources, &cx, wanted, &Progress::new(), &|finding| found.lock().unwrap().push(finding.id));
+        found.into_inner().unwrap()
+    }
+
+    #[test]
+    fn cookies_are_not_offered_while_the_list_of_kept_sites_is_lost() {
+        fn source(_: &Context, found: &(dyn Fn(Finding) + Sync)) {
+            for (id, folder) in [("browser:x:cookies", "/a"), ("browser:x:sites", "/b"), ("browser:x:history", "/c")] {
+                found(files_at(id, folder));
+            }
+        }
+        let lost = browsers::Keep { lost: true, ..Default::default() };
+        assert_eq!(ids(&[source], &Wanted { keep: lost, ..Wanted::all() }), ["browser:x:history"]);
+        assert_eq!(ids(&[source], &Wanted::all()).len(), 3);
     }
 
     /// Through the whole search, as a person sees it: another source that wants a folder of a browser does not get it,

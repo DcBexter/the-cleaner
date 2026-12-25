@@ -33,13 +33,16 @@ use std::path::{Path, PathBuf};
 
 /// The sites whose cookies stay. Comes from outside (window or terminal). Empty means all cookies go.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Keep {
     pub sites: Vec<String>,
+    /// There was a list, and nobody knows any more what was on it. Then the search leaves out what would have to spare
+    /// these sites: an empty list means that everything goes.
+    pub lost: bool,
 }
 
-/// Does this finding leave out the sites in [`Keep`]? Whoever could not read the list must not carry it out: an empty list
-/// means that everything goes.
-pub fn spares_sites(finding: &Finding) -> bool {
+/// Does this finding leave out the sites in [`Keep`]?
+pub(crate) fn spares_sites(finding: &Finding) -> bool {
     finding.id.starts_with("browser:")
         && [Kind::Cookies, Kind::Sites].iter().any(|kind| finding.id.ends_with(label(*kind).0))
 }
@@ -804,7 +807,7 @@ mod tests {
 
         fn search_with(&self, running: &[&str], sites: &[&str]) -> Vec<(String, Finding)> {
             let found = Mutex::new(Vec::new());
-            let keep = Keep { sites: sites.iter().map(|site| (*site).to_owned()).collect() };
+            let keep = Keep { sites: sites.iter().map(|site| (*site).to_owned()).collect(), lost: false };
             let cx = self.context(running);
             Browsers::new(&cx).find(&cx, &keep, &|finding| found.lock().unwrap().push(finding));
             let mut found: Vec<_> =
@@ -1190,7 +1193,7 @@ mod tests {
     #[test]
     #[ignore = "reads the real profiles of this computer, for measuring"]
     fn how_long_the_search_takes() {
-        let keep = Keep { sites: vec!["example.com".into()] };
+        let keep = Keep { sites: vec!["example.com".into()], lost: false };
         for round in 1..=3 {
             let cx = Context::new();
             let start = std::time::Instant::now();
