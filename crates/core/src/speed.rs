@@ -231,8 +231,8 @@ fn memory_full(free: u64, total: u64, swapped: u64) -> Card {
     )
 }
 
-#[cfg(windows)]
 /// Windows does not say how long programs had to wait for memory, only how much it has moved to the drive.
+#[cfg(windows)]
 fn memory_short(moved: u64, total: u64, uptime: Duration) -> Card {
     let hours = Text::same((uptime.as_secs() / 3600).max(1).to_string());
     card(
