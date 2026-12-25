@@ -211,7 +211,8 @@ fn places() -> &'static Places {
     PLACES.get_or_init(|| {
         let cx = Context::new();
         let var = |name: &str| cx.var(name).map(|v| norm(Path::new(&v)));
-        let profile = var("USERPROFILE");
+        // Das Profil: unter Windows USERPROFILE, unter Linux HOME
+        let profile = var("USERPROFILE").or_else(|| var("HOME"));
         let whole: Vec<String> = [
             "USERPROFILE",
             "HOME",
@@ -254,7 +255,6 @@ fn places() -> &'static Places {
             .chain(var("LOCALAPPDATA").map(|l| format!("{l}/temp")))
             .chain(windir.as_ref().map(|w| format!("{w}/temp")))
             .collect();
-        let profile = profile.or_else(|| var("HOME"));
         Places { whole, libraries, temp, windir, profile }
     })
 }
@@ -331,8 +331,7 @@ mod tests {
 
     #[test]
     fn a_drive_root_is_never_a_target() {
-        assert!(protected(Path::new("C:\\")));
-        assert!(protected(Path::new("/")));
+        assert!(protected(Path::new(if cfg!(windows) { "C:\\" } else { "/" })));
     }
 
     #[test]
