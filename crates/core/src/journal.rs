@@ -227,9 +227,7 @@ impl Journal {
 
     /// Empties the history: the log and all backups. Nothing can be undone afterwards.
     pub fn clear(&self) -> io::Result<()> {
-        for (_, _, file) in self.saved() {
-            fs::remove_file(file)?;
-        }
+        self.saved().iter().try_for_each(|(_, _, file)| drop_backup(file))?;
         match fs::remove_file(self.log_file()) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -241,7 +239,7 @@ impl Journal {
         let cutoff = now - KEEP_DAYS * DAY;
         for (run, _, file) in self.saved() {
             if i64::try_from(run / 1000).unwrap_or(i64::MAX) < cutoff {
-                fs::remove_file(file)?;
+                drop_backup(&file)?;
             }
         }
         let file = self.log_file();
@@ -256,6 +254,14 @@ impl Journal {
         }
         replace_file(&file, kept.as_bytes())
     }
+}
+
+/// Deletes a backup for good, and with it what the change has only moved away.
+fn drop_backup(file: &Path) -> io::Result<()> {
+    if let Some(Backup { change, .. }) = fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
+        sweep::forget_moved(&change)?;
+    }
+    fs::remove_file(file)
 }
 
 /// Replaces a file of our own whole: first a second one beside it, then swap. For places of the user, never for a
@@ -278,6 +284,24 @@ pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 pub(crate) fn write_fixture(path: &Path, text: &str) {
     fs::write(path, text).expect("test file");
+}
+
+/// Sets when a test file or folder changed last. The flag is for folders on Windows, Linux opens those as they are.
+#[cfg(test)]
+pub(crate) fn date_fixture(path: &Path, time: SystemTime) {
+    #[cfg(windows)]
+    let open =
+        std::os::windows::fs::OpenOptionsExt::custom_flags(OpenOptions::new().write(true), 0x0200_0000).open(path);
+    #[cfg(unix)]
+    let open = fs::File::open(path);
+    open.and_then(|file| file.set_modified(time)).expect("test file");
+}
+
+/// Sets the rights of a test file or folder.
+#[cfg(all(test, unix))]
+pub(crate) fn close_fixture(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("test file");
 }
 
 /// The time now in Unix seconds.
@@ -356,6 +380,27 @@ mod tests {
         assert_eq!(journal.undo(7000).open.len(), 1);
         assert_eq!(fs::read(&file).unwrap(), b"by someone else");
         assert_eq!(journal.runs()[0].undoable, 1);
+    }
+
+    #[test]
+    fn what_was_only_moved_away_goes_with_its_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::new(dir.path().join("the-cleaner"), true);
+        let now = 1_000_000_000;
+        let moved = |days: i64| {
+            let run = (now - days * DAY) as u64 * 1000;
+            let to = dir.path().join(format!("the-cleaner/moved/{run}/etc/a.service.moved"));
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::write(&to, "x").unwrap();
+            let change = Change::MoveFile { from: dir.path().join("a.service"), to: to.clone() };
+            journal.backup(run, 1, "orphan:units", &change, &Before::Nothing).unwrap();
+            to
+        };
+        let (old, young) = (moved(91), moved(89));
+        journal.prune(now).unwrap();
+        assert!(!old.exists() && young.exists());
+        journal.clear().unwrap();
+        assert!(!dir.path().join("the-cleaner/moved").exists());
     }
 
     #[test]

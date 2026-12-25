@@ -91,6 +91,20 @@ fn there_and_back(entries: &[(&str, PathBuf, String)], extra: impl Fn(&[Finding]
     }
 }
 
+/// Shows what is found on this computer, twice for the time with a warm cache. Changes nothing.
+#[test]
+#[ignore = "only shows something"]
+fn show() {
+    find();
+    let start = Instant::now();
+    let found = find();
+    println!("{} findings in {:?}", found.len(), start.elapsed());
+    for finding in found {
+        println!("{} ({}): {}", finding.id, finding.count, finding.after.en);
+        finding.parts.iter().for_each(|part| println!("    {}", part.name));
+    }
+}
+
 fn unit() -> String {
     format!("[Service]\nExecStart={GONE}\n\n[Install]\nWantedBy=default.target\n")
 }
@@ -106,6 +120,7 @@ fn system_orphans_of_the_user_come_back() {
     }
     let home = std::env::home_dir().unwrap();
     let at = |path: &str| home.join(path);
+    // Not named like those of the other test: one that covers another stays.
     there_and_back(
         &[
             ("orphan:units", at(".config/systemd/user/the-cleaner-test.service"), unit()),
@@ -114,8 +129,8 @@ fn system_orphans_of_the_user_come_back() {
                 at(".config/systemd/user/default.target.wants/the-cleaner-test.service"),
                 format!("-> {}", at(".config/systemd/user/the-cleaner-test.service").display()),
             ),
-            ("orphan:starters", at(".local/share/applications/the-cleaner-test.desktop"), starter()),
-            ("orphan:autostart", at(".config/autostart/the-cleaner-test.desktop"), starter()),
+            ("orphan:starters", at(".local/share/applications/the-cleaner-test-mine.desktop"), starter()),
+            ("orphan:autostart", at(".config/autostart/the-cleaner-test-mine.desktop"), starter()),
             ("orphan:commands", at(".local/bin/the-cleaner-test"), format!("-> {GONE}")),
             (
                 "orphan:default-apps",

@@ -13,7 +13,9 @@ mod services;
 mod tasks;
 mod units;
 
-pub(crate) use changes::{Before, undo};
+#[cfg(any(test, unix))]
+pub(crate) use changes::if_still;
+pub(crate) use changes::{Before, forget_moved, undo};
 
 use crate::context;
 use crate::finding::{Area, Change, Done, Finding, Open, Plan, Report, Rows};
@@ -118,12 +120,13 @@ fn first_path(finding: &Finding) -> String {
         Plan::Files(sets) => sets.first().map(|set| set.folder.display().to_string()),
         Plan::Command(list) => list.first().map(|fixed| fixed.program.display().to_string()),
         Plan::Rows(Rows::Clear { db, .. } | Rows::Unkept { db, .. }) => Some(db.display().to_string()),
-        Plan::Changes(list) => list.first().map(|change| match change {
+        Plan::Changes(list) => list.first().map(|change| match change.plain() {
             Change::MoveFile { from, .. } => from.display().to_string(),
             Change::WriteText { path, .. } => path.display().to_string(),
             Change::RegSet { key, .. } | Change::RegValue { key, .. } | Change::RegKey { key } => key.clone(),
             Change::Task { path, .. } | Change::TaskGone { path } => path.clone(),
             Change::Service { name, .. } | Change::ServiceGone { name } | Change::Unit { name, .. } => name.clone(),
+            Change::IfStill { .. } => String::new(),
         }),
     }
     .unwrap_or_default()

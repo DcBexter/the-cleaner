@@ -27,7 +27,8 @@ type Found<'a> = dyn Fn(Finding) + Sync + 'a;
 #[derive(Debug)]
 struct Hit {
     kind: Kind,
-    labels: Vec<String>,
+    /// What it is and what is missing. One for every change, so a single one can be left out.
+    label: String,
     /// `None`: only shown.
     change: Option<Change>,
     /// Outside of the profile, so it needs administrator rights.
@@ -88,10 +89,10 @@ impl Kind {
                 "orphan:starters",
                 t("Starter ohne Programm", "Launchers without a program"),
                 t(
-                    "Einträge im Anwendungsmenü, deren Programm nicht mehr da ist.",
-                    "Entries in the application menu whose program is gone.",
+                    "Einträge im Anwendungsmenü, unter „Öffnen mit“ und auf dem Schreibtisch, deren Programm nicht mehr da ist.",
+                    "Entries in the application menu, in “Open with” and on the desktop whose program is gone.",
                 ),
-                t("Das Menü zeigt sie nicht mehr.", "The menu no longer shows them."),
+                t("Sie werden nicht mehr angezeigt.", "They are no longer shown."),
             ),
             Self::Autostart => (
                 "orphan:autostart",
@@ -121,7 +122,10 @@ impl Kind {
                     "Verknüpfungen in ~/.local/bin und /usr/local/bin, deren Ziel nicht mehr da ist.",
                     "Links in ~/.local/bin and /usr/local/bin whose target is gone.",
                 ),
-                t("Der Befehl startet weiterhin nichts.", "The command still starts nothing."),
+                t(
+                    "Das Terminal kennt den Befehl nicht mehr. Er hat vorher schon nichts gestartet.",
+                    "The terminal no longer knows the command. It started nothing before either.",
+                ),
             ),
             Self::Path => (
                 "orphan:path-dead",
@@ -152,7 +156,15 @@ impl Kind {
 
     /// The finding for all hits of this kind, for the user or for the whole computer.
     fn finding(self, mut hits: Vec<Hit>) -> Option<Finding> {
-        hits.sort_by(|a, b| a.labels.cmp(&b.labels));
+        hits.sort_by(|a, b| a.label.cmp(&b.label));
+        // The name of a program can be there twice, then the file tells them apart.
+        for at in 1..hits.len() {
+            if hits[at].label == hits[at - 1].label
+                && let Some(Change::MoveFile { from, .. }) = hits[at].change.as_ref().map(Change::plain)
+            {
+                hits[at].label = format!("{} ({})", hits[at].label, from.display());
+            }
+        }
         let (id, title, what, after) = self.texts();
         // cron is only shown, so it needs no rights and there is only one finding.
         let admin = hits.first()?.admin && self != Self::Cron;
@@ -162,16 +174,22 @@ impl Kind {
         } else {
             (id.to_owned(), title)
         };
-        let parts: Vec<_> =
-            hits.iter().flat_map(|hit| &hit.labels).map(|name| Part { name: name.clone(), bytes: 0 }).collect();
-        let count = parts.len() as u64;
+        // One for every change, in the same order.
+        let parts: Vec<_> = hits.iter().map(|hit| Part { name: hit.label.clone(), bytes: 0 }).collect();
         let plan = Plan::Changes(hits.into_iter().filter_map(|hit| hit.change).collect());
         // Never ticked beforehand: it frees nothing, so it should be a decision.
+        let count = parts.len() as u64;
         let mut finding =
             Finding::new(&id, Area::Orphans, Risk::Touchy, title, what, after, plan).measured(0, count, parts);
         finding.admin = admin;
         Some(finding)
     }
+}
+
+/// A finding that only says something.
+fn hint(id: &str, title: Text, what: Text, after: Text) -> Finding {
+    let parts = vec![Part { name: title.en.clone(), bytes: 0 }];
+    Finding::new(id, Area::Orphans, Risk::Touchy, title, what, after, Plan::Changes(Vec::new())).measured(0, 1, parts)
 }
 
 /// Everything that finds single entries.
@@ -187,7 +205,7 @@ const SEARCHES: &[fn(&Host) -> Vec<Hit>] = &[
 ];
 
 /// These build their findings themselves, each with an ID of its own.
-const FINDERS: &[fn(&Host, &Found)] = &[leftovers::settings, leftovers::flatpak_data, leftovers::snap_data];
+const FINDERS: &[fn(&Host, &Found)] = &[leftovers::flatpak_data, leftovers::snap_data];
 
 pub fn find(cx: &Context, found: &Found) {
     if let Some(host) = Host::open(cx, Path::new("/"), &packages::call) {
@@ -200,13 +218,16 @@ fn search(host: &Host, found: &Found) {
         for finder in FINDERS {
             scope.spawn(move || finder(host, found));
         }
+        let settings = scope.spawn(move || leftovers::settings(host, found));
         let searches: Vec<_> = SEARCHES
             .iter()
             .map(|search| {
                 scope.spawn(move || {
-                    // cron is one finding for both, so it has to wait.
-                    let later = |hit: &Hit| !hit.files.is_empty() || hit.kind == Kind::Cron;
-                    let (asked, sure) = search(host).into_iter().partition(later);
+                    let hits = search(host);
+                    // One finding for every kind, so all of a kind wait when one of them does. cron is one for both.
+                    let waits = |hit: &Hit| !hit.files.is_empty() || hit.kind == Kind::Cron;
+                    let later: Vec<_> = hits.iter().filter(|hit| waits(hit)).map(|hit| (hit.kind, hit.admin)).collect();
+                    let (asked, sure) = hits.into_iter().partition(|hit| later.contains(&(hit.kind, hit.admin)));
                     report(sure, found);
                     asked
                 })
@@ -214,10 +235,13 @@ fn search(host: &Host, found: &Found) {
             .collect();
         // One that crashes keeps what it has reported, the others go on.
         let mut hits: Vec<Hit> = searches.into_iter().flat_map(|s| s.join().unwrap_or_default()).collect();
-        let files: Vec<&str> = hits.iter().flat_map(|hit| &hit.files).map(String::as_str).collect();
-        let owned = packages::owned(host, &files);
-        hits.retain(|hit| !hit.files.iter().any(|file| owned.contains(file)));
+        let settings = settings.join().unwrap_or_default();
+        let folders = settings.open.iter().flat_map(|(_, folders)| folders);
+        let files: Vec<&str> = hits.iter().flat_map(|hit| &hit.files).chain(folders).map(String::as_str).collect();
+        let owners = packages::ask(host, &files);
+        hits.retain(|hit| !hit.files.iter().any(|file| owners.have(file)));
         report(hits, found);
+        leftovers::with_data(settings, &owners, found);
     });
 }
 

@@ -1,35 +1,87 @@
 //! What programs left behind: settings of removed packages, data of removed flatpaks and snaps, and jobs of cron.
 
-use super::host::{Host, Presence, words};
-use super::{Found, Hit, Kind};
+use super::host::{By, Entry, Host, Presence, is_in, words};
+use super::packages::Owners;
+use super::{Found, Hit, Kind, hint};
 use crate::finding::{Area, FileSet, Finding, Fixed, Part, Plan, Risk, Way};
 use crate::text::{Text, t};
+use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
+
+/// Removed packages that may take data along when they are purged, each with the folders.
+#[derive(Default)]
+pub(super) struct WithData {
+    pub open: Vec<(Package, Vec<String>)>,
+    /// Everything that is removed. What only belongs to these is used by nobody.
+    removed: HashSet<String>,
+}
 
 /// Packages that dpkg has removed but whose settings are still there (state "rc"). Only dpkg itself takes them away.
-pub(super) fn settings(host: &Host, found: &Found) {
-    let Some(status) = host.read_any("/var/lib/dpkg/status").filter(|_| host.is_there("/usr/bin/dpkg")) else { return };
+/// Returns those where the package manager has to say first whether somebody else uses the folders.
+pub(super) fn settings(host: &Host, found: &Found) -> WithData {
+    let Ok(status) = host.read_any("/var/lib/dpkg/status") else { return WithData::default() };
+    if !host.is_there("/usr/bin/dpkg") {
+        return WithData::default();
+    }
+    let removed: Vec<Package> = status.split("\n\n").filter_map(removed).collect();
+    if removed.is_empty() {
+        return WithData::default();
+    }
+    let near = Installed::new(&status);
+    let names = removed.iter().map(|package| package.name.clone()).filter(|name| !near.names.contains(name.as_str()));
+    let mut left = WithData { open: Vec::new(), removed: names.collect() };
     let mut plain = Vec::new();
-    for package in status.split("\n\n").filter_map(removed) {
-        let data = data_of(host, &package);
-        if data.is_empty() {
+    for package in removed {
+        let name = &package.name;
+        // Another architecture of the same program is still there, and both share their settings.
+        if near.names.contains(name.as_str()) {
+            continue;
+        }
+        let place = |end: &str| {
+            let names = [format!("{name}:{}", package.arch), name.clone()];
+            let mut files = names.iter().map(|name| format!("/var/lib/dpkg/info/{name}.{end}"));
+            files.find(|file| host.is_there(file))
+        };
+        // The script that runs when it is purged. Without one only the settings go that dpkg knows about.
+        let Some(script) = place("postrm") else {
+            plain.push(package);
+            continue;
+        };
+        let Ok(script) = host.read_any(&script) else { continue };
+        if script.contains("db_input") {
+            // We could only let the default answer, and that may be "delete the certificates".
+            found(hint(
+                &format!("orphan:settings:{name}"),
+                Text::same(name.clone()),
+                t(
+                    "Das Programm ist entfernt, seine Einstellungen sind noch da. Beim Löschen fragt es selbst nach, ob auch Wichtiges weg soll, etwa Datenbanken oder Zertifikate.",
+                    "The program is removed, its settings are still there. When they are deleted, it asks itself whether important things such as databases or certificates should go too.",
+                ),
+                t(
+                    &format!(
+                        "Nur ein Hinweis, The Cleaner ändert hier nichts. Im Terminal geht es mit „sudo dpkg --purge {name}“."
+                    ),
+                    &format!(
+                        "Only a hint, The Cleaner changes nothing here. In a terminal “sudo dpkg --purge {name}” does it."
+                    ),
+                ),
+            ));
+            continue;
+        }
+        let folders = data_of(host, &package, &script);
+        if folders.is_empty() {
             plain.push(package);
             continue;
         }
-        // Its own finding, because a database may go with it.
-        let (name, data) = (package.name, data.join(", "));
-        found(purge(
-            &format!("orphan:settings:{name}"),
-            Text::same(name),
-            t(
-                "Das Programm ist entfernt, seine Einstellungen und Daten sind noch da.",
-                "The program is removed, its settings and data are still there.",
-            ),
-            t(
-                &format!("Nicht umkehrbar. Der Paketdienst kann auch den Inhalt dieser Ordner löschen: {data}"),
-                &format!("Cannot be undone. The package manager may delete what is in these folders, too: {data}"),
-            ),
-            &[package],
-        ));
+        let short = short(name);
+        // dpkg writes this list when it removes a package. What changed later was changed by somebody who is still here.
+        let since = place("list").and_then(|list| host.changed(&list)).map(|time| time + Duration::from_secs(60));
+        let is_newer = |folder: &String| since.is_none_or(|since| host.below(folder).newest.is_none_or(|n| n > since));
+        let is_used = near.related.contains(name.as_str())
+            || [name, short].iter().any(|name| host.snap(name) != Presence::Missing)
+            || short.len() > 2 && host.is_running(|program| program.starts_with(short))
+            || folders.iter().any(is_newer);
+        if is_used { found(still_used(name, &folders)) } else { left.open.push((package, folders)) }
     }
     if !plain.is_empty() {
         found(purge(
@@ -46,51 +98,182 @@ pub(super) fn settings(host: &Host, found: &Found) {
             &plain,
         ));
     }
+    left
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Package<'a> {
-    name: &'a str,
-    arch: &'a str,
+/// The packages with data, now that it is known who owns the folders.
+pub(super) fn with_data(left: WithData, owners: &Owners, found: &Found) {
+    let removed = left.removed;
+    for (package, folders) in left.open {
+        let is_used =
+            |folder: &String| owners.of(folder).is_none_or(|all| all.iter().any(|name| !removed.contains(*name)));
+        if folders.iter().any(is_used) {
+            found(still_used(&package.name, &folders));
+            continue;
+        }
+        // Its own finding, because a database may go with it.
+        let folders = folders.join(", ");
+        found(purge(
+            &format!("orphan:settings:{}", package.name),
+            Text::same(package.name.clone()),
+            t(
+                "Das Programm ist entfernt, seine Einstellungen und Daten sind noch da.",
+                "The program is removed, its settings and data are still there.",
+            ),
+            t(
+                &format!("Nicht umkehrbar. Der Paketdienst kann auch löschen, was hier liegt: {folders}"),
+                &format!("Cannot be undone. The package manager may delete what is in these places, too: {folders}"),
+            ),
+            &[package],
+        ));
+    }
+}
+
+fn still_used(name: &str, folders: &[String]) -> Finding {
+    let folders = folders.join(", ");
+    hint(
+        &format!("orphan:settings:{name}"),
+        Text::same(name),
+        t(
+            "Das Programm ist entfernt, aber ein anderes benutzt seine Daten wohl noch.",
+            "The program is removed, but another one probably still uses its data.",
+        ),
+        t(
+            &format!("Nur ein Hinweis, The Cleaner ändert hier nichts. Es geht um: {folders}"),
+            &format!("Only a hint, The Cleaner changes nothing here. This is about: {folders}"),
+        ),
+    )
+}
+
+/// What dpkg says about the packages that are there.
+struct Installed<'a> {
+    names: HashSet<&'a str>,
+    /// Those they take the place of: `docker-ce` conflicts with `docker.io` and goes on with its data.
+    related: HashSet<&'a str>,
+}
+
+impl<'a> Installed<'a> {
+    fn new(status: &'a str) -> Self {
+        let mut all = Self { names: HashSet::new(), related: HashSet::new() };
+        for paragraph in status.split("\n\n") {
+            let field = |name: &str| field(paragraph, name);
+            if field("Status").is_none_or(|status| status.ends_with(" config-files")) {
+                continue;
+            }
+            all.names.extend(field("Package"));
+            for others in ["Conflicts", "Replaces", "Provides"].iter().filter_map(|name| field(name)) {
+                // docker (<< 1.5~), docker-engine, x:any. With an older version it is only about files that have moved
+                // from one package to the other.
+                let names = others.split(',').map(str::trim).filter(|one| !one.contains("(<"));
+                let names = names.filter_map(|one| one.split_whitespace().next());
+                all.related.extend(names.map(|name| name.split(':').next().unwrap_or(name)));
+            }
+        }
+        all
+    }
+}
+
+fn field<'a>(paragraph: &'a str, name: &str) -> Option<&'a str> {
+    paragraph.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
+}
+
+/// Folders are mostly called like the program, not like every single package of it.
+fn short(name: &str) -> &str {
+    name.split(['-', '.']).next().filter(|short| !short.is_empty()).unwrap_or(name)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Package {
+    name: String,
+    arch: String,
+    /// The settings dpkg itself takes away
+    files: Vec<String>,
 }
 
 /// The package of a paragraph in dpkg's list, when only its settings are left.
-fn removed(paragraph: &str) -> Option<Package<'_>> {
-    let field = |name: &str| paragraph.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(": "));
-    if !field("Status")?.ends_with(" config-files") {
+fn removed(paragraph: &str) -> Option<Package> {
+    if !field(paragraph, "Status")?.ends_with(" config-files") {
         return None;
     }
-    let package = Package { name: field("Package")?, arch: field("Architecture").unwrap_or("all") };
+    let (name, arch) = (field(paragraph, "Package")?, field(paragraph, "Architecture").unwrap_or("all"));
     let is_plain = |text: &str| {
         text.starts_with(|c: char| c.is_ascii_alphanumeric())
             && text.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
     };
-    (is_plain(package.name) && is_plain(package.arch)).then_some(package)
+    // " /etc/x.conf 0123abc", one on every line
+    let files = paragraph.lines().skip_while(|line| !line.starts_with("Conffiles:")).skip(1);
+    let files = files.take_while(|line| line.starts_with(' ')).filter_map(|line| line.trim().split(' ').next());
+    let package = Package { name: name.to_owned(), arch: arch.to_owned(), files: files.map(str::to_owned).collect() };
+    (is_plain(name) && is_plain(arch)).then_some(package)
 }
 
-/// Folders with something in them that the script for purging this package names. Databases lie in such places.
-fn data_of(host: &Host, Package { name, arch }: &Package) -> Vec<String> {
-    let script = [format!("{name}:{arch}"), (*name).to_owned()]
-        .iter()
-        .find_map(|package| host.read(&format!("/var/lib/dpkg/info/{package}.postrm")));
-    let Some(script) = script else { return Vec::new() };
-    const DATA: &[&str] =
-        &["/var/lib/", "/var/www", "/var/opt/", "/var/mail", "/var/spool/", "/srv/", "/home/", "/opt/"];
-    // Notes of the system itself, no data
-    const NOTES: &[&str] =
-        &["/var/lib/dpkg", "/var/lib/systemd", "/var/lib/apt", "/var/lib/ucf", "/var/lib/update-rc.d"];
-    let named = script.split(|c: char| !(c.is_ascii_alphanumeric() || "/._+-".contains(c))).map(str::to_owned);
-    // Scripts with a variable in the path do not name the folder, but it is mostly called like the program.
-    let short = name.split('-').next().unwrap_or(name);
-    let guessed = [format!("/var/lib/{name}"), format!("/var/lib/{short}")];
-    let mut data: Vec<String> = named
-        .chain(guessed)
-        .map(|path| path.trim_end_matches(['/', '.']).to_owned())
-        .filter(|path| DATA.iter().any(|place| path.starts_with(place)) && !NOTES.iter().any(|n| path.starts_with(n)))
-        .filter(|path| host.holds(path))
-        .collect();
+/// Everything with something in it that the script for purging this package names, except for its settings. Databases
+/// and keys lie in such places.
+fn data_of(host: &Host, package: &Package, script: &str) -> Vec<String> {
+    // Programs, logs, caches and notes of the system itself. No data, and mostly only looked at.
+    const HARMLESS: &[&str] = &[
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/lib",
+        "/dev",
+        "/proc",
+        "/sys",
+        "/run",
+        "/tmp",
+        "/var/run",
+        "/var/lock",
+        "/var/tmp",
+        "/var/cache",
+        "/var/log",
+        "/var/lib/dpkg",
+        "/var/lib/systemd",
+        "/var/lib/apt",
+        "/var/lib/ucf",
+        "/var/lib/update-rc.d",
+        "/etc/kernel",
+    ];
+    // Folders of everybody. A script names them with a variable behind, and what that is nobody knows.
+    const SHARED: &[&str] = &[
+        "/var/lib",
+        "/var/spool",
+        "/var/opt",
+        "/etc/init.d",
+        "/etc/default",
+        "/etc/apparmor.d",
+        "/etc/apt",
+        "/etc/cron.d",
+        "/etc/logrotate.d",
+        "/etc/systemd/system",
+        "/etc/ssl",
+        "/etc/alternatives",
+    ];
+    let mut data = Vec::new();
+    for line in script.lines().map(str::trim) {
+        // rmdir only takes empty folders.
+        if line.starts_with(['#']) || line.starts_with("rmdir ") {
+            continue;
+        }
+        // A single file is often only looked at. A folder may stand in a variable first.
+        let deletes = line.contains("rm ") || line.contains("unlink ");
+        let paths = line.split(|c: char| !(c.is_ascii_alphanumeric() || "/._+-".contains(c)));
+        let paths = paths.map(|path| path.trim_end_matches(['/', '.'])).filter(|path| path.starts_with('/'));
+        data.extend(paths.filter(|path| deletes || host.is_folder(path)).map(str::to_owned));
+    }
+    // Scripts with a variable in the path do not name the folder.
+    for name in [package.name.as_str(), short(&package.name)] {
+        data.extend(["/var/lib", "/etc"].map(|place| format!("{place}/{name}")));
+    }
+    data.retain(|path| {
+        let is_plain = path.matches('/').count() > 1 && !path.contains("..") && !SHARED.contains(&path.as_str());
+        is_plain && !HARMLESS.iter().any(|place| is_in(path, place)) && {
+            let below = host.below(path);
+            below.more || below.files.iter().any(|file| !package.files.contains(file))
+        }
+    });
     data.sort();
-    data.dedup();
+    // What is in a folder that is named already says nothing new.
+    data.dedup_by(|path, before| is_in(path, before));
     data
 }
 
@@ -98,10 +281,10 @@ fn purge(id: &str, title: Text, what: Text, after: Text, packages: &[Package]) -
     // Without a terminal dpkg must not ask anything. `env` sets that, a command of ours has no variables of its own.
     let mut args = ["DEBIAN_FRONTEND=noninteractive", "/usr/bin/dpkg", "--purge"].map(str::to_owned).to_vec();
     args.extend(
-        packages.iter().map(|p| if p.arch == "all" { p.name.to_owned() } else { format!("{}:{}", p.name, p.arch) }),
+        packages.iter().map(|p| if p.arch == "all" { p.name.clone() } else { format!("{}:{}", p.name, p.arch) }),
     );
     let plan = Plan::Command(vec![Fixed { program: "/usr/bin/env".into(), args, interactive: false }]);
-    let parts = packages.iter().map(|package| Part { name: package.name.to_owned(), bytes: 0 }).collect();
+    let parts = packages.iter().map(|package| Part { name: package.name.clone(), bytes: 0 }).collect();
     let mut finding = Finding::new(id, Area::Orphans, Risk::Touchy, title, what, after, plan);
     finding.admin = true;
     finding.measured(0, packages.len() as u64, parts)
@@ -111,42 +294,65 @@ pub(super) fn flatpak_data(host: &Host, found: &Found) {
     let Some(home) = host.home() else { return };
     // Names of apps have at least two dots, everything else in there was put by somebody.
     let is_app = |name: &str| name.split('.').filter(|part| !part.is_empty()).count() > 2;
-    data(host, found, "orphan:flatpak-data", "Flatpak", &format!("{home}/.var/app"), |name| {
-        is_app(name) && host.flatpak(name) == Presence::Missing
-    });
+    let folder = format!("{home}/.var/app");
+    for app in host.list(&folder).unwrap_or_default().into_iter().filter(|entry| entry.is_dir && is_app(&entry.name)) {
+        if host.flatpak(&app.name) == Presence::Missing {
+            data(host, found, "flatpak-data", "Flatpak", &app.name, &[format!("{folder}/{}", app.name)]);
+        }
+    }
 }
 
 pub(super) fn snap_data(host: &Host, found: &Found) {
     let Some(home) = host.home() else { return };
-    for folder in ["snap", ".snap/data"] {
-        data(host, found, "orphan:snap-data", "Snap", &format!("{home}/{folder}"), |name| {
-            host.snap(name) == Presence::Missing
-        });
+    let mut apps: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for folder in [format!("{home}/snap"), format!("{home}/.snap/data")] {
+        for app in host.list(&folder).unwrap_or_default().into_iter().filter(|entry| entry.is_dir) {
+            let path = format!("{folder}/{}", app.name);
+            if is_snap(host, &app.name, &path) && host.snap(&app.name) == Presence::Missing {
+                apps.entry(app.name).or_default().push(path);
+            }
+        }
     }
+    apps.iter().for_each(|(name, folders)| data(host, found, "snap-data", "Snap", name, folders));
 }
 
-/// One finding for every folder that `is_gone`: there may be something in it that somebody wants to keep.
-fn data(host: &Host, found: &Found, id: &str, kind: &str, folder: &str, is_gone: impl Fn(&str) -> bool) {
-    for app in host.list(folder).into_iter().filter(|entry| entry.is_dir && is_gone(&entry.name)) {
-        let name = app.name;
-        let set = FileSet { whole: true, ..FileSet::all(host.at(&format!("{folder}/{name}")), Way::Bin) };
-        let finding = Finding::of_files(
-            &format!("{id}:{name}"),
-            Area::Orphans,
-            Risk::Touchy,
-            t(&format!("Daten von {name}"), &format!("Data of {name}")),
-            t(
-                &format!("Einstellungen und Dateien einer App ({kind}), die nicht mehr installiert ist."),
-                &format!("Settings and files of an app ({kind}) that is no longer installed."),
-            ),
-            t(
-                "Sie liegen dann im Papierkorb. Ohne sie beginnt die App nach einer neuen Installation von vorn.",
-                "They are in the recycle bin then. Without them the app starts afresh after a new installation.",
-            ),
-            vec![set],
-        );
-        finding.into_iter().for_each(found);
-    }
+/// Did snapd make this folder? `~/snap` is a plain name, and people put their own things there. snapd only makes
+/// `common`, a folder for every revision (`12`, `x1`) and the link `current`.
+fn is_snap(host: &Host, name: &str, path: &str) -> bool {
+    let is_name = |part: &str| part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    // `name_key` is a second one of the same snap.
+    let is_name = name.split('_').count() < 3
+        && name.split('_').all(|part| !part.is_empty() && is_name(part))
+        && name.contains(|c: char| c.is_ascii_lowercase());
+    let is_number = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_digit());
+    let is_revision = |text: &str| is_number(text.strip_prefix('x').unwrap_or(text));
+    let is_ours = |entry: &Entry| match entry.name.as_str() {
+        "current" => entry.is_link,
+        "common" => entry.is_dir,
+        name => entry.is_dir && is_revision(name),
+    };
+    is_name && host.list(path).is_some_and(|all| !all.is_empty() && all.iter().all(is_ours))
+}
+
+/// One finding for every app: there may be something in it that somebody wants to keep.
+fn data(host: &Host, found: &Found, id: &str, kind: &str, name: &str, folders: &[String]) {
+    let set = |folder: &String| FileSet { whole: true, ..FileSet::all(host.at(folder), Way::Bin) };
+    let finding = Finding::of_files(
+        &format!("orphan:{id}:{name}"),
+        Area::Orphans,
+        Risk::Touchy,
+        t(&format!("Daten von {name}"), &format!("Data of {name}")),
+        t(
+            &format!("Einstellungen und Dateien einer App ({kind}), die nicht mehr installiert ist."),
+            &format!("Settings and files of an app ({kind}) that is no longer installed."),
+        ),
+        t(
+            "Sie liegen dann im Papierkorb. Ohne sie beginnt die App nach einer neuen Installation von vorn.",
+            "They are in the recycle bin then. Without them the app starts afresh after a new installation.",
+        ),
+        folders.iter().map(set).collect(),
+    );
+    finding.into_iter().for_each(found);
 }
 
 /// How many words stand before the command.
@@ -161,17 +367,16 @@ enum Table {
 }
 
 pub(super) fn cron(host: &Host) -> Vec<Hit> {
+    let hit = |label, file: Option<&str>| {
+        let files = Vec::from_iter(file.map(str::to_owned));
+        Hit { kind: Kind::Cron, label, change: None, admin: false, files }
+    };
     let mut hits = Vec::new();
     let mut add = |place: &str, file: Option<&str>, table: Table, text: &str| {
-        for line in text.lines() {
-            if let Some(program) = job(line, table).filter(|words| host.starts(words, false) == Presence::Missing) {
-                hits.push(Hit {
-                    kind: Kind::Cron,
-                    labels: vec![format!("{place}: {}", program.join(" "))],
-                    change: None,
-                    admin: false,
-                    files: file.map(str::to_owned).into_iter().collect(),
-                });
+        for words in text.lines().filter_map(|line| job(line, table)) {
+            let start = host.starts(&words, By { desktop: false, own: false });
+            if start.there == Presence::Missing {
+                hits.push(hit(format!("{place}: {}", start.what), file));
             }
         }
     };
@@ -185,16 +390,16 @@ pub(super) fn cron(host: &Host) -> Vec<Hit> {
     for (path, table) in [("/etc/crontab", Table::System), ("/etc/anacrontab", Table::Anacron)] {
         add(path, None, table, &host.read(path).unwrap_or_default());
     }
-    for file in host.list("/etc/cron.d").into_iter().filter(|entry| !entry.is_dir) {
+    for file in host.list("/etc/cron.d").unwrap_or_default().into_iter().filter(|entry| !entry.is_dir) {
         let path = format!("/etc/cron.d/{}", file.name);
         add(&path, Some(&path), Table::System, &host.read(&path).unwrap_or_default());
     }
     for folder in ["hourly", "daily", "weekly", "monthly"].map(|every| format!("/etc/cron.{every}")) {
-        for link in host.list(&folder).into_iter().filter(|entry| entry.is_link) {
+        for link in host.list(&folder).unwrap_or_default().into_iter().filter(|entry| entry.is_link) {
             let path = format!("{folder}/{}", link.name);
             if host.look(&path) == Presence::Missing {
                 let label = format!("{path} -> {}", host.link(&path).unwrap_or_default());
-                hits.push(Hit { kind: Kind::Cron, labels: vec![label], change: None, admin: false, files: vec![path] });
+                hits.push(hit(label, Some(&path)));
             }
         }
     }
@@ -257,7 +462,10 @@ mod tests {
     #[test]
     fn only_packages_with_nothing_but_settings_count() {
         let package = |status: &str| format!("Package: old-tool\nStatus: {status}\nArchitecture: amd64\nVersion: 1");
-        assert_eq!(removed(&package("deinstall ok config-files")), Some(Package { name: "old-tool", arch: "amd64" }));
+        let left =
+            removed(&(package("deinstall ok config-files") + "\nConffiles:\n /etc/a 12\n /etc/b 34\nX: y")).unwrap();
+        assert_eq!((left.name.as_str(), left.arch.as_str()), ("old-tool", "amd64"));
+        assert_eq!(left.files, ["/etc/a", "/etc/b"]);
         assert_eq!(removed(&package("install ok installed")), None);
         assert_eq!(removed("Package: --force\nStatus: deinstall ok config-files"), None);
     }

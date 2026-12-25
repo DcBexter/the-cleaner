@@ -30,6 +30,58 @@ fn moved_on() -> Text {
     t("Hat sich seit der Suche geändert, nichts angefasst", "Changed since the search, nothing touched")
 }
 
+/// The change under the condition that everything is still as it is now, and that `missing` is still missing. An error
+/// when it is not possible anyway.
+#[cfg(any(test, unix))]
+pub(crate) fn if_still(change: Change, missing: Option<std::path::PathBuf>) -> Result<Change, Text> {
+    let seen = state(&change, &look(&change)?);
+    Ok(Change::IfStill { change: Box::new(change), seen, missing })
+}
+
+/// What the search and `sweep` compare.
+fn state(change: &Change, before: &Before) -> String {
+    match change {
+        // Installed again it has another date or leads somewhere else.
+        Change::MoveFile { from, .. } => {
+            let about = fs::symlink_metadata(from).and_then(|meta| Ok((meta.len(), meta.modified()?)));
+            format!("{:?} {:?}", about.ok(), fs::read_link(from).ok())
+        }
+        // The change has the old text in it and compares that itself.
+        Change::WriteText { .. } => String::new(),
+        _ => format!("{before:?}"),
+    }
+}
+
+/// Is there nothing at this place, not even a dead link?
+fn is_missing(path: &Path) -> bool {
+    path.is_absolute() && fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
+/// Deletes for good what a change has only moved away, when its backup goes. Nothing else would ever do that. Only
+/// what lies in a folder of ours counts, whatever the backup says.
+pub(crate) fn forget_moved(change: &Change) -> io::Result<()> {
+    let Change::MoveFile { to, .. } = change.plain() else { return Ok(()) };
+    let is_ours =
+        |folder: &&Path| folder.file_name().is_some_and(|name| name == "the-cleaner" || name == ".the-cleaner");
+    let Some(ours) = to.ancestors().skip(1).find(is_ours) else { return Ok(()) };
+    if to.extension().is_none_or(|end| end != "moved") {
+        return Ok(());
+    }
+    match fs::remove_file(to) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    // The folders above it, as long as they are empty. The history lies in our own one, a hidden one goes too.
+    let hidden = ours.file_name().is_some_and(|name| name == ".the-cleaner");
+    let folders = to.ancestors().skip(1).take_while(|folder| *folder != ours).chain(hidden.then_some(ours));
+    for folder in folders {
+        if fs::remove_dir(folder).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// Applies the changes in order. `save` gets every state from before and must keep it; if it fails, or a check does, the
 /// change is not made and the list stops there.
 pub(super) fn apply_all(list: &[Change], mut save: impl FnMut(&Change, &Before) -> io::Result<()>) -> Outcome {
@@ -37,14 +89,14 @@ pub(super) fn apply_all(list: &[Change], mut save: impl FnMut(&Change, &Before) 
     for change in list {
         let made = look(change)
             .and_then(|before| {
-                save(change, &before).map_err(|e| {
+                save(change.plain(), &before).map_err(|e| {
                     t(
                         &format!("Sicherung ging nicht, nichts geändert: {e}"),
                         &format!("Backup failed, nothing changed: {e}"),
                     )
                 })
             })
-            .and_then(|()| make(change));
+            .and_then(|()| make(change.plain()));
         match made {
             Ok(()) => done.count += 1,
             Err(why) => {
@@ -112,6 +164,13 @@ fn look(change: &Change) -> Result<Before, Text> {
         Change::Task { path, .. } => tasks::is_on(path).map(Before::Switch),
         Change::TaskGone { path } => tasks::definition(path).map(Before::Definition),
         Change::Unit { name, user, .. } => units::is_on(name, *user).map(Before::Switch),
+        Change::IfStill { change, seen, missing } => {
+            if missing.as_ref().is_some_and(|path| !is_missing(path)) {
+                return Err(t("Das Programm dazu ist wieder da", "Its program is there again"));
+            }
+            let before = look(change)?;
+            if state(change, &before) == *seen { Ok(before) } else { Err(moved_on()) }
+        }
     }
 }
 
@@ -130,6 +189,7 @@ fn make(change: &Change) -> Result<(), Text> {
         Change::Task { path, on } => tasks::switch(path, *on),
         Change::TaskGone { path } => tasks::remove(path),
         Change::Unit { name, user, on } => units::switch(name, *user, *on),
+        Change::IfStill { change, .. } => make(change),
     }
 }
 
@@ -234,6 +294,34 @@ mod tests {
         assert!(outcome.open.is_some());
         assert_eq!(fs::read_to_string(&to).unwrap(), "important");
         assert_eq!(fs::read_to_string(&from).unwrap(), "new");
+    }
+
+    #[test]
+    fn a_change_for_a_program_that_is_gone_waits_for_nothing_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, program) = (dir.path().join("a.desktop"), dir.path().join("program"));
+        let to = dir.path().join("the-cleaner/moved/1/a.desktop.moved");
+        fs::write(&from, "old").unwrap();
+        let change = Change::MoveFile { from: from.clone(), to: to.clone() };
+        let change = if_still(change, Some(program.clone())).unwrap();
+        fs::write(&program, "").unwrap();
+        assert!(apply(std::slice::from_ref(&change)).0.open.is_some(), "the program is back");
+        fs::remove_file(&program).unwrap();
+        fs::write(&from, "installed again").unwrap();
+        assert!(apply(std::slice::from_ref(&change)).0.open.is_some(), "another file");
+
+        let change = if_still(change.plain().clone(), Some(program)).unwrap();
+        let (outcome, saved) = apply(&[change]);
+        assert!(outcome.open.is_none() && to.exists() && !from.exists());
+        assert!(matches!(saved[0].0, Change::MoveFile { .. }), "undoing asks for nothing");
+        // Somebody else's folder with a file of that name
+        let other = Change::MoveFile { from: from.clone(), to: dir.path().join("x.moved") };
+        fs::write(dir.path().join("x.moved"), "").unwrap();
+        forget_moved(&other).unwrap();
+        assert!(dir.path().join("x.moved").exists());
+        forget_moved(&saved[0].0).unwrap();
+        forget_moved(&saved[0].0).unwrap();
+        assert!(dir.path().join("the-cleaner").exists() && !dir.path().join("the-cleaner/moved").exists());
     }
 
     #[test]

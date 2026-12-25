@@ -9,19 +9,13 @@ pub(super) fn commands(host: &Host) -> Vec<Hit> {
     let folders = mine.into_iter().chain([("/usr/local/bin".to_owned(), true)]);
     let mut hits = Vec::new();
     for (folder, computer) in folders {
-        for link in host.list(&folder).into_iter().filter(|entry| entry.is_link) {
+        for link in host.list(&folder).unwrap_or_default().into_iter().filter(|entry| entry.is_link) {
             let path = format!("{folder}/{}", link.name);
-            if host.look(&path) != Presence::Missing {
-                continue;
-            }
+            let (Presence::Missing, place) = host.find(&path) else { continue };
             let label = format!("{} -> {}", link.name, host.link(&path).unwrap_or_default());
-            hits.push(Hit {
-                kind: Kind::Commands,
-                labels: vec![label],
-                change: Some(host.away(&path, computer)),
-                admin: computer,
-                files: computer.then_some(path).into_iter().collect(),
-            });
+            let Some(change) = host.away(&path, computer, &[place]) else { continue };
+            let files = Vec::from_iter(computer.then_some(path));
+            hits.push(Hit { kind: Kind::Commands, label, change: Some(change), admin: computer, files });
         }
     }
     hits
@@ -43,48 +37,43 @@ pub(super) fn path(host: &Host) -> Vec<Hit> {
         .chain([".zshrc", ".zprofile", ".zshenv", ".zlogin"].map(|name| (format!("{zsh}/{name}"), Shell::Zsh)))
         .collect();
     files.push((format!("{config}/fish/config.fish"), Shell::Fish));
-    let parts = host.list(&format!("{config}/fish/conf.d")).into_iter().filter(|file| file.name.ends_with(".fish"));
+    let parts = host.list(&format!("{config}/fish/conf.d")).unwrap_or_default().into_iter();
+    let parts = parts.filter(|file| file.name.ends_with(".fish"));
     files.extend(parts.map(|file| (format!("{config}/fish/conf.d/{}", file.name), Shell::Fish)));
     files.into_iter().filter_map(|(path, shell)| in_file(host, home, &path, shell)).collect()
 }
 
 fn in_file(host: &Host, home: &str, path: &str, shell: Shell) -> Option<Hit> {
     let text = host.read_plain(path)?;
-    let short = path.strip_prefix(home).map_or_else(|| path.to_owned(), |rest| format!("~{rest}"));
-    let mut labels = Vec::new();
+    let (mut folders, mut places) = (Vec::new(), Vec::new());
     let mut after = String::new();
-    for (line, alone) in lines(&text, shell) {
+    for (line, alone) in lines(&text, shell)? {
         let folder = alone.then(|| folder(line.trim_end(), shell, home)).flatten();
-        match folder.filter(|folder| host.look(folder) == Presence::Missing) {
-            Some(folder) => labels.push(format!("{short}: {folder}")),
-            None => after.push_str(line),
+        match folder.map(|folder| (host.find(&folder), folder)) {
+            Some(((Presence::Missing, place), folder)) => {
+                folders.push(folder);
+                places.push(place);
+            }
+            _ => after.push_str(line),
         }
     }
-    let change = Change::WriteText { path: host.at(path), before: Some(text), after };
-    (!labels.is_empty()).then_some(Hit {
-        kind: Kind::Path,
-        labels,
-        change: Some(change),
-        admin: false,
-        files: Vec::new(),
-    })
+    if folders.is_empty() {
+        return None;
+    }
+    let label = format!("{}: {}", host.short(path), folders.join(", "));
+    let change = host.still(Change::WriteText { path: host.at(path), before: Some(text), after }, &places)?;
+    Some(Hit { kind: Kind::Path, label, change: Some(change), admin: false, files: Vec::new() })
 }
 
 /// Every line, and whether it stands alone: not in a block, not in a text that goes over several lines, not the rest
 /// of the line before. Taking a line out of an `if` could leave it empty, and then the shell stops with an error.
-fn lines(text: &str, shell: Shell) -> Vec<(&str, bool)> {
-    let (open, close): (&[&str], &[&str]) = match shell {
-        Shell::Fish => (&["if", "for", "while", "switch", "function", "begin"], &["end"]),
-        _ => (&["if", "for", "while", "until", "case", "select"], &["fi", "done", "esac"]),
-    };
+/// `None` when the blocks do not add up at the end: then we did not understand the file and leave it alone.
+fn lines(text: &str, shell: Shell) -> Option<Vec<(&str, bool)>> {
     let mut all = Vec::new();
-    let mut depth = 0_usize;
+    let mut blocks = Blocks { open: Vec::new(), quote: None, fish: shell == Shell::Fish };
     let mut goes_on = false;
     let mut until: Option<String> = None;
-    let mut rest = text;
-    while !rest.is_empty() {
-        let (line, next) = rest.split_at(rest.find('\n').map_or(rest.len(), |end| end + 1));
-        rest = next;
+    for line in text.split_inclusive('\n') {
         let plain = line.trim();
         if let Some(end) = &until {
             if plain == end {
@@ -93,28 +82,110 @@ fn lines(text: &str, shell: Shell) -> Vec<(&str, bool)> {
             all.push((line, false));
             continue;
         }
-        if plain.starts_with('#') {
-            all.push((line, false));
-            continue;
-        }
-        all.push((line, depth == 0 && !goes_on && !line.starts_with(char::is_whitespace)));
-        for part in plain.split(';') {
-            let word = part.split_whitespace().next().unwrap_or_default();
-            if open.contains(&word) {
-                depth += 1;
-            } else if close.contains(&word) || word.starts_with(['}', ')']) {
-                depth = depth.saturating_sub(1);
-            }
-        }
-        if plain.ends_with(['{', '(']) {
-            depth += 1;
-        }
+        let quoted = blocks.quote.is_some();
+        let alone = blocks.open.is_empty() && !quoted && !goes_on && !line.starts_with(char::is_whitespace);
+        all.push((line, alone));
+        blocks.read(line.trim_end_matches(['\r', '\n']))?;
         goes_on = ["\\", "&&", "||", "|"].iter().any(|end| plain.ends_with(end));
-        if shell != Shell::Fish {
+        if shell != Shell::Fish && !quoted && !plain.starts_with('#') {
             until = here_document(plain);
         }
     }
-    all
+    (blocks.open.is_empty() && blocks.quote.is_none() && until.is_none()).then_some(all)
+}
+
+/// What is open at a place in a script
+struct Blocks {
+    /// `f` ends with `fi`, `d` with `done`, `c` with `esac`, `e` with `end`, brackets with their other half.
+    open: Vec<char>,
+    quote: Option<char>,
+    fish: bool,
+}
+
+impl Blocks {
+    /// `None` when something ends that is not open.
+    // ponytail: no whole shell grammar. Quotes inside of `$(…)` inside of quotes are taken one after the other. What
+    // does not add up at the end only costs the findings of this file.
+    fn read(&mut self, line: &str) -> Option<()> {
+        // Only the first word of a command opens or ends something.
+        let mut first = true;
+        let mut word = String::new();
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            match (self.quote, c) {
+                (Some(quote), c) if c == quote => self.quote = None,
+                // In single quotes `\` is a letter, except for fish.
+                (quote, '\\') if quote != Some('\'') || self.fish => {
+                    chars.next();
+                    word.push('\\');
+                }
+                (Some(_), _) => {}
+                (None, '"' | '\'' | '`') if c != '`' || !self.fish => {
+                    self.quote = Some(c);
+                    word.push(c);
+                }
+                (None, '#') if word.is_empty() => break,
+                (None, c) if c.is_whitespace() => first = self.word(&mut word, first)?,
+                (None, ';' | '&' | '|') => {
+                    self.word(&mut word, first)?;
+                    first = true;
+                }
+                (None, '(') => {
+                    self.word(&mut word, first)?;
+                    self.open.push(')');
+                    first = true;
+                }
+                (None, ')') => {
+                    self.word(&mut word, first)?;
+                    // In a `case` it stands behind a pattern without another half.
+                    if self.open.last() != Some(&'c') {
+                        self.close(')')?;
+                    }
+                    first = true;
+                }
+                (None, c) => word.push(c),
+            }
+        }
+        self.word(&mut word, first).map(|_| ())
+    }
+
+    fn close(&mut self, end: char) -> Option<()> {
+        (self.open.pop()? == end).then_some(())
+    }
+
+    /// Takes a word. Returns whether the next one is the first of a command.
+    fn word(&mut self, word: &mut String, first: bool) -> Option<bool> {
+        let word = std::mem::take(word);
+        match (self.fish, word.as_str()) {
+            (_, "") => return Some(first),
+            (false, "{") => self.open.push('}'),
+            (false, "}") => self.close('}')?,
+            _ if !first => return Some(false),
+            (true, "if" | "while") => self.open.push('e'),
+            (true, "for" | "switch" | "function" | "begin") => {
+                self.open.push('e');
+                return Some(word == "begin");
+            }
+            (true, "end") => self.close('e')?,
+            (true, "and" | "or" | "not" | "!") => {}
+            (false, "if") => self.open.push('f'),
+            (false, "while" | "until") => self.open.push('d'),
+            (false, "for" | "select") => {
+                self.open.push('d');
+                return Some(false);
+            }
+            (false, "case") => {
+                self.open.push('c');
+                return Some(false);
+            }
+            (false, "fi") => self.close('f')?,
+            (false, "done") => self.close('d')?,
+            (false, "esac") => self.close('c')?,
+            (false, "then" | "else" | "elif" | "do" | "!" | "time") => {}
+            _ => return Some(false),
+        }
+        Some(true)
+    }
 }
 
 /// The word that ends the text after `<<`
@@ -127,21 +198,41 @@ fn here_document(line: &str) -> Option<String> {
 
 /// The folder, when this line does nothing else than add this one folder to PATH.
 fn folder(line: &str, shell: Shell, home: &str) -> Option<String> {
-    let folder = match shell {
-        Shell::Fish => fish(line),
-        _ => list(line).or_else(|| (shell == Shell::Zsh).then(|| array(line))?),
+    // In quotes `~` is only a letter.
+    let plain =
+        |(folder, quoted): (&str, bool)| (if quoted { folder.replace('~', "\0") } else { folder.into() }, quoted);
+    let (folder, quoted) = match shell {
+        Shell::Fish => fish(line).and_then(unquote).map(plain),
+        _ => list(line)
+            .map(|folder| (folder, true))
+            .or_else(|| array(line).filter(|_| shell == Shell::Zsh).and_then(unquote).map(plain)),
     }?;
-    let (folder, quoted) = unquote(folder)?;
     let rest = ["$HOME", "${HOME}"].iter().find_map(|name| folder.strip_prefix(name));
-    // In quotes `~` is only a letter, except for fish, and there nobody writes it like this.
-    let rest = rest.or_else(|| folder.strip_prefix('~').filter(|_| !quoted));
+    let rest = rest.or_else(|| folder.strip_prefix('~'));
     let path = match rest {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{home}{rest}"),
         Some(_) => return None,
-        None => folder.to_owned(),
+        None => folder,
     };
-    let odd = |c: char| "$`\\\"'*?[]{}();&|<>#!:~".contains(c) || (c.is_whitespace() && !quoted);
+    let odd = |c: char| "\0$`\\\"'*?[]{}();&|<>#!:~".contains(c) || (c.is_whitespace() && !quoted);
     (path.starts_with('/') && !path.contains(odd)).then_some(path)
+}
+
+/// The first word of a shell without its quotes, and what comes after it. A `$` or `~` that means nothing in its quotes
+/// comes back as `\0`, which no path has.
+fn word(text: &str) -> Option<(String, &str)> {
+    let mut word = String::new();
+    let mut quote = None;
+    for (at, c) in text.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (None, '"' | '\'') => quote = Some(c),
+            (None, c) if c.is_whitespace() || c == ';' => return Some((word, &text[at..])),
+            (Some('\''), '$') | (Some(_), '~') => word.push('\0'),
+            (_, c) => word.push(c),
+        }
+    }
+    quote.is_none().then_some((word, ""))
 }
 
 /// The text in double quotes, or the text itself when there are none.
@@ -153,21 +244,29 @@ fn unquote(text: &str) -> Option<(&str, bool)> {
 }
 
 /// `export PATH="$PATH:/opt/x/bin"` and its relatives
-fn list(line: &str) -> Option<&str> {
+fn list(line: &str) -> Option<String> {
     let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
-    if let Some(value) = line.strip_prefix("PATH+=") {
-        return unquote(value)?.0.strip_prefix(':').filter(|folder| !folder.contains(char::is_whitespace));
+    let (added, value) = match line.strip_prefix("PATH+=") {
+        Some(value) => (true, value),
+        None => (false, line.strip_prefix("PATH=")?),
+    };
+    let (value, rest) = word(value)?;
+    // A comment goes along, and so does `; export PATH`: it says nothing new, PATH is exported already.
+    let rest = match rest.trim().strip_prefix(';') {
+        Some(more) => more.trim_start().strip_prefix("export PATH")?,
+        None => rest,
+    };
+    if !rest.trim().is_empty() && !rest.trim().starts_with('#') {
+        return None;
     }
-    let (value, quoted) = unquote(line.strip_prefix("PATH=")?)?;
     let (front, back) = value.split_once(':')?;
     let is_path = |part: &str| matches!(part, "$PATH" | "${PATH}");
-    let folder = match (is_path(front), is_path(back)) {
-        (true, false) => back,
-        (false, true) => front,
-        _ => return None,
-    };
-    // A space ends the value or belongs to the folder. Not worth finding out.
-    (!folder.contains(char::is_whitespace) && !(quoted && folder.starts_with('~'))).then_some(folder)
+    match (is_path(front), is_path(back)) {
+        _ if added => front.is_empty().then(|| back.to_owned()),
+        (true, false) => Some(back.to_owned()),
+        (false, true) => Some(front.to_owned()),
+        _ => None,
+    }
 }
 
 /// `path+=(/opt/x/bin)` and `path=(/opt/x/bin $path)` in zsh
@@ -224,6 +323,11 @@ mod tests {
             "export PATH=${PATH}:/opt/x",
             "PATH+=:/opt/x",
             "export PATH+=\":/opt/x\"",
+            "export PATH=\"/opt/x\":$PATH",
+            "export PATH='/opt/x':$PATH",
+            "export PATH=/opt/x:\"$PATH\"",
+            "export PATH=\"$PATH:/opt/x\" # why",
+            "PATH=$PATH:/opt/x; export PATH",
         ] {
             assert_eq!(folder(line, Shell::Sh).as_deref(), Some("/opt/x"), "{line}");
         }
@@ -237,9 +341,12 @@ mod tests {
             "PATH=$PATH:$GOPATH/bin",
             "PATH=$PATH:$HOMEBREW/bin",
             "PATH=$PATH:$(go env GOPATH)/bin",
-            "PATH=$PATH:/opt/x; export PATH",
+            "PATH=$PATH:/opt/x; export PATHS",
+            "PATH=$PATH:/opt/x; ls",
+            "PATH=$PATH:/opt/x ls",
             "PATH=$PATH:/opt/x && echo",
-            "PATH=$PATH:/opt/x # why",
+            "PATH=$PATH:'$HOME/x'",
+            "PATH=$PATH:\"~/x\"",
             "PATH='$PATH:/opt/x'",
             "PATH=$PATH:.",
             "MANPATH=$MANPATH:/opt/x",
@@ -272,7 +379,7 @@ mod tests {
     #[test]
     fn a_line_in_a_block_does_not_stand_alone() {
         let alone = |text: &str, shell| {
-            let lines = lines(text, shell);
+            let lines = lines(text, shell).expect(text);
             assert_eq!(lines.iter().map(|(line, _)| *line).collect::<String>(), text, "nothing gets lost");
             lines.into_iter().filter(|(line, alone)| *alone && line.starts_with('X')).count()
         };
@@ -283,5 +390,18 @@ mod tests {
         assert_eq!(alone("[ -d /x ] &&\nX\na \\\nX\n  X\n", Shell::Sh), 0);
         assert_eq!(alone("cat <<'END' >x\nX\nEND\nX\n", Shell::Sh), 1);
         assert_eq!(alone("if status\nX\nelse if b\nX\nend\nX\n", Shell::Fish), 1);
+        // Taking this line out would leave `then` right before `fi`.
+        assert_eq!(alone("[ -d /x ] && if y; then\nX\nfi\nX\n", Shell::Sh), 1);
+        assert_eq!(alone("if a; then b; else if c; then\nX\nfi; fi\nX\n", Shell::Sh), 1);
+        assert_eq!(alone("alias x='a\nX\nb'\nX # it's\nX\n", Shell::Sh), 2);
+        assert_eq!(alone("for a in b c; do\nX\ndone < y\nx=(\nX\n)\n{ a; }\nX\n", Shell::Sh), 1);
+        assert_eq!(alone("case $- in *i*) ;; *) return;; esac\nX\n", Shell::Sh), 1);
+        let usual = "x=\"$(a \"$1\" | sed -e 's/#//')\" # don't\nPS1='${a:+($a)}\\$ '\nalias b='c '\\''d'\\'' \"$(e)\"'\n\
+                     f() { g ${h%/*} $# ${#i} 2>&1; }\n[ -x /j ] && eval \"$(k)\" || l\nX\n";
+        assert_eq!(alone(usual, Shell::Sh), 1);
+        assert_eq!(alone("function a --on-event b\nX\nend\nif not c; and d\nX\nend\nX\n", Shell::Fish), 1);
+        for odd in ["fi\nX\n", "if a; then\nX\n", "X\necho 'a\n", "cat <<END\nX\n", "X\n}\n"] {
+            assert!(lines(odd, Shell::Sh).is_none(), "{odd}");
+        }
     }
 }

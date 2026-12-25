@@ -1,7 +1,7 @@
 //! Units of systemd whose program is gone, and links that switch on units nobody has any more. systemd looks for units
 //! by name in a list of folders, so a link counts by its name and not by where it leads.
 
-use super::host::{Host, Presence, words};
+use super::host::{By, Host, Presence, words};
 use super::{Hit, Kind};
 use std::collections::{HashMap, HashSet};
 
@@ -19,40 +19,38 @@ enum Of {
     Nobody,
 }
 
+// In both lists what comes first counts more.
 pub(super) fn of_the_system(host: &Host) -> Vec<Hit> {
     let folder = |path: &str, of| Folder { path: path.to_owned(), of };
     let mut folders = vec![
-        folder("/etc/systemd/system", Of::Computer),
-        folder("/usr/local/lib/systemd/system", Of::Computer),
-        folder("/usr/lib/systemd/system", Of::Computer),
         folder("/etc/systemd/system.control", Of::Nobody),
+        folder("/etc/systemd/system", Of::Computer),
         folder("/etc/systemd/system.attached", Of::Nobody),
     ];
     folders.extend(below("/run/systemd", "system"));
-    search(host, &folders, Some("/root"))
+    folders.push(folder("/usr/local/lib/systemd/system", Of::Computer));
+    folders.push(folder("/usr/lib/systemd/system", Of::Computer));
+    search(host, &folders).unwrap_or_default()
 }
 
 pub(super) fn of_users(host: &Host) -> Vec<Hit> {
     let folder = |path: String, of| Folder { path, of };
-    let mut folders = vec![
-        folder("/etc/systemd/user".into(), Of::Computer),
-        folder("/usr/local/lib/systemd/user".into(), Of::Computer),
-        folder("/usr/lib/systemd/user".into(), Of::Computer),
-        folder("/run/systemd/user".into(), Of::Nobody),
-    ];
-    if let (Some(config), Some(data)) =
-        (host.xdg("XDG_CONFIG_HOME", ".config"), host.xdg("XDG_DATA_HOME", ".local/share"))
-    {
-        folders.push(folder(format!("{config}/systemd/user"), Of::User));
-        folders.push(folder(format!("{data}/systemd/user"), Of::User));
-        folders.push(folder(format!("{config}/systemd/user.control"), Of::Nobody));
-    }
-    folders.extend(host.data_dirs().iter().map(|data| folder(format!("{data}/systemd/user"), Of::Nobody)));
+    let config = host.xdg("XDG_CONFIG_HOME", ".config").map(|config| format!("{config}/systemd/user"));
+    let data = host.xdg("XDG_DATA_HOME", ".local/share").map(|data| format!("{data}/systemd/user"));
+    let mut folders = Vec::new();
+    folders.extend(config.iter().map(|config| folder(format!("{config}.control"), Of::Nobody)));
+    folders.extend(config.map(|config| folder(config, Of::User)));
+    folders.push(folder("/etc/systemd/user".into(), Of::Computer));
     // Over SSH or with sudo we may not know which one is ours.
-    for user in host.list("/run/user") {
+    for user in host.list("/run/user").unwrap_or_default() {
         folders.extend(below(&format!("/run/user/{}/systemd", user.name), "user"));
     }
-    search(host, &folders, host.home())
+    folders.push(folder("/run/systemd/user".into(), Of::Nobody));
+    folders.extend(data.map(|data| folder(data, Of::User)));
+    folders.push(folder("/usr/local/lib/systemd/user".into(), Of::Computer));
+    folders.push(folder("/usr/lib/systemd/user".into(), Of::Computer));
+    folders.extend(host.data_dirs().iter().map(|data| folder(format!("{data}/systemd/user"), Of::Nobody)));
+    search(host, &folders).unwrap_or_default()
 }
 
 fn below(run: &str, name: &str) -> Vec<Folder> {
@@ -68,90 +66,199 @@ struct File {
     name: String,
     path: String,
     of: Of,
+    /// Where its text is, when the unit itself is a link
+    text: Option<String>,
 }
 
-/// `home` is what `%h` means.
-fn search(host: &Host, folders: &[Folder], home: Option<&str>) -> Vec<Hit> {
+/// A unit that leads nowhere
+#[derive(Clone)]
+struct Gone {
+    /// What is missing: a program or another unit
+    what: String,
+    /// Where it is missing
+    places: Vec<String>,
+    /// The files a package may own. When it does, the unit stays, and with it everything that starts it.
+    files: Vec<String>,
+}
+
+/// `None` when one of the folders cannot be read: then there may be a unit we do not know about.
+fn search(host: &Host, folders: &[Folder]) -> Option<Vec<Hit>> {
     // Without systemd as the first process nobody uses the units, and some may be leftovers of a package that is fine.
     if !host.is_there("/run/systemd/system") {
-        return Vec::new();
+        return None;
     }
     // How often there is a unit of this name. Links to nowhere do not count.
     let mut names: HashMap<String, usize> = HashMap::new();
     let mut seen = HashSet::new();
-    let mut changed = HashSet::new();
-    let (mut files, mut links, mut wants) = (Vec::new(), Vec::new(), Vec::new());
+    // Extra settings from `name.service.d`, by the name of the unit: name of the file and path
+    let mut extras: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    // Other names of a unit
+    let mut aliases: HashMap<String, String> = HashMap::new();
+    // Who does not start without whom
+    let mut requires: Vec<(String, String)> = Vec::new();
+    let mut everything: Vec<(String, String)> = Vec::new();
+    let (mut files, mut links, mut wants, mut others) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     // XDG_DATA_DIRS may name one of them again.
     for folder in folders.iter().filter(|folder| seen.insert(&folder.path)) {
-        for entry in host.list(&folder.path) {
+        let entries = match host.list(&folder.path) {
+            Some(entries) => entries,
+            // Of somebody else, and that is what it is closed for
+            None if folder.path.starts_with("/run/user/") => continue,
+            None => return None,
+        };
+        for entry in entries {
             let path = format!("{}/{}", folder.path, entry.name);
-            if entry.is_dir {
-                if let Some(unit) = entry.name.strip_suffix(".d") {
-                    changed.extend(template(unit));
-                    changed.insert(unit.to_owned());
-                } else if folder.of != Of::Nobody && is_wants(&entry.name) {
-                    let inside = host.list(&path).into_iter().filter(|entry| entry.is_link);
-                    wants.extend(inside.map(|e| File {
-                        path: format!("{path}/{}", e.name),
-                        name: e.name,
-                        of: folder.of,
-                    }));
+            let of = folder.of;
+            if let Some(unit) = entry.name.strip_suffix(".d") {
+                let inside = host.list(&path)?.into_iter().filter(|extra| extra.name.ends_with(".conf"));
+                let inside = inside.map(|extra| (format!("{path}/{}", extra.name), extra.name));
+                extras.entry(unit.to_owned()).or_default().extend(inside.map(|(path, name)| (name, path)));
+                continue;
+            }
+            if is_wants(&entry.name) {
+                for link in host.list(&path)?.into_iter().filter(|entry| entry.is_link) {
+                    if let Some(unit) = entry.name.strip_suffix(".requires") {
+                        requires.push((unit.to_owned(), link.name.clone()));
+                    }
+                    if of != Of::Nobody {
+                        wants.push((
+                            entry.name.clone(),
+                            File { path: format!("{path}/{}", link.name), name: link.name, of, text: None },
+                        ));
+                    }
                 }
                 continue;
             }
-            let file = File { name: entry.name.clone(), path, of: folder.of };
-            if entry.is_link && folder.of != Of::Nobody && host.look(&file.path) == Presence::Missing {
-                links.push(file);
+            if entry.is_dir {
                 continue;
             }
-            *names.entry(entry.name).or_default() += 1;
-            if !entry.is_link && folder.of != Of::Nobody {
+            let mut file = File { name: entry.name.clone(), path: path.clone(), of, text: None };
+            if entry.is_link {
+                match host.find(&path) {
+                    (Presence::Missing, place) if of != Of::Nobody => {
+                        links.push((file, place));
+                        continue;
+                    }
+                    (Presence::Here, place) => {
+                        let (inside, name) = place.rsplit_once('/').unwrap_or_default();
+                        if folders.iter().any(|folder| folder.path == inside) {
+                            aliases.insert(entry.name.clone(), name.to_owned());
+                            others.push(file);
+                        } else {
+                            // `systemctl link`: the unit itself lies somewhere else, and only the link is systemd's.
+                            file.text = Some(place);
+                            files.push(file);
+                        }
+                    }
+                    _ => {}
+                }
+            } else {
                 files.push(file);
             }
+            everything.push((entry.name.clone(), path));
+            *names.entry(entry.name).or_default() += 1;
         }
     }
-
-    // A second file with the same name would take over when the first one goes, and an extra folder of settings may name
-    // another program. Both are more than we can judge.
-    files.retain(|file| names[&file.name] == 1 && !changed.contains(&file.name));
-    let mut hits = Vec::new();
-    // Units without a program, with the files a package may own. When it does, the unit stays, and with it everything
-    // that starts it.
-    let mut gone: HashMap<&str, Vec<String>> = HashMap::new();
-    let own = |file: &File| (file.of == Of::Computer).then(|| file.path.clone());
-    let hit = |kind, file: &File, target: &str, files: Vec<String>| Hit {
-        kind,
-        labels: vec![format!("{} -> {target}", file.name)],
-        change: Some(host.away(&file.path, file.of == Of::Computer)),
-        admin: file.of == Of::Computer,
-        files,
+    for files in extras.values_mut() {
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        // Of two with the same name only the first counts: the folders are in the order of their rank.
+        files.dedup_by(|again, first| again.0 == first.0);
+    }
+    let extra = |name: &str| extras.get(name).map_or(&[][..], Vec::as_slice);
+    // As systemd reads it: the unit and then its extra settings. `None` when a part of it cannot be read.
+    let text = |file: &File| -> Option<String> {
+        let paths = std::iter::once(file.text.as_ref().unwrap_or(&file.path))
+            .chain(extra(&file.name).iter().map(|(_, path)| path));
+        let parts = paths.map(|path| host.read(path));
+        Some(parts.collect::<Option<Vec<_>>>()?.join("\n"))
     };
-    for file in files.iter().filter(|file| file.name.ends_with(".service")) {
-        if let Some(program) = host.read(&file.path).and_then(|text| program_gone(host, &text, home)) {
-            let files = Vec::from_iter(own(file));
-            gone.insert(&file.name, files.clone());
-            hits.push(hit(Kind::Units, file, &program, files));
+
+    // A second file with the same name would take over when the first one goes, and settings for one instance of a
+    // template may name another program. Both are more than we can judge.
+    let single: HashSet<String> = extras.keys().filter_map(|unit| template(unit).filter(|all| all != unit)).collect();
+    files.retain(|file| file.of != Of::Nobody && names[&file.name] == 1 && !single.contains(&file.name));
+    let own = |file: &File| Vec::from_iter((file.of == Of::Computer).then(|| file.path.clone()));
+    let mut services: HashMap<&str, Gone> = HashMap::new();
+    // Timers, sockets and paths with the service they start
+    let mut starters: Vec<(&File, String)> = Vec::new();
+    for file in &files {
+        if file.name.ends_with(".service") {
+            // In a unit for all users `%h` is another folder for everybody.
+            let home = host.home().filter(|_| file.of == Of::User);
+            let by = By { desktop: false, own: file.of == Of::User };
+            if let Some((what, places)) = text(file).and_then(|text| program_gone(host, &text, home, by)) {
+                services.insert(&file.name, Gone { what, places, files: own(file) });
+            }
+        } else if is_starter(&file.name) {
+            starters.extend(text(file).and_then(|text| starts(&file.name, &text)).map(|service| (file, service)));
         }
-    }
-    /// The files of a unit that is gone, also for `app@one.service` when only `app@.service` has a file.
-    fn of_gone<'a>(gone: &'a HashMap<&str, Vec<String>>, unit: &str) -> Option<&'a Vec<String>> {
-        gone.get(unit).or_else(|| gone.get(template(unit)?.as_str()))
     }
     let is_there =
         |unit: &str| names.contains_key(unit) || template(unit).is_some_and(|unit| names.contains_key(&unit));
-    // Timers and sockets that start one of these, or a service that is gone already
-    let mut starters = Vec::new();
-    for file in &files {
-        if let Some(service) = host.read(&file.path).and_then(|text| starts(&file.name, &text))
-            && (of_gone(&gone, &service).is_some() || !is_there(&service))
-        {
-            let files: Vec<_> =
-                own(file).into_iter().chain(of_gone(&gone, &service).cloned().unwrap_or_default()).collect();
-            starters.push((file.name.as_str(), files.clone()));
-            hits.push(hit(Kind::Units, file, &service, files));
+    // Units that start one of these, or a service that is gone already
+    let with_starters = |services: &HashMap<&str, Gone>, stay: &HashSet<&str>| {
+        let mut gone: HashMap<String, Gone> =
+            services.iter().map(|(name, gone)| ((*name).to_owned(), gone.clone())).collect();
+        for (file, service) in starters.iter().filter(|(file, _)| !stay.contains(file.name.as_str())) {
+            let (places, more) = match of_gone(&gone, service) {
+                Some(gone) => (gone.places.clone(), gone.files.clone()),
+                None if !is_there(service) => Default::default(),
+                None => continue,
+            };
+            let files = own(file).into_iter().chain(more).collect();
+            gone.insert(file.name.clone(), Gone { what: service.clone(), places, files });
+        }
+        gone
+    };
+    let mut gone = with_starters(&services, &HashSet::new());
+
+    // Somebody else may not start without one of these. A service of type "simple" counts as started before its program
+    // is even looked for, so that may work until now. Only asked when there is something to lose.
+    if !gone.is_empty() {
+        for (name, path) in &everything {
+            for path in std::iter::once(path).chain(extra(name).iter().map(|(_, path)| path)) {
+                // What only administrators can read they see when they search, and only they can remove what it needs.
+                requires.extend(required(&host.read_any(path).unwrap_or_default()).map(|unit| (name.clone(), unit)));
+            }
+        }
+        let mut stay: HashSet<&str> = HashSet::new();
+        loop {
+            let is_needed = |name: &str| {
+                requires.iter().any(|(by, unit)| {
+                    let unit = aliases.get(unit).unwrap_or(unit);
+                    (unit == name || template(unit).as_deref() == Some(name)) && of_gone(&gone, by).is_none()
+                })
+            };
+            let units = files.iter().map(|file| file.name.as_str());
+            let needed: Vec<_> = units.filter(|name| gone.contains_key(*name) && is_needed(name)).collect();
+            if needed.is_empty() {
+                break;
+            }
+            services.retain(|name, _| !needed.contains(name));
+            stay.extend(needed);
+            gone = with_starters(&services, &stay);
         }
     }
-    gone.extend(starters);
+
+    let hit = |kind, label: String, file: &File, gone: Gone| {
+        Some(Hit {
+            kind,
+            label: format!("{label} -> {}", gone.what),
+            change: Some(host.away(&file.path, file.of == Of::Computer, &gone.places)?),
+            admin: file.of == Of::Computer,
+            files: gone.files,
+        })
+    };
+    let mut hits = Vec::new();
+    for file in &files {
+        hits.extend(gone.get(&file.name).and_then(|gone| hit(Kind::Units, file.name.clone(), file, gone.clone())));
+    }
+    // What leads to a unit goes with it, so nothing is left behind.
+    let along = |file: &File, gone: &Gone| Gone { files: [own(file), gone.files.clone()].concat(), ..gone.clone() };
+    for file in others.iter().filter(|file| file.of != Of::Nobody) {
+        let gone = aliases.get(&file.name).and_then(|unit| of_gone(&gone, unit));
+        hits.extend(gone.and_then(|gone| hit(Kind::Units, file.name.clone(), file, along(file, gone))));
+    }
 
     // Debian leaves these links on purpose when a package is removed but not purged. They say whether the service was
     // on, and purging takes them along, see `leftovers::settings`.
@@ -159,29 +266,48 @@ fn search(host: &Host, folders: &[Folder], home: Option<&str>) -> Vec<Hit> {
         let notes = ["deb-systemd-helper-enabled", "deb-systemd-user-helper-enabled"];
         notes.iter().any(|folder| host.is_there(&format!("/var/lib/systemd/{folder}/{unit}.dsh-also")))
     };
-    links.retain(|link| !of_debian(&link.name));
-    wants.retain(|link| !of_debian(&link.name));
-    for link in links {
+    let dead = |file: &File, place: String| Gone { what: place.clone(), places: vec![place], files: own(file) };
+    for (link, place) in links {
         // An alias: systemd takes the name at its end and looks for that unit in all folders.
         let Some(target) = host.link(&link.path) else { continue };
-        if !names.contains_key(&link.name) && target.rsplit('/').next().is_some_and(|unit| !names.contains_key(unit)) {
-            hits.push(hit(Kind::UnitLinks, &link, &target, Vec::from_iter(own(&link))));
+        let is_gone = |unit: &str| !names.contains_key(unit) && !of_debian(unit);
+        if is_gone(&link.name) && target.rsplit('/').next().is_some_and(is_gone) {
+            hits.extend(hit(Kind::UnitLinks, link.name.clone(), &link, dead(&link, place)));
         }
     }
-    for link in &wants {
-        let target = host.link(&link.path).unwrap_or_default();
-        if let Some(files) = of_gone(&gone, &link.name) {
-            // Goes with its unit, so nothing is left behind.
-            hits.push(hit(Kind::Units, link, &target, own(link).into_iter().chain(files.iter().cloned()).collect()));
-        } else if is_file(&link.name) && !is_there(&link.name) && host.look(&link.path) == Presence::Missing {
-            hits.push(hit(Kind::UnitLinks, link, &target, Vec::from_iter(own(link))));
+    for (folder, link) in wants.iter().filter(|(_, link)| !of_debian(&link.name)) {
+        let label = format!("{folder}/{}", link.name);
+        if let Some(gone) = of_gone(&gone, &link.name) {
+            hits.extend(hit(Kind::Units, label, link, along(link, gone)));
+        } else if is_file(&link.name)
+            && !is_there(&link.name)
+            && let (Presence::Missing, place) = host.find(&link.path)
+        {
+            hits.extend(hit(Kind::UnitLinks, label, link, dead(link, place)));
         }
     }
-    hits
+    Some(hits)
+}
+
+/// Also for `app@one.service` when only `app@.service` has a file
+fn of_gone<'a>(gone: &'a HashMap<String, Gone>, unit: &str) -> Option<&'a Gone> {
+    gone.get(unit).or_else(|| gone.get(&template(unit)?))
+}
+
+/// The units that this one does not start without
+fn required(text: &str) -> impl Iterator<Item = String> {
+    let lines = settings(text).into_iter();
+    let lines = lines.filter(|(key, _)| matches!(key.as_str(), "Requires" | "Requisite" | "BindsTo"));
+    lines.flat_map(|(_, units)| units.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
 }
 
 fn is_wants(folder: &str) -> bool {
     [".wants", ".requires", ".upholds"].iter().any(|end| folder.ends_with(end))
+}
+
+/// Units that start a service
+fn is_starter(unit: &str) -> bool {
+    [".timer", ".socket", ".path"].iter().any(|end| unit.ends_with(end))
 }
 
 /// Units of these kinds always have a file. Devices, slices and mounts also exist without one.
@@ -219,6 +345,10 @@ fn settings(text: &str) -> Vec<(String, String)> {
 /// program is looked for somewhere else than we would.
 fn is_special(settings: &[(String, String)]) -> bool {
     settings.iter().any(|(key, _)| {
+        // The program may be on that drive, and it is not there right now.
+        if key.ends_with("MountsFor") {
+            return true;
+        }
         let condition = key.starts_with("Condition") || key.starts_with("Assert");
         condition && ["Path", "File", "Directory"].iter().any(|word| key.contains(word))
             || ["Root", "BindPaths", "BindReadOnly", "Extension", "ExecSearchPath", "MountImages", "TemporaryFile"]
@@ -227,26 +357,31 @@ fn is_special(settings: &[(String, String)]) -> bool {
     })
 }
 
-/// The program of a service, when every line that starts one leads nowhere.
-fn program_gone(host: &Host, text: &str, home: Option<&str>) -> Option<String> {
+/// The program of a service and the places where it is missing, when every line that starts one leads nowhere.
+fn program_gone(host: &Host, text: &str, home: Option<&str>, by: By) -> Option<(String, Vec<String>)> {
     let settings = settings(text);
     if is_special(&settings) {
         return None;
     }
-    let mut lines: Vec<&str> = Vec::new();
-    for (_, value) in settings.iter().filter(|(key, _)| key == "ExecStart") {
-        // An empty one forgets all before it.
-        if value.is_empty() { lines.clear() } else { lines.push(value) }
-    }
-    let mut first = None;
-    for line in lines {
-        let words = command(line, home)?;
-        if host.starts(&words, false) != Presence::Missing {
-            return None;
+    let lines = |wanted: &str| {
+        let mut lines: Vec<&str> = Vec::new();
+        for (_, value) in settings.iter().filter(|(key, _)| key == wanted) {
+            // An empty one forgets all before it.
+            if value.is_empty() { lines.clear() } else { lines.push(value) }
         }
-        first = first.or_else(|| Some(words.join(" ")));
+        lines
+    };
+    let missing = |line: &str| Some(host.starts(&command(line, home)?, by)).filter(|s| s.there == Presence::Missing);
+    let starts = lines("ExecStart");
+    let gone = starts.iter().map(|line| missing(line)).collect::<Option<Vec<_>>>()?;
+    // With a `-` in front systemd takes the missing program for a success and does the rest.
+    let may_fail = |line: &&str| line.split(|c| !"@:+!-".contains(c)).next().is_some_and(|front| front.contains('-'));
+    let rest = ["ExecCondition", "ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost"];
+    if starts.iter().all(may_fail) && rest.iter().flat_map(|key| lines(key)).any(|line| missing(line).is_none()) {
+        return None;
     }
-    first
+    let what = gone.first()?.what.clone();
+    Some((what, gone.into_iter().filter_map(|start| start.place).collect()))
 }
 
 /// The words of `ExecStart` without what systemd puts in front. `None` when it is not clear what it starts.

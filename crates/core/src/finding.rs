@@ -166,6 +166,20 @@ pub enum Change {
     TaskGone { path: String },
     /// Switches a systemd unit on or off, of the user or of the system.
     Unit { name: String, user: bool, on: bool },
+    /// One of the others, but only when everything is still as the search saw it, and `missing` is still missing. Made
+    /// by `sweep::if_still`. For everything that depends on what was found: a program may be installed again between
+    /// search and cleaning, and then its entry has to stay.
+    IfStill { change: Box<Change>, seen: String, missing: Option<PathBuf> },
+}
+
+impl Change {
+    /// The change itself, without the condition.
+    pub(crate) fn plain(&self) -> &Change {
+        match self {
+            Change::IfStill { change, .. } => change.plain(),
+            other => other,
+        }
+    }
 }
 
 /// Rows in an SQLite file of a browser. They are traces, so there is never a copy: one transaction, `secure_delete`,
@@ -278,12 +292,14 @@ impl Finding {
         Some(finding.measured(found.bytes, found.count, found.parts))
     }
 
-    /// Sets size and examples. The examples are sorted, the largest first, and cut.
+    /// Sets size and parts. Those of files are sorted, the largest first, and cut. Those of changes stay as they are.
     pub(crate) fn measured(mut self, bytes: u64, count: u64, mut parts: Vec<Part>) -> Self {
         self.bytes = bytes;
         self.count = count;
-        parts.sort_by_key(|part| std::cmp::Reverse(part.bytes));
-        parts.truncate(MAX_PARTS);
+        if !matches!(self.plan, Plan::Changes(_)) {
+            parts.sort_by_key(|part| std::cmp::Reverse(part.bytes));
+            parts.truncate(MAX_PARTS);
+        }
         self.parts = parts;
         self
     }

@@ -1,67 +1,111 @@
 //! Entries of the application menu and of autostart, and `mimeapps.list` with the programs that open files.
 //! Written as in the Desktop Entry and MIME Applications specifications of freedesktop.org.
 
-use super::host::{Host, Presence, words};
+use super::host::{By, Host, Presence, Start, words};
 use super::{Hit, Kind};
 use crate::finding::Change;
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashSet};
 
 const DEPTH: u8 = 4;
 
 pub(super) fn starters(host: &Host) -> Vec<Hit> {
-    let mut folders = vec![("/usr/local/share".to_owned(), true), ("/usr/share".to_owned(), true)];
-    folders.extend(host.xdg("XDG_DATA_HOME", ".local/share").map(|data| (data, false)));
-    let gone =
-        |(data, computer): (String, bool)| gone_in(host, Kind::Starters, &format!("{data}/applications"), computer);
-    folders.into_iter().flat_map(gone).collect()
+    let menu = |data: &str| format!("{data}/applications");
+    let (local, system) = (menu("/usr/local/share"), menu("/usr/share"));
+    let mut hits = gone_in(host, Kind::Starters, &system, false, &[]);
+    hits.extend(gone_in(host, Kind::Starters, &local, false, &[system]));
+    if let Some(data) = host.xdg("XDG_DATA_HOME", ".local/share") {
+        let others: Vec<_> = shared(host).iter().map(|data| menu(data)).collect();
+        hits.extend(gone_in(host, Kind::Starters, &menu(&data), true, &others));
+    }
+    hits.extend(desktop(host).iter().flat_map(|folder| gone_in(host, Kind::Starters, folder, true, &[])));
+    hits
+}
+
+/// The folder whose files are shown on the desktop. Its name depends on the language.
+fn desktop(host: &Host) -> Option<String> {
+    let (home, config) = (host.home()?, host.xdg("XDG_CONFIG_HOME", ".config")?);
+    let text = host.read_any(&format!("{config}/user-dirs.dirs")).ok()?;
+    let line = text.lines().rev().find_map(|line| line.trim().strip_prefix("XDG_DESKTOP_DIR="));
+    let folder = line.map_or("$HOME/Desktop", |value| value.trim_matches('"')).trim_end_matches('/');
+    let folder = folder.strip_prefix("$HOME").map_or_else(|| folder.to_owned(), |rest| format!("{home}{rest}"));
+    // The home folder itself means that there is none.
+    (folder.starts_with('/') && folder != home).then_some(folder)
 }
 
 pub(super) fn autostart(host: &Host) -> Vec<Hit> {
-    let mut hits = gone_in(host, Kind::Autostart, "/etc/xdg/autostart", true);
+    let mut hits = gone_in(host, Kind::Autostart, "/etc/xdg/autostart", false, &[]);
     if let Some(config) = host.xdg("XDG_CONFIG_HOME", ".config") {
-        hits.extend(gone_in(host, Kind::Autostart, &format!("{config}/autostart"), false));
+        let others = host.var("XDG_CONFIG_DIRS").unwrap_or_default();
+        let others: Vec<_> = others.split(':').chain(["/etc/xdg"]).map(|dir| format!("{dir}/autostart")).collect();
+        hits.extend(gone_in(host, Kind::Autostart, &format!("{config}/autostart"), true, &others));
     }
     hits
 }
 
-fn gone_in(host: &Host, kind: Kind, folder: &str, computer: bool) -> Vec<Hit> {
+/// `own`: the folder belongs to this user. `covered`: folders whose files count less than one with the same name here.
+fn gone_in(host: &Host, kind: Kind, folder: &str, own: bool, covered: &[String]) -> Vec<Hit> {
     let mut files = Vec::new();
-    // Only the first level counts for autostart, subfolders are for the menu.
-    collect(host, folder, "", if kind == Kind::Starters { DEPTH } else { 0 }, &mut files);
-    let gone = files.into_iter().filter_map(|(name, path, is_link)| {
+    // Only the first level counts for autostart and on the desktop, subfolders are for the menu.
+    let depth = if folder.ends_with("/applications") { DEPTH } else { 0 };
+    collect(host, folder, "", depth, false, &mut files);
+    // Without the one on top the other would count again: a program somebody has switched off would start.
+    let others = OnceCell::new();
+    let is_on_top = |id: &str| {
+        let others = others.get_or_init(|| {
+            let mut files = Vec::new();
+            covered.iter().for_each(|folder| _ = collect(host, folder, "", depth, true, &mut files));
+            files.into_iter().map(|(id, ..)| id).collect::<HashSet<_>>()
+        });
+        others.contains(id)
+    };
+    let gone = files.into_iter().filter_map(|(id, path, is_link)| {
         // A link to nowhere is as gone as a program.
-        let label = match host.look(&path) {
-            Presence::Here => gone(host, &name, &host.read(&path)?)?,
-            Presence::Missing if is_link => format!("{name} -> {}", host.link(&path)?),
+        let (label, place) = match host.find(&path) {
+            (Presence::Here, _) => gone(host, &id, &host.read(&path)?, By { desktop: true, own })?,
+            (Presence::Missing, place) if is_link => (format!("{id} -> {}", host.link(&path)?), Some(place)),
             _ => return None,
         };
-        let change = Some(host.away(&path, computer));
-        Some(Hit {
-            kind,
-            labels: vec![label],
-            change,
-            admin: computer,
-            files: computer.then_some(path).into_iter().collect(),
-        })
+        if is_on_top(&id) {
+            return None;
+        }
+        let change = Some(host.away(&path, !own, &Vec::from_iter(place))?);
+        Some(Hit { kind, label, change, admin: !own, files: Vec::from_iter((!own).then_some(path)) })
     });
     gone.collect()
 }
 
 /// All starters below a folder: their ID (`kde/app.desktop` is `kde-app.desktop`), path, and whether it is a link.
-fn collect(host: &Host, folder: &str, before: &str, depth: u8, files: &mut Vec<(String, String, bool)>) {
-    for entry in host.list(folder) {
+/// `follow`: also in folders that are links. Somebody's collection of settings may be behind them, so nothing is
+/// taken away there, but the starters count. `false` when there may be more than was found.
+fn collect(
+    host: &Host,
+    folder: &str,
+    before: &str,
+    depth: u8,
+    follow: bool,
+    files: &mut Vec<(String, String, bool)>,
+) -> bool {
+    let Some(entries) = host.list(folder) else { return false };
+    let mut all = true;
+    for entry in entries {
         let path = format!("{folder}/{}", entry.name);
         let id = format!("{before}{}", entry.name);
-        if entry.is_dir && depth > 0 {
-            collect(host, &path, &format!("{id}-"), depth - 1, files);
-        } else if !entry.is_dir && entry.name.ends_with(".desktop") {
+        let is_dir = entry.is_dir || follow && entry.is_link && host.is_folder(&path);
+        if is_dir {
+            all &= depth > 0 && collect(host, &path, &format!("{id}-"), depth - 1, follow, files);
+        } else if entry.name.ends_with(".desktop") {
             files.push((id, path, entry.is_link));
+        } else if follow && entry.is_link {
+            // Maybe a folder on a drive that is not connected
+            all &= host.look(&path) != Presence::Unknown;
         }
     }
+    all
 }
 
-/// "Name -> program" when the program of this starter is missing for sure.
-fn gone(host: &Host, id: &str, text: &str) -> Option<String> {
+/// "Name -> program" and the place where it is missing, when the program of this starter is missing for sure.
+fn gone(host: &Host, id: &str, text: &str, by: By) -> Option<(String, Option<String>)> {
     let lines = text.lines().map(str::trim).skip_while(|line| *line != "[Desktop Entry]").skip(1);
     let lines: Vec<_> =
         lines.take_while(|line| !line.starts_with('[')).filter_map(|line| line.split_once('=')).collect();
@@ -72,19 +116,21 @@ fn gone(host: &Host, id: &str, text: &str) -> Option<String> {
     if value("Type").as_deref() != Some("Application") || is("Hidden") || is("DBusActivatable") {
         return None;
     }
-    let command = value("Exec")?;
-    let words = words(&command)?;
-    let exec = host.starts(&words, true);
+    // Switched off by somebody, and it shall stay off when the program comes back.
+    if value("X-GNOME-Autostart-enabled").is_some_and(|value| value == "false") {
+        return None;
+    }
+    let exec = host.starts(&words(&value("Exec")?)?, by);
     // TryExec says itself how to tell whether the program is installed.
-    let tried = value("TryExec").map(|program| (host.program(&program, true), program));
-    let missing = match (tried, exec) {
-        (_, Presence::Here) | (Some((Presence::Unknown, _)), _) => return None,
-        (Some((Presence::Missing, program)), _) => program,
-        (_, Presence::Missing) => words.iter().take(3).map(String::as_str).collect::<Vec<_>>().join(" "),
-        (_, Presence::Unknown) => return None,
+    let tried = value("TryExec").map(|program| host.program(&program, by));
+    let Start { what, place, .. } = match (tried, exec) {
+        (_, Start { there: Presence::Here, .. }) | (Some(Start { there: Presence::Unknown, .. }), _) => return None,
+        (Some(tried), _) if tried.there == Presence::Missing => tried,
+        (_, exec) if exec.there == Presence::Missing => exec,
+        _ => return None,
     };
     let name = value("Name").filter(|name| !name.is_empty()).unwrap_or_else(|| id.to_owned());
-    Some(format!("{name} -> {missing}"))
+    Some((format!("{name} -> {what}"), place))
 }
 
 /// The escapes of all texts in a desktop entry. Quotes come after that.
@@ -117,7 +163,8 @@ pub(super) fn defaults(host: &Host) -> Vec<Hit> {
     let mine = format!("{data}/applications");
     // Every desktop may have its own, such as gnome-mimeapps.list.
     let lists = [&config, &mine].into_iter().flat_map(|folder| {
-        let files = host.list(folder).into_iter().filter(|e| e.name.ends_with("mimeapps.list"));
+        let files = host.list(folder).unwrap_or_default();
+        let files = files.into_iter().filter(|e| e.name.ends_with("mimeapps.list"));
         files.map(move |file| format!("{folder}/{}", file.name))
     });
     let lists: Vec<_> = lists.filter_map(|path| Some((host.read_plain(&path)?, path))).collect();
@@ -127,38 +174,31 @@ pub(super) fn defaults(host: &Host) -> Vec<Hit> {
     let Some(known) = known(host, data) else { return Vec::new() };
     let hit = |(text, path): (String, String)| {
         let (after, gone) = without_gone(&text, &known);
+        let gone = Vec::from_iter(gone);
+        let label = format!("{}: {}", host.short(&path), gone.join(", "));
         let change = Change::WriteText { path: host.at(&path), before: Some(text), after };
-        let labels = gone.into_iter().collect::<Vec<_>>();
-        (!labels.is_empty()).then_some(Hit {
-            kind: Kind::Defaults,
-            labels,
-            change: Some(change),
-            admin: false,
-            files: Vec::new(),
-        })
+        let change = (!gone.is_empty()).then(|| host.still(change, &[])).flatten()?;
+        Some(Hit { kind: Kind::Defaults, label, change: Some(change), admin: false, files: Vec::new() })
     };
     lists.into_iter().filter_map(hit).collect()
 }
 
+/// The folders with starters that are not only of this user: of the system, of flatpak, of snap.
+fn shared(host: &Host) -> Vec<String> {
+    let flatpaks = host.flatpaks().iter().map(|(folder, _)| format!("{folder}/exports/share"));
+    host.data_dirs().into_iter().chain(flatpaks).chain(["/var/lib/snapd/desktop".to_owned()]).collect()
+}
+
 /// The IDs of all starters. `None` when a folder with some cannot be seen right now.
 fn known(host: &Host, data: String) -> Option<HashSet<String>> {
-    let mut folders = host.data_dirs();
-    folders.push(data);
-    folders.push("/var/lib/snapd/desktop".to_owned());
-    for (flatpaks, there) in host.flatpaks() {
-        if *there != Presence::Here {
-            return None;
-        }
-        folders.push(format!("{flatpaks}/exports/share"));
-    }
     let mut files = Vec::new();
-    for folder in folders {
-        if host.look(&folder) == Presence::Unknown {
-            return None;
-        }
-        collect(host, &format!("{folder}/applications"), "", DEPTH, &mut files);
-    }
-    Some(files.into_iter().map(|(id, _, _)| id).collect())
+    let is_seen = |folder: String| {
+        let folder = format!("{folder}/applications");
+        host.reach(&folder) != Presence::Unknown && collect(host, &folder, "", DEPTH, true, &mut files)
+    };
+    let all = host.flatpaks().iter().all(|(_, there)| *there == Presence::Here)
+        && shared(host).into_iter().chain([data]).all(is_seen);
+    all.then(|| files.into_iter().map(|(id, ..)| id).collect())
 }
 
 /// The list without programs that are not known, and those programs. Everything else stays letter for letter. What
