@@ -731,7 +731,7 @@ fn system_the_window_searches_cleans_undoes_and_forgets() {
     }
     // the file belongs to the first, the entry in the registry to the second
     const OURS: &[&str] =
-        if cfg!(windows) { &["own:directx-shader-cache", "orphan:app-paths"] } else { &["own:linux-thumbnails"] };
+        if cfg!(windows) { &["own:directx-shader-cache", "orphan:app-paths:all"] } else { &["own:linux-thumbnails"] };
     let folder = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let place = if cfg!(windows) {
         folder("LOCALAPPDATA").unwrap().join("D3DSCache")
