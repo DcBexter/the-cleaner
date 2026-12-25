@@ -9,6 +9,8 @@ mod json;
 #[allow(dead_code, reason = "shared with the window, which needs all of it")]
 #[path = "ui/say.rs"]
 mod say;
+#[path = "cli/space.rs"]
+mod space;
 mod tui;
 #[path = "cli/work.rs"]
 mod work;
@@ -807,6 +809,7 @@ impl Cli {
             Do::View => self.view(),
             Do::Scan | Do::Orphans => self.scan(),
             Do::Clean => self.clean(),
+            Do::Space(folder) => self.space(folder.as_deref()),
             Do::Background => self.background(),
             Do::Switch(id, on) => self.switch(id, *on),
             Do::Programs => self.programs(),

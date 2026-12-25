@@ -10,6 +10,7 @@ use crate::progress::Progress;
 use crate::text::{Text, t};
 use rust_bausteine::files::{self, Entry, Go, Gone, HardLinks, Place, Skip, Why};
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -80,6 +81,11 @@ pub(super) fn clean(sets: &[FileSet], progress: &Progress) -> Outcome {
     Work::new(&places::now(), context::is_elevated(), now()).clean(sets, progress)
 }
 
+/// Deletes one file or folder a person has chosen by hand, with all that is in it.
+pub(super) fn clean_chosen(path: &Path, way: Way, progress: &Progress) -> Outcome {
+    Work::new(&places::now(), context::is_elevated(), now()).clean_chosen(path, way, progress)
+}
+
 /// From here ages are counted. For tests it is a month later: the system notes when a file was created, and nobody can
 /// change that, so there are no old files to test with. One that has to be young gets a date after this one.
 pub(crate) fn now() -> i64 {
@@ -137,9 +143,10 @@ impl<'a> Work<'a> {
     }
 
     /// Tools put working copies of Git among the temporary files, and age says nothing about whether somebody still needs
-    /// what is in there. A finished worktree is a finding of its own, and so are build folders.
+    /// what is in there. A finished worktree is a finding of its own, and so are build folders. What a person has chosen
+    /// by hand goes: only `places` gives a set from a temp folder an age.
     fn spares_copies(&self, set: &FileSet) -> bool {
-        set.built.is_none() && self.places.meets_temp(set)
+        set.built.is_none() && set.older_than_days.is_some() && self.places.meets_temp(set)
     }
 
     /// Lies this folder in a working copy, below `top`? Every folder is asked about once.
@@ -241,10 +248,7 @@ impl<'a> Work<'a> {
         // A link somewhere on the way. With administrator rights that is never allowed: whoever placed it may not have
         // any.
         if self.elevated && !places::same(&set.folder, place.real()) {
-            return Err(t(
-                "Der Weg zum Ordner führt über eine Verknüpfung",
-                "The way to the folder leads through a link",
-            ));
+            return Err(through_a_link());
         }
         let real = self.places.guard(FileSet { folder: place.real().to_path_buf(), ..set }).ok_or_else(refused)?;
         Ok(Some((place, real)))
@@ -262,15 +266,12 @@ impl<'a> Work<'a> {
                     why.push(t("Dort liegt wieder ein Programm", "There is a program in it again"));
                 }
                 Ok(Some((place, real))) => {
-                    let (gone, all_reached) = self.remove(place, &real, progress);
+                    let (gone, all_reached) = self.remove(place, &real, None, progress);
                     total.bytes += gone.bytes;
                     total.count += gone.files;
                     skipped.extend(gone.skipped);
                     if !all_reached {
-                        why.push(t(
-                            "Mit Adminrechten geht das nicht in den Papierkorb, bitte ohne Adminrechte starten",
-                            "With administrator rights this cannot go into the recycle bin, please start without them",
-                        ));
+                        why.push(not_as_admin());
                     }
                 }
                 Ok(None) => {}
@@ -283,21 +284,99 @@ impl<'a> Work<'a> {
             why.extend(reasons(&skipped));
             why.dedup();
         }
-        let list = |pick: fn(&Text) -> &str| why.iter().map(pick).collect::<Vec<_>>().join("; ");
-        total.open = (!why.is_empty()).then(|| t(&list(|why| &why.de), &list(|why| &why.en)));
+        total.open = joined(&why);
         total
     }
 
+    /// The same for what a person has chosen by hand. It takes the way of everything else here: `places` is asked about
+    /// the path and about the place where it really is, and what goes is decided right before. A folder goes with all in
+    /// it, a file or a link out of the folder it is in.
+    fn clean_chosen(&self, path: &Path, way: Way, progress: &Progress) -> Outcome {
+        let about = match fs::symlink_metadata(path) {
+            Ok(about) => about,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Outcome::default(),
+            Err(e) => return Outcome::stuck(super::failed(&e)),
+        };
+        if let Err(why) = self.places.may_choose(path) {
+            return Outcome::stuck(why);
+        }
+        let (folder, name) = match (path.parent(), path.file_name()) {
+            (Some(folder), Some(name)) if !about.is_dir() => (folder, Some(name)),
+            _ => (path, None),
+        };
+        let place = match Place::open_if(folder, &|_| true) {
+            Ok(place) => place,
+            Err(_) if name.is_some() && is_top(folder) => return self.clean_on_top(path, &about, way),
+            Err(_) => return Outcome::stuck(t("Der Ordner lässt sich nicht öffnen", "The folder cannot be opened")),
+        };
+        let real = name.map_or_else(|| place.real().to_path_buf(), |name| place.real().join(name));
+        if self.elevated && !places::same(path, &real) {
+            return Outcome::stuck(through_a_link());
+        }
+        if let Err(why) = self.places.may_choose(&real) {
+            return Outcome::stuck(why);
+        }
+        let set = FileSet { whole: true, ..FileSet::all(place.real().to_path_buf(), way) };
+        let place = if name.is_some() { place.flat() } else { place };
+        let (gone, all_reached) = self.remove(place, &set, name, progress);
+        let stays = fs::symlink_metadata(path).is_ok();
+        let mut why = Vec::new();
+        if progress.cancelled() {
+            why.extend(stays.then(|| t("Abgebrochen", "Cancelled")));
+        } else {
+            why.extend((!all_reached).then(not_as_admin));
+            why.extend(reasons(&gone.skipped));
+            if why.is_empty() && stays {
+                why.push(t(
+                    "Darin bleibt, was hier nie gelöscht wird, etwa Kennwörter, Schlüssel oder Dateien einer Cloud",
+                    "What is never deleted here stays in it, such as passwords, keys or files of a cloud",
+                ));
+            }
+        }
+        // An empty folder counts too, otherwise nobody would hear that it is gone.
+        let count = (gone.files + gone.links).max(u64::from(!stays));
+        Outcome { bytes: gone.bytes, count, open: joined(&why), backup: None }
+    }
+
+    /// A file right at the top of a drive. `files` holds the folder open while it deletes and never does that with a
+    /// whole drive. Here there is no folder on the way that somebody could exchange, so the path is enough. The recycle
+    /// bin takes files only by way of `files`.
+    fn clean_on_top(&self, path: &Path, about: &fs::Metadata, way: Way) -> Outcome {
+        if way == Way::Bin {
+            return Outcome::stuck(t(
+                "Was direkt auf dem Laufwerk liegt, geht hier nicht in den Papierkorb, nur endgültig weg",
+                "What lies right on the drive cannot go into the recycle bin here, only for good",
+            ));
+        }
+        // Unless it is mounted in a folder
+        let swapped = |folder: &Path| {
+            let real = fs::canonicalize(folder);
+            real.is_ok_and(|real| places::same(folder, &real))
+                && folder.parent().is_none_or(|above| self.closed(above).1)
+        };
+        if self.elevated && !path.parent().is_some_and(swapped) {
+            return Outcome::stuck(through_a_link());
+        }
+        match fs::remove_file(path) {
+            Ok(()) => {
+                Outcome { bytes: if about.is_symlink() { 0 } else { about.len() }, count: 1, ..Outcome::default() }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Outcome::default(),
+            Err(e) => Outcome::stuck(super::failed(&e)),
+        }
+    }
+
     /// Deletes through the open folder. Every file is looked at again right before it goes. `set` comes from
-    /// [`Work::open`]. `false` when files had to stay because of [`Work::reaches`].
-    fn remove(&self, place: Place, set: &FileSet, progress: &Progress) -> (Gone, bool) {
+    /// [`Work::open`]. With `only` nothing but the entry of exactly this name. `false` when files had to stay because of
+    /// [`Work::reaches`].
+    fn remove(&self, place: Place, set: &FileSet, only: Option<&OsStr>, progress: &Progress) -> (Gone, bool) {
         let way = match set.way {
             Way::Bin => files::Way::Bin,
             Way::ForGood => files::Way::ForGood,
         };
         let empty_folders = set.whole || (set.only.is_empty() && set.keep.is_empty());
         // Asked before anything in it changes
-        let itself = set.whole && set.rested(touched(&set.folder), self.now);
+        let itself = set.whole && only.is_none() && set.rested(touched(&set.folder), self.now);
         let all_reached = AtomicBool::new(true);
         let spares = self.spares_copies(set);
 
@@ -306,6 +385,9 @@ impl<'a> Work<'a> {
                 && (self.in_copy(&set.folder, entry.folder)
                     || (entry.is_folder && self.in_copy(&set.folder, &entry.folder.join(entry.name))))
             {
+                return false;
+            }
+            if only.is_some_and(|name| name != entry.name) {
                 return false;
             }
             if entry.is_link {
@@ -342,6 +424,38 @@ impl<'a> Work<'a> {
 /// A working copy of Git, or a worktree of one
 fn is_copy(folder: &Path) -> bool {
     fs::symlink_metadata(folder.join(".git")).is_ok()
+}
+
+/// Several reasons as one sentence. `None` when there is none.
+fn joined(why: &[Text]) -> Option<Text> {
+    let list = |pick: fn(&Text) -> &str| why.iter().map(pick).collect::<Vec<_>>().join("; ");
+    (!why.is_empty()).then(|| t(&list(|why| &why.de), &list(|why| &why.en)))
+}
+
+fn not_as_admin() -> Text {
+    t(
+        "Mit Adminrechten geht das nicht in den Papierkorb, bitte ohne Adminrechte starten",
+        "With administrator rights this cannot go into the recycle bin, please start without them",
+    )
+}
+
+fn through_a_link() -> Text {
+    t("Der Weg zum Ordner führt über eine Verknüpfung", "The way to the folder leads through a link")
+}
+
+/// Is this the top of a drive, or of one that is mounted there?
+fn is_top(folder: &Path) -> bool {
+    let Some(above) = folder.parent() else { return true };
+    #[cfg(unix)]
+    {
+        let drive = |path: &Path| fs::metadata(path).map(|about| std::os::unix::fs::MetadataExt::dev(&about)).ok();
+        drive(folder) != drive(above)
+    }
+    #[cfg(windows)]
+    {
+        let _ = above;
+        false
+    }
 }
 
 /// Keeps count of files with several names (hard links). Their bytes are free once the last name is gone, and some names
@@ -583,6 +697,48 @@ mod tests {
         options.open(path).unwrap().set_modified(new).unwrap();
     }
 
+    /// Chosen by hand: read-only files go, of a link only the link, and with administrator rights nothing by way of one.
+    #[test]
+    fn of_a_chosen_link_only_the_link_goes() {
+        let (dir, root) = tree();
+        let other = root.with_file_name("other");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("precious"), b"1").unwrap();
+        point_at(&root.join("sub").join("link"), &other);
+        point_at(&root.join("link"), &other);
+        let mut rights = fs::metadata(root.join("sub/c.log")).unwrap().permissions();
+        rights.set_readonly(true);
+        fs::set_permissions(root.join("sub/c.log"), rights).unwrap();
+        let places = Places::of(Asked::default());
+        let choose = |path: &Path, elevated| {
+            Work::new(&places, elevated, now()).clean_chosen(path, Way::ForGood, &Progress::new())
+        };
+        assert!(choose(&root.join("link").join("precious"), true).open.is_some());
+        assert!(other.join("precious").exists());
+        for (name, bytes, count) in [("link", 0, 1), ("sub", 120, 3), ("a.log", 10, 1), ("gone", 0, 0)] {
+            let outcome = choose(&root.join(name), false);
+            assert_eq!((outcome.bytes, outcome.count, outcome.open), (bytes, count, None), "{name}");
+            assert!(fs::symlink_metadata(root.join(name)).is_err(), "{name}");
+        }
+        assert!(other.join("precious").exists() && root.join("b.txt").exists());
+        let cancelled = Progress::new();
+        cancelled.cancel();
+        let work = Work::new(&places, false, now());
+        assert!(work.clean_chosen(&root.join("b.txt"), Way::ForGood, &cancelled).open.is_some());
+
+        // Right at the top of a drive there is no folder to hold open. The same call works anywhere.
+        let file = root.join("b.txt");
+        let mut rights = fs::metadata(&file).unwrap().permissions();
+        rights.set_readonly(true);
+        fs::set_permissions(&file, rights).unwrap();
+        let about = fs::symlink_metadata(&file).unwrap();
+        assert!(work.clean_on_top(&file, &about, Way::Bin).open.is_some() && file.exists());
+        let gone = work.clean_on_top(&file, &about, Way::ForGood);
+        assert_eq!((gone.bytes, gone.count, gone.open), (20, 1, None));
+        assert!(is_top(Path::new(if cfg!(windows) { "C:\\" } else { "/" })) && !is_top(&root));
+        drop(dir);
+    }
+
     fn measure_in(places: &Places, elevated: bool, sets: Vec<FileSet>) -> Measured {
         Work::new(places, elevated, now()).measure_all(sets, &AtomicBool::new(false))
     }
@@ -715,6 +871,9 @@ mod tests {
         // A rule may also name the copy itself. Anywhere else such a folder is what the rule says it is.
         assert_eq!(measure_in(&places, false, vec![all(&root.join("main"))]).count, 0);
         assert_eq!(measure_in(&Places::default(), false, vec![all(&root.join("main"))]).count, 2);
+        // And whoever chooses it by hand means it.
+        let chosen = Work::new(&places, false, now()).clean_chosen(&root.join("main"), Way::ForGood, &Progress::new());
+        assert!(chosen.open.is_none() && !root.join("main").exists());
     }
 
     #[test]
@@ -807,6 +966,18 @@ mod tests {
         let gone = clean_in(&places, elevated, &[set], &Progress::new());
         assert_eq!((gone.count, gone.bytes, gone.open), (1, 5, None));
         assert!(!root.join("a.log").exists());
+
+        // The same by hand: a folder with all in it, and a single file.
+        for name in ["go/deep/b", "go/c", "one"] {
+            fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            fs::write(root.join(name), b"123").unwrap();
+        }
+        let work = Work::new(&places, elevated, now());
+        for (name, count) in [("go", 2), ("one", 1)] {
+            let gone = work.clean_chosen(&root.join(name), Way::Bin, &Progress::new());
+            assert_eq!((gone.count, gone.open), (count, None), "{name}");
+            assert!(!root.join(name).exists(), "{name}");
+        }
     }
 
     #[test]

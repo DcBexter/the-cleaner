@@ -24,6 +24,7 @@ pub mod run;
 pub mod scan;
 pub mod schedule;
 pub mod settings;
+pub mod space;
 pub mod speed;
 pub mod stop;
 pub mod sweep;

@@ -5,6 +5,7 @@ use cleaner_core::finding::Part;
 use cleaner_core::schedule::Every;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use rust_bausteine::space::Action;
 
 #[path = "../../tests/pictures/mod.rs"]
 mod pictures;
@@ -23,6 +24,10 @@ fn settle(tui: &mut Tui) {
         assert!(std::time::Instant::now() < end, "it never ends");
         std::thread::sleep(Duration::from_millis(1));
         tui.collect();
+        if tui.tab == Tab::Space {
+            // its view takes in what is new when it is drawn
+            screen(tui, 80, 24);
+        }
     }
 }
 
@@ -54,6 +59,7 @@ fn press(tui: &mut Tui, keys: &str) {
             '↓' => KeyCode::Down.into(),
             '→' => KeyCode::Right.into(),
             '←' => KeyCode::Left.into(),
+            '⌦' => KeyEvent::new(KeyCode::Delete, KeyModifiers::SHIFT),
             other => KeyCode::Char(other).into(),
         });
         settle(tui);
@@ -72,15 +78,20 @@ fn pictures_of_every_part() {
     pictures::check("clean-question", &small(&mut tui));
     press(&mut tui, "y");
     pictures::check("clean-result", &small(&mut tui));
-    press(&mut tui, "\x1b2");
-    pictures::check("programs", &small(&mut tui));
+    press(&mut tui, "\x1b2\n");
+    // the invented drive has the folders of this system, so there is only one picture
+    if cfg!(windows) {
+        pictures::check("space", &small(&mut tui));
+    }
     press(&mut tui, "3");
+    pictures::check("programs", &small(&mut tui));
+    press(&mut tui, "4");
     pictures::check("background", &small(&mut tui));
     press(&mut tui, "f");
     pictures::check("background-advised", &small(&mut tui));
-    press(&mut tui, "4");
-    pictures::check("speed", &small(&mut tui));
     press(&mut tui, "5");
+    pictures::check("speed", &small(&mut tui));
+    press(&mut tui, "6");
     pictures::check("history", &small(&mut tui));
     press(&mut tui, "s");
     pictures::check("settings", &small(&mut tui));
@@ -207,7 +218,7 @@ fn settings_can_be_changed() {
 #[test]
 fn a_program_goes_and_its_leftovers_after_another_question() {
     let mut tui = sample();
-    press(&mut tui, "2/sternenflotte\n\n");
+    press(&mut tui, "3/sternenflotte\n\n");
     let ask = small(&mut tui);
     assert!(ask.contains("Sternenflotte") && ask.contains("Deinstallationsprogramm"), "{ask}");
     // First the result, the next question waits behind it.
@@ -227,22 +238,78 @@ fn a_program_goes_and_its_leftovers_after_another_question() {
 #[test]
 fn background_speed_and_history_do_what_they_say() {
     let mut tui = sample();
-    press(&mut tui, "3/schnellstart\n ");
+    press(&mut tui, "4/schnellstart\n ");
     assert!(small(&mut tui).contains("abschalten?"));
     press(&mut tui, "y");
     assert!(small(&mut tui).contains("Federleicht PDF Schnellstart ist aus."));
     press(&mut tui, "\x1b/anmeldung\n ");
     assert!(tui.ask.is_none() && tui.bad, "locked");
     // a card leads to the part that helps
-    press(&mut tui, "4↓\n");
+    press(&mut tui, "5↓\n");
     assert_eq!(tui.tab, Tab::Background);
-    press(&mut tui, "5");
+    press(&mut tui, "6");
     let at = tui.runs.iter().position(|run| run.undoable > 0).unwrap();
     press(&mut tui, &"↓".repeat(at));
     press(&mut tui, "\n");
     assert!(small(&mut tui).contains("Diesen Lauf zurückholen?"));
     press(&mut tui, "y");
     assert!(small(&mut tui).contains("Zurückgeholt:"));
+}
+
+/// From a finding to its folder, and what is chosen there goes after a question. The sign leads back to the finding.
+#[test]
+fn a_folder_is_shown_deleted_and_leads_back_to_its_finding() {
+    let mut tui = sample();
+    press(&mut tui, "/wetterstation\n↓o");
+    assert_eq!(tui.tab, Tab::Space);
+    let picture = small(&mut tui);
+    assert!(
+        picture.contains("target") && picture.contains("[6,5 GB]") && picture.contains("wetterstation"),
+        "{picture}"
+    );
+    press(&mut tui, "m");
+    assert!(tui.tab == Tab::Clean && tui.list().query.is_empty());
+    assert!(small(&mut tui).contains("► [x] wetterstation (Rust)"));
+
+    press(&mut tui, "2⌦");
+    let ask = small(&mut tui);
+    assert!(ask.contains("Endgültig löschen?") && ask.contains("target"), "{ask}");
+    let tree = tui.space.view.session.tree().unwrap().clone();
+    let target = tree.find(&[cleaner_core::demo::path("Projekte/wetterstation/target")])[0].unwrap();
+    let (all, goes) = (tree.node(0).files, tree.node(target).files);
+    drop(tree);
+    press(&mut tui, "\n");
+    assert!(tui.job.is_none() && !small(&mut tui).contains("Endgültig löschen?"), "Enter is no yes here");
+    press(&mut tui, "⌦j");
+    assert!(small(&mut tui).contains("gelöscht."));
+    assert_eq!(tui.space.view.session.tree().unwrap().node(0).files, all - goes);
+    // what everything else stands on stays, and the reason is there
+    press(&mut tui, "\x1b\x1b\x1b\x1b\x1b");
+    press(&mut tui, "\n⌦");
+    let why = small(&mut tui);
+    assert!(why.contains("Bleibt besser stehen") && why.contains("Das System oder viele Programme"), "{why}");
+}
+
+#[test]
+fn a_folder_can_be_typed_and_a_crash_never_says_that_something_is_gone() {
+    let mut tui = sample();
+    press(&mut tui, "2gD:q\x1b");
+    assert!(!tui.quit && tui.space.folder.is_none());
+    press(&mut tui, "gx\n");
+    assert!(tui.space.view.session.tree().is_some());
+    press(&mut tui, "/ubuntu\n⌦");
+    let files = tui.space.view.session.tree().unwrap().node(0).files;
+    let paths = match tui.space.view.session.answer(true) {
+        Some(Action::Delete { paths, .. }) => paths,
+        other => panic!("{other:?}"),
+    };
+    let findings = tui.world.chosen(&paths, rust_bausteine::files::Way::ForGood);
+    let crash = Stream::<Report>::once(|_| panic!("on purpose"));
+    tui.job = Some(Job { then: Then::Chosen(paths, findings), stream: crash, total: 1 });
+    settle(&mut tui);
+    let picture = small(&mut tui);
+    assert!(picture.contains("mittendrin abgebrochen"), "{picture}");
+    assert_eq!(tui.space.view.session.tree().unwrap().node(0).files, files);
 }
 
 #[test]
@@ -282,7 +349,7 @@ fn keys_from_before_a_question_do_not_answer_it() {
     press(&mut tui, "\x1b");
 
     // The package manager needs a moment, and somebody has begun to search.
-    press(&mut tui, "2/");
+    press(&mut tui, "3/");
     let (program, finding) = (tui.programs[0].clone(), tui.found[0].finding.clone());
     tui.ask_removal(program, Some(finding));
     press(&mut tui, "yy");
@@ -388,7 +455,7 @@ fn without_the_settings_nothing_is_ticked_and_nothing_is_saved_by_the_way() {
 /// From one character to a large screen, nothing may crash, and what is chosen is always on it.
 #[test]
 fn every_size_works() {
-    for tab in "12345s?".chars() {
+    for tab in "123456s?".chars() {
         let mut tui = sample();
         press(&mut tui, &tab.to_string());
         for (width, height) in [(1, 1), (2, 2), (10, 3), (20, 8), (40, 12), (79, 23), (80, 24), (250, 80)] {
@@ -400,7 +467,7 @@ fn every_size_works() {
         }
     }
     let mut tui = sample();
-    press(&mut tui, "3");
+    press(&mut tui, "4");
     for _ in 0..tui.items.len() {
         press(&mut tui, "↓");
         assert!(small(&mut tui).contains('►'));
@@ -421,7 +488,7 @@ fn without_colours_and_signs_nothing_is_lost() {
     let picture = small(&mut tui);
     assert!(picture.contains("> [x]") && picture.contains("[1 Aufraumen]"), "{picture}");
     press(&mut tui, "?");
-    assert!(small(&mut tui).contains("^ v PgUp") && small(&mut tui).contains("1 - 5"));
+    assert!(small(&mut tui).contains("^ v PgUp") && small(&mut tui).contains("1 - 6"));
 }
 
 #[test]

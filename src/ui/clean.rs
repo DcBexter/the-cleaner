@@ -277,6 +277,19 @@ impl View {
         self.current = at.and_then(|at| self.shown.get(at.min(self.shown.len().saturating_sub(1)))).copied();
     }
 
+    pub fn findings(&self) -> impl Iterator<Item = &Finding> + Clone {
+        self.lines.iter().map(|line| &line.finding)
+    }
+
+    /// Shows this finding, whatever is filtered or folded.
+    pub fn go_to(&mut self, id: &str) {
+        let Some(at) = self.lines.iter().position(|line| line.finding.id == id) else { return };
+        self.query.clear();
+        self.filter = None;
+        self.folded.remove(&Group::of(&self.lines[at]));
+        (self.current, self.stale, self.reveal) = (Some(Row::Line(at)), true, true);
+    }
+
     /// For pictures: a choice that leads to the question, or one that leads straight to the result.
     pub fn pick_for_picture(&mut self, ask: bool) {
         let more = ["project:rust:schachuhr", "own:gradle-cache", "own:old-installers", "browser:chrome:history"];
@@ -795,11 +808,18 @@ impl View {
                 acts.push(Act::Ignore(finding.id.clone(), get(&finding.title).to_owned()));
             }
             let place = place(finding);
+            let folder = env.world().folder_of(finding);
             ui.add_enabled_ui(place.is_some() && !env.demo, |ui| {
                 if look::button(ui, t("Ordner öffnen", "Open folder")).clicked() {
                     acts.extend(place.map(Act::Folder));
                 }
             });
+            if let Some(folder) = folder {
+                let text = t("Im Speicherplatz zeigen", "Show in disk space");
+                if look::icon_button(ui, icon::CHART_PIE_SLICE, text).clicked() {
+                    acts.push(Act::ShowSpace(folder));
+                }
+            }
         });
         let half = (ui.available_width() * 0.54).floor();
         ui.horizontal_top(|ui| {

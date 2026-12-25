@@ -6,6 +6,7 @@
 use crate::context;
 use crate::finding::{FileSet, Way};
 use crate::sweep;
+use crate::text::{Text, t};
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -189,6 +190,45 @@ const WINDIR_ENDINGS: &[&str] = &[".log", ".dmp", ".etl", ".tmp", ".bak", ".old"
 
 /// At the top of every drive: restore points, the start of Windows, and what it needs to repair itself.
 const TOP_OF_DRIVE: &[&str] = &["system volume information", "recovery", "boot", "efi"];
+
+/// What the system manages itself, and nobody chooses by hand either. On Windows at the top of any drive, together with
+/// [`TOP_OF_DRIVE`] and all names that begin with `$`.
+const MANAGED: &[&str] = if cfg!(windows) {
+    &[
+        "pagefile.sys",
+        "swapfile.sys",
+        "hiberfil.sys",
+        "dumpstack.log",
+        "dumpstack.log.tmp",
+        "bootmgr",
+        "bootnxt",
+        "bootsect.bak",
+        "config.msi",
+        "documents and settings",
+    ]
+} else {
+    &[
+        "/efi",
+        "/nix",
+        "/run",
+        "/snap",
+        "/swapfile",
+        "/swap.img",
+        "/vmlinuz",
+        "/vmlinuz.old",
+        "/initrd.img",
+        "/initrd.img.old",
+        "/var/lib/apt",
+        "/var/lib/containerd",
+        "/var/lib/containers",
+        "/var/lib/docker",
+        "/var/lib/dpkg",
+        "/var/lib/flatpak",
+        "/var/lib/pacman",
+        "/var/lib/rpm",
+        "/var/lib/snapd",
+    ]
+};
 
 /// The short list below /usr and /etc: Node versions that the tool `n` put there itself. The rest belongs to packages.
 #[cfg(unix)]
@@ -418,6 +458,76 @@ impl Places {
         Some(set)
     }
 
+    /// May a person choose this file or folder by hand, to delete it with all that is in it? Much more than a rule may
+    /// take: single things in Documents or Downloads belong to whoever sits there. Never a whole drive, the system, what
+    /// is installed, keys, or a folder that many share or that is above one of these. The reason is for that person.
+    pub(crate) fn may_choose(&self, path: &Path) -> Result<(), Text> {
+        let key = norm(path);
+        let unclear = !path.is_absolute() || path.components().any(|part| part == Component::ParentDir);
+        if unclear || path.parent().is_none() || key.is_empty() || key.ends_with(':') {
+            return Err(t("Ein ganzes Laufwerk lässt sich hier nicht löschen", "A whole drive cannot be deleted here"));
+        }
+        let below = |list: &[String]| list.iter().any(|place| is_in(&key, place));
+        let (above, name) = key.rsplit_once('/').unwrap_or(("", &key));
+        let of_user = self.in_profile(&key);
+        let is_managed = if cfg!(windows) {
+            let mut parts = key.split('/');
+            let first =
+                parts.next().filter(|drive| drive.ends_with(':')).and_then(|_| parts.next()).unwrap_or_default();
+            first.starts_with('$') || TOP_OF_DRIVE.contains(&first) || MANAGED.contains(&first)
+        } else {
+            MANAGED.iter().any(|place| is_in(&key, place))
+        };
+        if is_managed || of_user.is_some_and(|rest| rest.starts_with("ntuser.")) {
+            return Err(t("Das verwaltet das System selbst", "The system manages this itself"));
+        }
+        // What may be emptied there may go, but not the folder itself.
+        let open = below(&self.open) && !self.open.contains(&key);
+        if below(&self.system) && !open {
+            return Err(t("Das braucht das System", "The system needs this"));
+        }
+        let is_login = |rest: &str| self.logins.iter().any(|login| login == rest);
+        let last = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
+        let moved_login =
+            || self.exact.iter().any(|e| e == above) && self.logins.iter().any(|login| last(login) == last(above));
+        if is_secret(name)
+            || of_user.is_some_and(|rest| self.secrets.iter().any(|secret| is_in(rest, secret)))
+            || self.in_profile(above).is_some_and(is_login)
+            || moved_login()
+        {
+            return Err(t("Das sind Kennwörter, Schlüssel oder Anmeldungen", "These are passwords, keys or logins"));
+        }
+        if below(&self.programs) && self.level(path) != Level::Free && !self.programs.contains(&key) {
+            return Err(t(
+                "Das gehört zu einem Programm. Unter „Programme“ lässt es sich entfernen",
+                "This belongs to a program. It can be removed under “Programs”",
+            ));
+        }
+        let all = [
+            &self.home,
+            &self.users,
+            &self.exact,
+            &self.libraries,
+            &self.programs,
+            &self.system,
+            &self.temp,
+            &self.open,
+        ];
+        let holds = all.into_iter().flatten().any(|place| is_in(place, &key));
+        // The profile of somebody else, their libraries, and what holds their keys
+        let of_others = of_user.is_some_and(|rest| {
+            let secrets = self.secrets.iter().chain(&self.logins).any(|place| is_in(place, rest));
+            rest.is_empty() || (!rest.contains('/') && self.names_library(rest)) || secrets
+        });
+        if holds || of_others {
+            return Err(t(
+                "Das System oder viele Programme brauchen diesen Ordner. Was darin liegt, lässt sich einzeln auswählen",
+                "The system or many programs need this folder. What is in it can be chosen one by one",
+            ));
+        }
+        Ok(())
+    }
+
     /// Below the folder programs are installed in, and in no library
     fn is_of_a_program(&self, folder: &Path) -> bool {
         let key = norm(folder);
@@ -494,6 +604,11 @@ pub(crate) fn same(named: &Path, real: &Path) -> bool {
 /// them, and everything above any of these.
 pub fn protected(real: &Path) -> bool {
     now().protected(real)
+}
+
+/// May a person choose this by hand? See [`Places::may_choose`].
+pub fn may_choose(real: &Path) -> Result<(), Text> {
+    now().may_choose(real)
 }
 
 /// Is this a folder many programs share, such as the profile, `AppData` or the one programs are installed in? What lies
@@ -1033,6 +1148,83 @@ mod tests {
         assert!(places.protected(&other("users/me/Documents/x")), "the old folder too");
         assert!(!places.protected(&other("users/me/cache")), "naming the profile as a library protects nothing more");
         assert!(places.protected(&other("mounted")) && !places.protected(&other("mounted/x")));
+    }
+
+    /// By hand more goes than by a rule, but never what everything else stands on.
+    #[test]
+    fn what_a_person_may_choose() {
+        let places = Places::of(Asked {
+            home: Some(other("users/me")),
+            users: vec![other("users")],
+            exact: vec![other("users/me/.config"), other("data")],
+            libraries: vec![other("My Files/Documents")],
+            programs: vec![other("programs")],
+            system: vec![other("system")],
+            open: vec![other("system/temp")],
+            temp: vec![other("system/temp")],
+            mounts: vec![other("mounted")],
+            ..Asked::default()
+        });
+        let may = |name: &str| places.may_choose(&other(name)).is_ok();
+        for name in [
+            "x.iso",
+            "games",
+            "My Files/Documents/old.pdf",
+            "My Files/Documents/2019",
+            "My Files/Other",
+            "users/me/Downloads/setup.exe",
+            "users/me/Pictures/2019/a.jpg",
+            "users/me/.config/tool",
+            "users/me/.aws/sso/cache",
+            "users/me/project/target",
+            "data/tool",
+            "system/temp/x",
+            "programs/tool/logs/a.txt",
+            "mounted/x",
+        ] {
+            assert!(may(name), "{name}: {:?}", places.may_choose(&other(name)));
+        }
+        for name in [
+            "",
+            "users",
+            "users/me",
+            "users/you",
+            "users/me/Downloads",
+            "users/you/Pictures",
+            "users/me/OneDrive - Company",
+            "users/me/.config",
+            "My Files",
+            "My Files/Documents",
+            "data",
+            "programs",
+            "programs/tool",
+            "programs/tool/tool.exe",
+            "system",
+            "system/x",
+            "system/temp",
+            "mounted",
+            "users/me/.ssh",
+            "users/me/.ssh/known_hosts",
+            "users/me/.aws/credentials",
+            "users/me/keys.kdbx",
+            "users/me/ntuser.dat",
+            "x/../y",
+        ] {
+            assert!(!may(name), "{name}");
+        }
+        assert!(places.may_choose(Path::new("relative")).is_err());
+        for name in
+            if cfg!(windows) { ["C:/pagefile.sys", "D:/$RECYCLE.BIN/x"] } else { ["/swapfile", "/var/lib/dpkg/x"] }
+        {
+            assert!(places.may_choose(Path::new(name)).is_err(), "{name}");
+        }
+        // and with what this computer says
+        assert!(may_choose(&home()).is_err() && may_choose(home().parent().unwrap()).is_err());
+        assert!(may_choose(&home().join("Documents")).is_err());
+        assert!(may_choose(&home().join("Documents").join("x")).is_ok());
+        let system =
+            if cfg!(windows) { from_system("WINDIR").unwrap().join("explorer.exe") } else { "/usr/bin/env".into() };
+        assert!(may_choose(&system).is_err());
     }
 
     #[test]

@@ -66,10 +66,14 @@ fn the_json_is_as_documented() {
             let command = line.split('`').nth(1).unwrap().strip_prefix("the-cleaner-cli ").unwrap();
             let args: Vec<&str> = command.split(' ').chain(["--demo"]).collect();
             let example: Value = serde_json::from_str(part[1].split("```").next().unwrap()).unwrap();
-            is_beginning(&example, &json(&args), &format!("{file}: {command}"));
             checked += 1;
+            // The folder in the example is written as on Windows, and the invented drives are others on Linux.
+            if args[0] == "space" && !cfg!(windows) {
+                continue;
+            }
+            is_beginning(&example, &json(&args), &format!("{file}: {command}"));
         }
-        assert_eq!(checked, 9, "{file}");
+        assert_eq!(checked, 11, "{file}");
     }
 }
 
@@ -400,7 +404,7 @@ impl Drop for Screen {
 fn the_view_leaves_the_terminal_as_it_was() {
     let mut view = Screen::shell(&format!("'{CLI}' --demo"));
     view.wait_for("Clean up");
-    view.press("3");
+    view.press("4");
     view.wait_for("start by themselves");
     view.press("q");
     let out = view.left();
@@ -597,7 +601,7 @@ fn system_the_view_works_in_tmux() {
     tmux(&["new-session", "-d", "-x", "80", "-y", "24", &line]);
     let shown = wait_for("Chrome: Cache");
     assert!(shown.starts_with('┌') && shown.lines().count() == 24 && shown.contains("► [-] Safe"), "{shown}");
-    tmux(&["send-keys", "3"]);
+    tmux(&["send-keys", "4"]);
     wait_for("start by themselves");
     tmux(&["resize-window", "-x", "100", "-y", "30"]);
     for _ in 0..100 {
@@ -648,7 +652,7 @@ fn system_the_view_works_over_ssh() {
     };
     let mut view = connect("echo \"end $?\"; stty -a");
     view.wait_for("Clean up");
-    view.press("3");
+    view.press("4");
     view.wait_for("start by themselves");
     view.press("q");
     assert!(view.left().contains("end 0"));

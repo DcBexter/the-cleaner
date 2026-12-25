@@ -406,6 +406,24 @@ pub fn reading(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
     }
 }
 
+/// At the end of what can be scrolled: brings into sight what the keyboard has just come to. Boxes, choices and links do
+/// not do that by themselves, and nobody wants to switch something unseen.
+pub fn follow_focus(ui: &mut Ui, name: &str) {
+    let id = Id::unique(("focus", name));
+    let focused = ui.memory(|memory| memory.focused());
+    let before = ui.data(|data| data.get_temp::<Option<Id>>(id)).flatten();
+    if focused == before {
+        return;
+    }
+    ui.data_mut(|data| data.insert_temp(id, focused));
+    if let Some(r) = focused.and_then(|id| ui.ctx().read_response(id)).filter(|r| r.layer_id == ui.layer_id()) {
+        // what is at the top of the page is in the bar above it
+        if ui.min_rect().contains_rect(r.rect) {
+            ui.scroll_to_rect(r.rect.expand(step::S), None);
+        }
+    }
+}
+
 /// The first line of an explanation: what it is about, and the buttons at the right. They come from the right to the
 /// left.
 pub fn headline(ui: &mut Ui, text: &str, buttons: impl FnOnce(&mut Ui)) {

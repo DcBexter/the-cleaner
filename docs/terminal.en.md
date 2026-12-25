@@ -2,12 +2,13 @@
 
 [Deutsch](terminal.md)
 
-`the-cleaner-cli` without a command opens the view: clean up, programs, background, speed and history, operated with keys. `?` shows them all. It also works over SSH and in tmux, from 80 × 24 characters, and without colours with `NO_COLOR=1`. On Windows `the-cleaner` is enough after the installation.
+`the-cleaner-cli` without a command opens the view: clean up, disk space, programs, background, speed and history, operated with keys. `?` shows them. It also works over SSH and in tmux, from 80 × 24 characters, and without colours with `NO_COLOR=1`. On Windows `the-cleaner` is enough after the installation.
 
 ```
 the-cleaner-cli scan                  search for everything and list it, changes nothing
 the-cleaner-cli clean                 clean up what is ticked, after a question
 the-cleaner-cli clean --only ID       only this finding, traces and touchy ones too
+the-cleaner-cli space D: -n 5         the five largest folders and files on D:
 the-cleaner-cli programs remove ID
 the-cleaner-cli background off ID
 the-cleaner-cli history undo RUN
@@ -30,6 +31,12 @@ When something needs administrator rights, the system asks for them. Without a t
 When the settings are damaged or cannot be read, nobody knows what you have unticked. Then `clean` and `programs remove` change nothing and end with 1. Repair or delete the file that is named, or say with `--only` what is to go.
 
 Ctrl+C, `kill` or the end of the connection stop cleaning up after the current step. What is gone by then is in the output and in the history. A second Ctrl+C ends it at once.
+
+## Disk space
+
+`space` without a folder lists the drives, with a folder the largest in it. `--files` takes the largest files of all folders below, `--duplicates` files of 1 MB and more with the same content. `-n` says how many lines there will be, otherwise 20. The command only reads.
+
+Deleting works in the view: `Del` into the recycle bin, `Shift+Del` for good, both after a question. What cannot be chosen are whole drives, the system, installed programs, the profile and your own libraries themselves, and everything with passwords, keys or files of a cloud. The reason is given. `[ ]` in front of a folder says what in it can go without a worry, `m` leads to the finding and `o` from the finding to the folder.
 
 ## Exit code
 
@@ -193,6 +200,60 @@ With `--json` every command answers with one JSON document on the standard outpu
 ```
 
 `leftovers` is what was left over. With `--leftovers` it goes in the same call and is then also in `done` or `open`. That works only in this call: afterwards the program is no longer in the list, and nobody can tell what belonged to it.
+
+`the-cleaner-cli space C:\Users\Alex\Downloads --json`
+
+```json
+{
+  "bytes": 11386486784,
+  "entries": [
+    {
+      "bytes": 6186598400,
+      "files": 0,
+      "kind": "file",
+      "modified": 1784023200,
+      "path": "C:\\Users\\Alex\\Downloads\\ubuntu-26.04-desktop-amd64.iso"
+    }
+  ],
+  "files": 6,
+  "folders": 0,
+  "format": 1,
+  "more": {
+    "bytes": 0,
+    "count": 0
+  },
+  "path": "C:\\Users\\Alex\\Downloads"
+}
+```
+
+`kind`: `folder`, `file`, `link`. `bytes` is the space taken up, `more` counts what goes beyond `-n`. `modified` is `null` when the time is unknown. `--files` has the same form.
+
+`the-cleaner-cli space C:\Users\Alex\Downloads --duplicates --json`
+
+```json
+{
+  "bytes": 11386486784,
+  "files": 6,
+  "folders": 0,
+  "format": 1,
+  "groups": [
+    {
+      "bytes": 2202009600,
+      "paths": [
+        "C:\\Users\\Alex\\Downloads\\Fotos von Oma.zip"
+      ],
+      "spare": 2202009600
+    }
+  ],
+  "more": {
+    "bytes": 0,
+    "count": 0
+  },
+  "path": "C:\\Users\\Alex\\Downloads"
+}
+```
+
+`bytes` of a group is the size of one file, `spare` what becomes free when one of them stays. `space --json` without a folder answers with `drives`: `path`, `label`, `system`, `total`, `free` and `local`.
 
 `the-cleaner-cli programs --json`
 

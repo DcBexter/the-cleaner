@@ -149,12 +149,16 @@ impl Ask {
         let p = pal(ui);
         const HIGH: f32 = 46.0;
         let choose = self.ticks.is_some();
-        let area = egui::ScrollArea::vertical().max_height(6.0 * HIGH).auto_shrink([false, true]);
-        area.show_rows(ui, HIGH, self.listed.len(), |ui, range| {
-            for &at in &self.listed[range] {
+        let rows = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing.y = step::XS;
+            for &at in &self.listed {
                 let finding = &self.findings[at];
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(ui.available_width() - step::M, HIGH), egui::Sense::hover());
+                // A box that is not there cannot be reached with the Tab key. Of the rest there can be thousands.
+                if !choose && !ui.is_rect_visible(rect) {
+                    continue;
+                }
                 let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(at));
                 row.horizontal_centered(|ui| {
                     if let Some(ticks) = &mut self.ticks {
@@ -189,6 +193,15 @@ impl Ask {
                         });
                     });
                 });
+            }
+            parts::follow_focus(ui, "question");
+        };
+        let high = self.listed.len().min(6) as f32 * (HIGH + step::XS);
+        ui.allocate_ui(egui::vec2(ui.available_width(), high), |ui| {
+            if choose {
+                egui::ScrollArea::vertical().max_height(high).auto_shrink([false, true]).show(ui, rows);
+            } else {
+                parts::reading(ui, "question", rows);
             }
         });
     }

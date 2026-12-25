@@ -9,12 +9,13 @@ mod options;
 mod parts;
 mod programs;
 pub mod say;
+mod space;
 mod speed;
 #[cfg(test)]
 mod tests;
 mod work;
 
-use crate::world::World;
+use crate::world::{self, World};
 use crate::{PROGRAM, fetch};
 use cleaner_core::background::Item;
 use cleaner_core::finding::{Finding, Report, WayBack};
@@ -25,7 +26,9 @@ use cleaner_core::settings::{Problem, Settings};
 use cleaner_core::text::Text;
 use dialogs::{Ask, Dialog, Note};
 use eframe::egui::{self, Frame, Key, Margin, Modifiers, Panel, Ui};
+use rust_bausteine::files::Way;
 use rust_bausteine::look::{self, icon, pal, step};
+use rust_bausteine::space_window;
 use rust_bausteine::update::{self, Event, Updater};
 use say::{Clock, get, t};
 use serde::{Deserialize, Serialize};
@@ -37,6 +40,7 @@ use work::{About, Change, Freed, Leftovers, Saver, Stream};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Clean,
+    Space,
     Programs,
     Background,
     Speed,
@@ -44,12 +48,13 @@ pub enum Tab {
     Settings,
 }
 
-const TABS: [Tab; 5] = [Tab::Clean, Tab::Programs, Tab::Background, Tab::Speed, Tab::History];
+const TABS: [Tab; 6] = [Tab::Clean, Tab::Space, Tab::Programs, Tab::Background, Tab::Speed, Tab::History];
 
 impl Tab {
     fn name(self) -> &'static str {
         match self {
             Self::Clean => t("Aufräumen", "Clean"),
+            Self::Space => t("Speicherplatz", "Disk space"),
             Self::Programs => t("Programme", "Programs"),
             Self::Background => t("Hintergrund", "Background"),
             Self::Speed => t("Tempo", "Speed"),
@@ -62,6 +67,7 @@ impl Tab {
     pub fn from_name(name: &str) -> Option<Self> {
         Some(match name {
             "clean" => Self::Clean,
+            "space" => Self::Space,
             "programs" => Self::Programs,
             "background" => Self::Background,
             "speed" => Self::Speed,
@@ -84,7 +90,18 @@ enum Act {
     Ignore(String, String),
     Suggest(String),
     Folder(PathBuf),
+    /// With the program for it
+    Open(PathBuf),
+    /// In the file manager
+    Reveal(PathBuf),
     OpenBin,
+    /// In the view of the disk space
+    ShowSpace(PathBuf),
+    /// The finding of this ID in the list
+    ShowFinding(String),
+    PickFolder,
+    /// What was chosen by hand, after the question about it
+    DeleteChosen(Vec<PathBuf>, Way),
     SystemSettings(&'static str),
     Go(Tab),
     Remove(Program),
@@ -116,6 +133,8 @@ enum Doing {
     Fix(String),
     Remove(Program),
     Leftovers,
+    /// What was chosen by hand in the view of the disk space
+    Chosen(Vec<PathBuf>),
     /// The entries by ID, and whether they shall be on
     Switch(HashMap<String, bool>),
     Undo {
@@ -155,6 +174,12 @@ struct Env<'a> {
     cleaning: Option<Cleaning>,
 }
 
+impl Env<'_> {
+    fn world(&self) -> World {
+        if self.demo { World::Sample } else { World::Real }
+    }
+}
+
 /// How far the cleaning is.
 struct Cleaning {
     /// Bytes
@@ -184,6 +209,8 @@ struct Look {
     theme: String,
     /// The names of the hidden suggestions by ID, because nobody knows an ID
     hidden: BTreeMap<String, String>,
+    /// What the view of the disk space shows
+    space: space_window::Settings,
 }
 
 /// How the window starts, from the command line.
@@ -214,6 +241,7 @@ pub struct App {
     logo: egui::TextureHandle,
     tab: Tab,
     clean: clean::View,
+    space: space::View,
     programs: programs::View,
     background: background::View,
     speed: speed::View,
@@ -344,6 +372,7 @@ impl App {
             logo: ctx.load_texture("logo", logo, egui::TextureOptions::LINEAR),
             tab: Tab::Clean,
             clean: clean::View::new(),
+            space: space::View::new(),
             programs: programs::View::new(),
             background: background::View::new(),
             speed: speed::View::new(),
@@ -438,6 +467,7 @@ impl App {
         self.tab = tab;
         let world = self.world();
         match tab {
+            Tab::Space => _ = self.space.open(ctx, world, &self.look.space),
             Tab::Programs if !self.programs.asked() => self.programs.begin(work::installed(ctx, world)),
             Tab::Background if !self.background.asked() => self.background.begin(work::background(ctx, world)),
             Tab::Speed if !self.speed.asked() => self.speed.begin(work::speed(ctx, world)),
@@ -452,6 +482,7 @@ impl App {
         let world = self.world();
         match self.tab {
             Tab::Clean => self.search(ctx),
+            Tab::Space => self.space.session().into_iter().for_each(|session| session.load_drives()),
             Tab::Programs => self.programs.begin(work::installed(ctx, world)),
             Tab::Background => self.background.begin(work::background(ctx, world)),
             Tab::Speed => self.speed.begin(work::speed(ctx, world)),
@@ -472,6 +503,7 @@ impl App {
             let wanted = self.set.update_rules;
             self.options.fetching = Some(Stream::once(ctx, move |_| fetch::rules_if_due(&PROGRAM, wanted)));
         }
+        self.space.collect();
         self.programs.collect();
         self.background.collect();
         self.speed.collect();
@@ -509,6 +541,11 @@ impl App {
             });
             self.leftovers = None;
         }
+        if let Some(job) = self.job.as_ref().filter(|job| matches!(job.doing, Doing::Chosen(_)))
+            && let Some(session) = self.space.session()
+        {
+            session.deleted_so_far(job.stream.progress.done().1 as usize);
+        }
         if let Some(job) = &self.job
             && let Some(report) = job.stream.answer()
             && let Some(job) = self.job.take()
@@ -543,6 +580,17 @@ impl App {
     /// Goes on after a sweep.
     fn finished(&mut self, ctx: &egui::Context, job: Job, report: Option<Report>) {
         let world = self.world();
+        if let Doing::Chosen(paths) = &job.doing {
+            self.space.deleted(world::outcomes(paths, report.as_ref()));
+            if self.history.asked() {
+                self.history.begin(work::runs(ctx, world));
+            }
+            // what the search has found there is not true any more
+            if world.touches(self.clean.findings(), paths) {
+                self.search(ctx);
+            }
+            return;
+        }
         let Some(report) = report else {
             let text = t("Das ist mittendrin abgebrochen. Bitte neu suchen.", "This broke off. Please search again.");
             self.dialog = Some(Note::plain(t("Das hat nicht geklappt", "That did not work"), text));
@@ -559,7 +607,12 @@ impl App {
             self.history.begin(work::runs(ctx, world));
         }
         match job.doing {
-            Doing::Clean => return self.clean.cleaned(&report, &gone, freed),
+            Doing::Clean => {
+                let done = |line: &&clean::Line| report.done.iter().any(|done| done.id == line.finding.id);
+                let folders = self.clean.lines.iter().filter(done).flat_map(|line| line.finding.folders());
+                self.space.changed(&folders.map(|(folder, _)| folder).collect::<Vec<_>>());
+                return self.clean.cleaned(&report, &gone, freed);
+            }
             Doing::Switch(_) => self.background.switched(&gone),
             Doing::Fix(card) if why.is_empty() => {
                 self.speed.forget(&card);
@@ -663,6 +716,25 @@ impl App {
                 self.search(ctx);
             }
             Act::Folder(path) => self.show_outside(Shown::Folder(&path), &path.display().to_string()),
+            Act::Open(path) => self.show_outside(Shown::Open(&path), &path.display().to_string()),
+            Act::Reveal(path) => self.show_outside(Shown::Reveal(&path), &path.display().to_string()),
+            Act::ShowSpace(path) => {
+                self.space.go_to(ctx, world, &self.look.space, &path);
+                self.go(ctx, Tab::Space);
+            }
+            Act::ShowFinding(id) => {
+                self.clean.go_to(&id);
+                self.go(ctx, Tab::Clean);
+            }
+            Act::PickFolder => self.space.pick_folder(ctx),
+            Act::DeleteChosen(paths, way) => {
+                let findings = world.chosen(&paths, way);
+                if self.job.is_some() {
+                    self.space.deleted(world::not_now(&paths, &findings));
+                } else {
+                    self.begin(ctx, Doing::Chosen(paths), findings);
+                }
+            }
             Act::OpenBin => self.show_outside(Shown::Bin, t("Papierkorb", "Recycle bin")),
             Act::SystemSettings(page) => self.show_outside(Shown::Settings(page), page),
             Act::OpenLog => {
@@ -753,14 +825,17 @@ impl App {
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
-        if self.dialog.is_some() || self.updater.is_open() {
+        let question = ctx.memory(|memory| memory.top_modal_layer().is_some());
+        if self.dialog.is_some() || self.updater.is_open() || question {
             return;
         }
         let hit = |modifiers, key| ctx.input_mut(|input| input.consume_key(modifiers, key));
-        if hit(Modifiers::NONE, Key::F5) {
+        // the view of the disk space reads its folder again by itself
+        let own = self.tab == Tab::Space && self.space.has_tree();
+        if !own && hit(Modifiers::NONE, Key::F5) {
             self.again(ctx);
         }
-        for (key, tab) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5].into_iter().zip(TABS) {
+        for (key, tab) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6].into_iter().zip(TABS) {
             if hit(Modifiers::COMMAND, key) {
                 self.go(ctx, tab);
             }
@@ -825,6 +900,7 @@ impl App {
         let env = Env { clock: &self.clock, demo: self.start.demo, working, cleaning };
         match self.tab {
             Tab::Clean => self.clean.show(ui, &env, &mut acts),
+            Tab::Space => self.space.show(ui, &env, &mut self.look.space, &self.clean, &mut acts),
             Tab::Programs => self.programs.show(ui, &env, &mut acts),
             Tab::Background => self.background.show(ui, &env, &mut acts),
             Tab::Speed => self.speed.show(ui, &env, &mut acts),
@@ -901,6 +977,11 @@ impl App {
             }
             // a program that is half removed is worse than one that is still there
             Doing::Remove(program) => of(told("{} wird entfernt …", "Removing {} …", &program.title), false),
+            Doing::Chosen(paths) => {
+                let (_, finished) = job.stream.progress.done();
+                let more = format!("{finished} {} {}", t("von", "of"), paths.len());
+                Some(Busy { text: t("Wird gelöscht …", "Deleting …").to_owned(), more, cancel: true })
+            }
             Doing::Leftovers => of(t("Reste werden entfernt …", "Removing leftovers …").to_owned(), true),
             Doing::Switch(_) => of(t("Wird umgeschaltet …", "Switching …").to_owned(), false),
             Doing::Undo { .. } => of(t("Wird zurückgeholt …", "Undoing …").to_owned(), false),
@@ -929,9 +1010,13 @@ impl App {
             self.busy = Some((busy.text.clone(), Instant::now()));
         }
         let since = self.busy.as_ref().map_or(Duration::ZERO, |(_, since)| since.elapsed());
-        // the view itself shows how far the cleaning is
-        let cleaning = self.job.as_ref().is_some_and(|job| matches!(job.doing, Doing::Clean));
-        if since < SOON || (cleaning && self.tab == Tab::Clean && busy.cancel) {
+        // these two views show by themselves how far it is
+        let shown = self.job.as_ref().is_some_and(|job| match job.doing {
+            Doing::Clean => self.tab == Tab::Clean,
+            Doing::Chosen(_) => self.tab == Tab::Space,
+            _ => false,
+        });
+        if since < SOON || (shown && busy.cancel) {
             return None;
         }
         let (mut act, still) = (None, self.still());
@@ -980,7 +1065,16 @@ impl App {
                         self.go(&ctx, Tab::Settings);
                     }
                     ui.add_space(step::S);
-                    self.updater.button(ui, &self.look.update);
+                    // In a small window there is only room for a sign. The words would cover the last tab.
+                    let version = self.updater.newer(&self.look.update).filter(|_| ui.available_width() < 200.0);
+                    if let Some(version) = version {
+                        let text = t("Version {} ist da", "Version {} is here").replace("{}", version);
+                        if look::icon_button(ui, icon::ARROW_CIRCLE_UP, &text).clicked() {
+                            self.updater.open_newer();
+                        }
+                    } else {
+                        self.updater.button(ui, &self.look.update);
+                    }
                 });
             });
         });
@@ -1014,9 +1108,10 @@ impl App {
                 if let Some(scale) = self.start.scale {
                     ctx.set_pixels_per_point(scale);
                 }
-                let tab = Tab::from_name(&self.start.tab).unwrap_or(Tab::Clean);
-                self.go(ctx, tab);
+                let name = self.start.tab.split('-').next().unwrap_or_default();
+                self.go(ctx, Tab::from_name(name).unwrap_or(Tab::Clean));
             }
+            2..40 if self.tab == Tab::Space => self.space.pose(&self.start.tab, self.frames),
             // the sample data is here by now
             10 if ["confirm", "result"].contains(&&*self.start.tab) => {
                 let ask = self.start.tab == "confirm";
@@ -1092,6 +1187,7 @@ fn page(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
             padded(ui, side, step::L).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 content(ui);
+                parts::follow_focus(ui, name);
             });
         });
     });
