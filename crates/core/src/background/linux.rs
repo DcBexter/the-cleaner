@@ -22,7 +22,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// How long the list waits for the packages to name their makers, from its start on
-const PATIENCE: Duration = Duration::from_millis(350);
+const PATIENCE: Duration = Duration::from_millis(250);
 /// Where packages put their units, those of a user, and their jobs of cron
 const PACKAGED: &[&str] = &[
     "/usr/lib/systemd/system",

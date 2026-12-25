@@ -5,20 +5,26 @@ use super::ask;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
+use std::sync::{Condvar, LazyLock, Mutex, MutexGuard};
 use std::thread;
 use std::time::Instant;
 
-/// Everything asked so far, also what belongs to no package. This stays for the next list: what came too late for this
-/// one is there then.
-static KNOWN: LazyLock<Mutex<HashMap<PathBuf, Option<String>>>> = LazyLock::new(Mutex::default);
+/// Everything asked so far. This stays for the next list: what came too late for this one is there then.
+#[derive(Default)]
+struct Asked {
+    files: HashSet<PathBuf>,
+    /// `None` for what belongs to no package
+    known: HashMap<PathBuf, Option<String>>,
+}
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
+static ASKED: LazyLock<Mutex<Asked>> = LazyLock::new(Mutex::default);
+static READY: Condvar = Condvar::new();
+
+fn asked() -> MutexGuard<'static, Asked> {
+    ASKED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub(super) struct Makers {
-    done: Arc<(Mutex<bool>, Condvar)>,
     until: Instant,
 }
 
@@ -26,34 +32,32 @@ impl Makers {
     /// Looks for all of these at once, in a thread nobody has to wait for.
     pub(super) fn of_files(files: impl Iterator<Item = PathBuf>, until: Instant) -> Self {
         let new: Vec<PathBuf> = {
-            let known = lock(&KNOWN);
-            files.filter(|file| !known.contains_key(file)).collect()
+            let mut asked = asked();
+            files.filter(|file| asked.files.insert(file.clone())).collect()
         };
-        let done = Arc::new((Mutex::new(new.is_empty()), Condvar::new()));
         if !new.is_empty() {
-            let done = Arc::clone(&done);
             thread::spawn(move || {
                 let mut found = from_dpkg(Path::new("/var/lib/dpkg"), &new);
                 if found.is_empty() {
                     found = from_rpm(&new);
                 }
-                lock(&KNOWN).extend(new.into_iter().map(|file| {
+                asked().known.extend(new.into_iter().map(|file| {
                     // Two of the paths may mean the same file.
                     let maker = found.get(plain(&file.to_string_lossy())).cloned();
                     (file, maker)
                 }));
-                *lock(&done.0) = true;
-                done.1.notify_all();
+                READY.notify_all();
             });
         }
-        Self { done, until }
+        Self { until }
     }
 
     /// `None` as well when there is no time left to wait.
     pub(super) fn of(&self, file: &Path) -> Option<String> {
         let left = self.until.saturating_duration_since(Instant::now());
-        drop(self.done.1.wait_timeout_while(lock(&self.done.0), left, |done| !*done));
-        lock(&KNOWN).get(file).cloned().flatten()
+        let open = |asked: &mut Asked| asked.files.contains(file) && !asked.known.contains_key(file);
+        let (asked, _) = READY.wait_timeout_while(asked(), left, open).unwrap_or_else(|e| e.into_inner());
+        asked.known.get(file).cloned().flatten()
     }
 }
 
@@ -86,7 +90,8 @@ fn from_dpkg(folder: &Path, files: &[PathBuf]) -> HashMap<String, String> {
         ours.map(|line| (package.to_owned(), String::from_utf8_lossy(line).into_owned())).collect()
     };
     let owned: Vec<(String, String)> = thread::scope(|scope| {
-        let part = lists.len().div_ceil(4);
+        // Thousands of small files: right after the start of the computer nearly all of the time goes into waiting for them.
+        let part = lists.len().div_ceil(16);
         let threads: Vec<_> =
             lists.chunks(part).map(|part| scope.spawn(|| part.iter().flat_map(in_list).collect::<Vec<_>>())).collect();
         threads.into_iter().flat_map(|thread| thread.join().unwrap_or_default()).collect()
