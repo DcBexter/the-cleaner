@@ -739,10 +739,11 @@ pub(super) mod tests {
             return;
         }
         let windows = PathBuf::from(folder(&FOLDERID_System, None).unwrap());
-        let tool = |name: &str, args: &[&str]| {
+        let said = |name: &str, args: &[&str]| {
             let limits = Limits { timeout: Duration::from_secs(60), max_output: 10_000 };
-            run(&windows.join(name), args, limits, &AtomicBool::new(false)).is_ok_and(|out| out.success())
+            run(&windows.join(name), args, limits, &AtomicBool::new(false)).unwrap()
         };
+        let tool = |name: &str, args: &[&str]| said(name, args).success();
         let own = own_path().unwrap();
         let (window, pid) = (own.with_file_name(WINDOW), own.with_file_name("caller.pid"));
         assert!(tool("cmd.exe", &["/D", "/C", "copy", "/Y", own.to_str().unwrap(), window.to_str().unwrap()]));
@@ -753,6 +754,10 @@ pub(super) mod tests {
         let word = format!("Aa1!{random:08x}");
         let start = format!("\"{}\" elevate::system::tests::another_account --exact caller {id}", window.display());
         assert!(tool("net.exe", &["user", &name, &word, "/add"]), "an account for the test");
+        // Without it Windows starts no task for an ordinary user.
+        assert!(tool("net.exe", &["localgroup", "Performance Log Users", &name, "/add"]), "the right for tasks");
+        let folder = own.parent().unwrap().to_str().unwrap();
+        assert!(tool("icacls.exe", &[folder, "/grant", &format!("{name}:(OI)(CI)M")]), "his folder");
         let mut task = vec!["/Create", "/TN", &name, "/TR", &start, "/SC", "ONCE", "/ST", "00:00", "/F"];
         task.extend(["/RU", &name, "/RP", &word]);
         assert!(tool("schtasks.exe", &task) && tool("schtasks.exe", &["/Run", "/TN", &name]), "its program");
@@ -760,7 +765,8 @@ pub(super) mod tests {
         let caller = loop {
             match std::fs::read_to_string(&pid) {
                 Ok(text) if !text.is_empty() => break text,
-                _ => assert!(Instant::now() < end, "the other side never came"),
+                _ if Instant::now() < end => {}
+                _ => panic!("{}", said("schtasks.exe", &["/Query", "/TN", &name, "/V", "/FO", "LIST"]).stdout),
             }
             thread::sleep(Duration::from_millis(50));
         };
