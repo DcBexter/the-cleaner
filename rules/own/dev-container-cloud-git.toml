@@ -1,0 +1,66 @@
+# Entwicklerwerkzeuge: Caches, Protokolle und Sonstiges aus Container-, Cloud- und Git-Werkzeugen (belegt aus Herstellerdoku)
+# Nicht enthalten: Docker, WSL, Hyper-V und Testcontainers (eigenes Modul), Anmeldedaten, Tokens, Unterhaltungen von KI-Werkzeugen, Projekt-Build-Ordner (Modul Projekte), Orte ohne Beleg.
+
+[[rule]]
+id = "helm-cache"
+title = "Helm"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Chart-Indizes und Chart-Archive", "Downloaded chart indexes and chart archives"]
+after = ["Das nächste helm repo update oder install lädt sie neu.", "The next helm repo update or install loads them again."]
+linux = ["~/.cache/helm/repository", "~/.cache/helm/content"]
+source = "https://helm.sh/docs/helm/helm_env/"
+
+[[rule]]
+id = "pre-commit-hooks"
+title = "pre-commit"
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Hook-Umgebungen je Repo-Revision", "Downloaded hook environments per repo revision"]
+after = ["Der nächste Commit baut sie neu.", "The next commit builds them again."]
+linux = ["$XDG_CACHE_HOME/pre-commit"]
+env = ["PRE_COMMIT_HOME"]
+source = "https://pre-commit.com/"
+
+[[rule]]
+id = "terraform-plugin-cache"
+title = "Terraform Plugin-Cache"
+area = "developer"
+risk = "safe"
+what = ["Provider-Dateien, die Terraform sonst je Projekt neu lädt", "Provider files Terraform would otherwise download again for each project"]
+after = ["terraform init lädt Provider erneut herunter.", "terraform init downloads the providers again."]
+env = ["TF_PLUGIN_CACHE_DIR"]
+source = "https://developer.hashicorp.com/terraform/cli/config/config-file"
+
+[[rule]]
+id = "ansible-tmp"
+title = "Ansible Zwischenablage"
+area = "developer"
+risk = "safe"
+what = ["Temporäre Dateien von Ansible-Läufen", "Temporary files of Ansible runs"]
+after = ["Ansible legt sie bei Bedarf neu an.", "Ansible creates them again when needed."]
+linux = ["~/.ansible/tmp"]
+env = ["ANSIBLE_LOCAL_TEMP"]
+source = "https://docs.ansible.com/ansible/latest/reference_appendices/config.html"
+
+[[rule]]
+id = "vagrant-boxes"
+title = "Vagrant Boxen"
+area = "developer"
+risk = "costs"
+what = ["Heruntergeladene Basis-Images für Vagrant-VMs", "Downloaded base images for Vagrant VMs"]
+after = ["Der nächste vagrant up lädt das Image erneut herunter.", "The next vagrant up downloads the image again."]
+windows = ["%USERPROFILE%/.vagrant.d/boxes"]
+linux = ["~/.vagrant.d/boxes"]
+env = ["VAGRANT_HOME/boxes"]
+source = "https://developer.hashicorp.com/vagrant/docs/other/environmental-variables"
+
+[[rule]]
+id = "packer-cache"
+title = "Packer Cache"
+area = "developer"
+risk = "costs"
+what = ["Heruntergeladene Basis-ISOs und Plugins für Packer", "Downloaded base ISOs and plugins for Packer"]
+after = ["Der nächste Packer-Build lädt sie erneut herunter.", "The next Packer build downloads them again."]
+env = ["PACKER_CACHE_DIR"]
+source = "https://developer.hashicorp.com/packer/docs/configure"

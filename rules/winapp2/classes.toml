@@ -1,0 +1,955 @@
+# winapp2 Klassen / Classes
+#
+# Jeder FileKey und RegKey von winapp2.ini wird in Teile zerlegt:
+#   FileKey: Pfad|Muster; Muster mit ";" getrennt = je ein Teil
+#   RegKey:  Schlüssel|Wert; ohne Wert "|" am Ende, mehrere Werte mit ";"
+# Verglichen wird "pfad|muster" in Kleinschreibung, "\" wird zu "/".
+# "*" steht für beliebig viele Zeichen (auch "/" und "|").
+# Ordner stehen als "*/ordner|*" im Vergleich, Dateien als "*.endung".
+# Die erste Klasse, die passt und nicht durch "not" ausgeschlossen ist,
+# bestimmt Bereich, Risiko und Erklärung des Teils. Die Reihenfolge zählt:
+# Daten zuerst, Zwischenspeicher danach. "Sonstiges" fängt den Rest auf.
+#
+# Regel: Was nach Zwischenspeicher, Protokoll oder Temp klingt, aber Daten
+# enthält (Spielstände, Sitzungen, Verläufe, Lizenzen, Datenbanken, Autosave,
+# Sicherungen), ist nie "safe". Verläufe, zuletzt geöffnet und Cookies sind
+# Bereich "traces".
+#
+# Rule: Anything that sounds like cache, log or temp but holds data
+# (saves, sessions, histories, licenses, databases, autosave, backups) is never
+# "safe". Histories, recent files and cookies are area "traces".
+#
+# Hinweis: "*/*profile*" trifft auch "%userprofile%". Deshalb "*/*profile*".
+# Note: "*/*profile*" also matches "%userprofile%", so use "*/*profile*".
+
+# ---------------------------------------------------------------------------
+# 1. Anmeldungen, Schlüssel, Lizenzen: nie automatisch löschen
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# 0. Vorrang: Daten, die nach Zwischenspeicher oder Protokoll klingen, aber
+#    Nutzereigenes enthalten. Vor allen anderen Klassen.
+# ---------------------------------------------------------------------------
+
+[[class]]
+match = ["*chat*", "*scrollback*", "*/.purple/logs*"]
+not = ["*cache*", "*cookie*", "*database*", "*.db*", "*login*", "*token*", "*password*", "*license*", "*licence*", "*config*", "*setting*"]
+area = "programs"
+risk = "touchy"
+what = ["Chat-Verläufe von {app}", "Chat logs of {app}"]
+after = ["Gespräche sind danach weg und lassen sich nicht zurückholen.", "Conversations are gone and cannot be restored."]
+
+[[class]]
+match = ["*preferredapps*", "*default app handlers*", "*default apps*"]
+area = "programs"
+risk = "touchy"
+what = ["Standard-Apps von {app}: welches Programm Links oder Dateien öffnet", "Default apps of {app}: which program opens links or files"]
+after = ["Die eigene Auswahl ist danach zurückgesetzt.", "Your own choice is reset afterwards."]
+
+[[class]]
+match = ["*scrobble*", "*queue*", "*recent_tracks*", "*outbox*", "*pending upload*", "*pendingupload*"]
+not = ["*cache*", "*.log*", "*temp*", "*thumb*"]
+area = "programs"
+risk = "touchy"
+what = ["Warteschlange oder Verlauf von {app}", "Queue or history of {app}"]
+after = ["Noch nicht gesendete Daten gehen verloren.", "Data not yet sent is lost."]
+
+[[class]]
+match = ["*|dips*", "*/dips*"]
+area = "programs"
+risk = "touchy"
+what = ["Browser-Zustand von {app}, zum Beispiel Anmeldungen auf Webseiten", "Browser state of {app}, for example sign-ins on websites"]
+after = ["Anmeldungen auf Webseiten können verloren gehen.", "Sign-ins on websites may be lost."]
+
+[[class]]
+match = ["*user data*|*favicons*", "*meipreload*"]
+area = "programs"
+risk = "touchy"
+what = ["Lesezeichen-Symbole oder Autoplay-Werte von {app} im Profil", "Bookmark icons or autoplay values of {app} in the profile"]
+after = ["Webseiten bauen die Symbole und Werte beim Besuch neu auf.", "Websites rebuild the icons and values when visited."]
+
+[[class]]
+match = ["*/packages/*/ac|*", "*/packages/*/ac/*", "*/packages/*/localstate|*", "*/packages/*/localstate/*"]
+not = ["*cache*", "*log*", "*temp*", "*thumb*", "*promotion*"]
+area = "programs"
+risk = "touchy"
+what = ["Daten der App im Paket von {app}, zum Beispiel Einstellungen", "Data of the app package of {app}, for example settings"]
+after = ["Einstellungen und Daten der App sind danach weg.", "Settings and data of the app are gone."]
+
+[[class]]
+match = ["*/documents/*|*log*", "*/dokumente/*|*log*"]
+area = "programs"
+risk = "touchy"
+what = ["Protokoll-Dateien im Dokumente-Ordner von {app}", "Log files in the Documents folder of {app}"]
+after = ["Eigene Dateien mit gleichem Namen können mit weg sein.", "Your own files with the same name may be gone too."]
+
+[[class]]
+match = ["*/documents|*", "*/dokumente|*", "*/desktop|*", "*/pictures|*", "*/bilder|*", "*/videos|*", "*/music|*", "*/musik|*", "%userprofile%|*"]
+area = "programs"
+risk = "touchy"
+what = ["Dateien von {app} direkt im Benutzerordner oder in Dokumente", "Files of {app} directly in the user folder or Documents"]
+after = ["Eigene Dateien mit gleichem Namen können mit weg sein.", "Your own files with the same name may be gone too."]
+
+[[class]]
+match = ["*locallow*/unity|*", "*locallow*/unity/*"]
+not = ["*cache*", "*shader*", "*log*"]
+area = "programs"
+risk = "touchy"
+what = ["Unity-Daten von {app}, oft Spielstände oder Einstellungen", "Unity data of {app}, often save games or settings"]
+after = ["Spielstände oder Einstellungen können danach weg sein.", "Save games or settings may be gone."]
+
+[[class]]
+match = ["*programdata*|*.msi", "*programfiles*|*.msi", "*programdata*|*.msp", "*programfiles*|*.msp", "*programdata*|*setup*.exe", "*programfiles*|*setup*.exe"]
+area = "programs"
+risk = "touchy"
+what = ["Installer-Dateien von {app}", "Installer files of {app}"]
+after = ["Reparatur oder Neuinstallation geht danach nur mit neuem Download.", "Repair or reinstall then needs a new download."]
+
+[[class]]
+match = ["*results.txt*", "*testresults*", "*ergebnis*", "*system_info.txt*"]
+not = ["*cache*", "*temp*", "*log*"]
+area = "programs"
+risk = "touchy"
+what = ["Ergebnisse oder Berichte von {app}", "Results or reports of {app}"]
+after = ["Die Ergebnisse sind danach weg.", "The results are gone."]
+
+[[class]]
+match = ["*deliveredaction*"]
+area = "programs"
+risk = "costs"
+what = ["Liste ausgelieferter Aktionen von {app}", "List of delivered actions of {app}"]
+after = ["Die Liste für Rückgängig oder Nachweise fehlt danach.", "The list for undo or proof is missing afterwards."]
+
+[[class]]
+match = ["*roboform*", "*dashlane*", "*bitwarden*", "*keepass*", "*1password*", "*lastpass*", "*password*", "*passwd*", "*credential*", "*keystore*", "*key4.db*", "*logins.json*", "*login data*", "*login_data*", "*.kdbx*", "*wallet*", "*secret*", "*.pem*", "*.p12*", "*.pfx*", "*private key*", "*gnupg*", "*.gpg*", "*token*", "*authorization*", "*oauth*", "*/*ssh*|*"]
+not = ["*tokenizer*", "*/log*", "*.log*"]
+area = "programs"
+risk = "touchy"
+what = ["Anmeldungen, Schlüssel oder Tokens von {app}", "Logins, keys or tokens of {app}"]
+after = ["Anmeldungen müssen neu eingegeben werden.", "Logins must be entered again."]
+
+[[class]]
+match = ["*license*", "*licence*", "*activation*", "*serial*", "*registration*", "*entitlement*", "*purchase*"]
+not = ["*cache*"]
+area = "programs"
+risk = "touchy"
+what = ["Lizenz- oder Aktivierungsdaten von {app}", "License or activation data of {app}"]
+after = ["Das Programm muss neu aktiviert werden.", "The program must be activated again."]
+
+# ---------------------------------------------------------------------------
+# 2. Windows-Ordner (Overrides deckt ab, was eigene Regeln abdecken)
+# ---------------------------------------------------------------------------
+
+[[class]]
+match = ["%windir%/*temp*", "%windir%/*tmp*", "%windir%/*cache*", "%windir%/*.log", "%windir%/*.dmp", "%windir%/*.etl", "%windir%/*log*/*"]
+not = ["*system32/config*", "*assembly*", "*installer*", "*driverstore*", "*servicing*", "*winsxs*", "*/fonts*", "*sxs*"]
+area = "system"
+risk = "costs"
+what = ["Temporäre oder Protokoll-Dateien von Windows", "Temporary or log files of Windows"]
+after = ["Windows legt sie bei Bedarf neu an.", "Windows creates them again when needed."]
+
+[[class]]
+match = ["%windir%/*"]
+area = "system"
+risk = "touchy"
+what = ["Dateien des Systems oder eines Programms im Windows-Ordner", "Files of the system or a program in the Windows folder"]
+after = ["Kann Systemfunktionen stören.", "Can break system functions."]
+
+# ---------------------------------------------------------------------------
+# 3. Spuren: Verläufe, zuletzt geöffnet, Cookies
+# ---------------------------------------------------------------------------
+
+[[class]]
+match = ["*cookie*", "*cookies*"]
+not = ["*cache*", "*.log*", "*cookiereadiness*"]
+area = "traces"
+risk = "costs"
+what = ["Cookies von {app}", "Cookies of {app}"]
+after = ["Man ist auf den Webseiten abgemeldet.", "You are logged out of websites."]
+
+[[class]]
+match = ["*history*", "*visited*", "*typed*", "*typedpath*", "*searchhistory*", "*search history*", "*navigationhistory*"]
+not = ["*/cache/*", "*.log*", "*jumplisticons*", "*/logs*", "*install*", "*license*", "*password*", "*|*count*"]
+area = "traces"
+risk = "touchy"
+what = ["Verlauf von {app}", "History of {app}"]
+after = ["Der Verlauf ist weg. Gespeicherte Dateien bleiben.", "The history is gone. Saved files stay."]
+
+[[class]]
+match = ["*recent*", "*mru*", "*jumplist*|*", "*lastpositions*", "*last opened*", "*lastused*", "*last used*", "*lastfile*", "*lastfolder*", "*lastdir*", "*shellbag*", "*wordwheel*", "*opened*", "*userassist*", "*runmru*", "*openwith*", "*open with*", "*locationmru*", "*savedialog*", "*selectimage*", "*browseimage*", "*initialdirectory*", "*lastchecked*", "*filemru*", "*openfolder*", "*top sites*", "*network action predictor*", "*browsingtopics*", "*conversions*", "*interestgroups*", "*mediadevicesalts*", "*privateaggregation*", "*sharedstorage*", "*trust tokens*", "*trusttoken*", "*first_party_sets*", "*reporting and nel*", "*network persistent state*", "*transportsecurity*", "*sct auditing*", "*servercertificate*", "*pinned_tabs*", "*pinned tabs*", "*synced-tabs*", "*|last*", "*|ptlast*", "*|*lasturl*", "*|*panelpath*", "*|*indir*", "*|*outdir*", "*|*memento*", "*section used*", "*|*recent*", "*|*used*", "*|*opened*", "*|*lastdir*", "*|*history*", "*|*mru*", "*|*windowpos*", "*|*geometry*", "*|*position*", "*|*sizes*", "*|*window size*"]
+not = ["*/games*", "*/cache/*", "*.log*", "*jumplisticons*", "*/logs*", "*database*", "*.db*", "*.sqlite*", "*install*", "*license*", "*password*"]
+area = "traces"
+risk = "safe"
+what = ["Verlauf oder zuletzt geöffnete Dateien von {app}", "History or recently opened files of {app}"]
+after = ["Die Liste beginnt von vorn.", "The list starts again from the beginning."]
+
+# ---------------------------------------------------------------------------
+# 4. Daten, die verloren gehen: Datenbanken, Sicherungen, Spielstände, Sitzungen
+# ---------------------------------------------------------------------------
+
+[[class]]
+match = ["*.db", "*.db-*", "*.sqlite*", "*.mdb", "*.accdb", "*.ldb", "*.dbf", "*.kdb", "*database*", "*_db*", "*datastore*", "*.bak", "*backup*", "*back up*", "*autosave*", "*auto save*", "*.sav", "*leveldb*", "*-journal*", "*/lock|*", "*|lock", "*|current", "*manifest-*", "*|*.lock*"]
+not = ["*thumb*", "*/cache/*", "*icon*", "*temp*", "*.log*", "*favicons*", "*/logs*"]
+area = "programs"
+risk = "touchy"
+what = ["Datenbanken, Sicherungen oder Autosave von {app}", "Databases, backups or autosave of {app}"]
+after = ["Diese Daten sind danach weg und lassen sich nicht neu laden.", "This data is gone and cannot be loaded again."]
+
+[[class]]
+match = ["*web data*", "*local storage*", "*session storage*", "*indexeddb*", "*webstorage*", "*web storage*", "*web applications*", "*file system*", "*sync data*", "*extension state*", "*extension rules*", "*local extension settings*", "*local state*", "*/preferences*", "*secure preferences*", "*autofill*", "*clientcertificates*", "*/cert*", "*cert9.db*", "*permissions.sqlite*", "*content-prefs*", "*formhistory*", "*places.sqlite*", "*storage.sqlite*", "*webappsstore*", "*chrome_cart_db*", "*commerce_subscription_db*", "*coupon_db*", "*parcel_tracking_db*", "*discount*_db*", "*budgetdatabase*", "*site characteristics database*", "*bookmarks*", "*/network|*", "*/user data|*", "*ebwebview*", "*/default|*", "*/storage|*", "*/profiles|*", "*quotamanager*", "*download service*", "*unclosed pages*"]
+not = ["*/cache/*", "*.log*", "*/logs*", "*shortcuts*", "*history*", "*top sites*", "*jumplisticons*"]
+area = "programs"
+risk = "touchy"
+what = ["Browser-Daten von {app}, zum Beispiel Lesezeichen, Adressen oder Einstellungen", "Browser data of {app}, for example bookmarks, addresses or settings"]
+after = ["Gehen verloren, wenn sie gelöscht werden.", "Are lost when deleted."]
+
+[[class]]
+match = ["*spielstand*", "*save*", "*savegame*", "*/*profile*", "*player*", "*progress*", "*character*", "*world*", "*campaign*"]
+not = ["*savedialog*", "*saved*games*", "*/cache/*", "*.log*", "*/temp*", "*thumb*", "*/logs*", "*recent*", "*mru*", "*history*", "*temporary*", "*shader*"]
+area = "programs"
+risk = "touchy"
+what = ["Spielstände oder Profile von {app}", "Save games or profiles of {app}"]
+after = ["Spielstände und Profile sind danach weg.", "Save games and profiles are gone."]
+
+[[class]]
+match = ["*session*", "*/sess*", "*/ac|*", "*/ac/*"]
+not = ["*cache*", "*.log*", "*/temp*", "*shader*", "*recent*", "*history*"]
+area = "programs"
+risk = "costs"
+what = ["Sitzungen oder Zustand von {app}", "Sessions or state of {app}"]
+after = ["Man muss sich neu anmelden oder den letzten Zustand neu öffnen.", "You must log in again or reopen the last state."]
+
+# ---------------------------------------------------------------------------
+# 5. Protokolle und Absturzberichte: entbehrlich, entstehen neu
+# ---------------------------------------------------------------------------
+
+[[class]]
+match = ["*crash*", "*/dumps*", "*.dmp", "*.mdmp", "*minidump*", "*/werfault*", "*error report*", "*errorreport*", "*bugreport*", "*stability*", "*.err", "*exception*"]
+not = ["*cache*", "*database*", "*.db*", "*save*", "*.sav*", "*/logs*"]
+area = "programs"
+risk = "safe"
+what = ["Absturzberichte oder Speicherabbilder von {app}", "Crash reports or memory dumps of {app}"]
+after = ["Entstehen neu, wenn ein Absturz passiert.", "Are created again when a crash happens."]
+
+[[class]]
+match = ["*.log", "*.log*", "*stdout*", "*stderr*", "*log.txt*", "*logfile*", "*log file*", "*logs*", "*/log|*", "*/log/*", "*|log", "*|log.*", "*|log*", "*/debug|*", "*/debug/*", "*/debuglogs*", "*trace*", "*.etl", "*.pma", "*diagnostic*", "*telemetry*", "*metrolog*", "*otele*", "*eventlog*", "*event log*", "*/etw*", "*/errors*", "*_shutdown_ms*", "*breadcrumbs*", "*last browser*", "*last version*", "*webrtc*logs*", "*webrtcvideostats*", "*browsermetrics*", "*videodecodestats*", "*stats*"]
+not = ["*login*", "*catalog*", "*database*", "*.db*", "*save*", "*cache*", "*cookie*", "*history*", "*session*", "*license*", "*licence*", "*/*profile*", "*password*", "*logic pro*", "*blog*", "*.sav*", "*backup*", "*recent*", "*tracker*", "*favicons*", "*local state*"]
+area = "programs"
+risk = "safe"
+what = ["Protokolle von {app}", "Logs of {app}"]
+after = ["Entstehen neu, wenn das Programm läuft.", "Are created again when the program runs."]
+
+# ---------------------------------------------------------------------------
+# 6. Zwischenspeicher und Temp: entbehrlich, entstehen neu
+# ---------------------------------------------------------------------------
+
+[[class]]
+match = ["*thumb*", "*miniatur*", "*vorschau*", "*/previews*", "*iconcache*", "*imagecache*", "*image cache*", "*favicon*", "*/icons|*", "*/icons/*"]
+not = ["*/thumbs.db*", "*database*", "*.db*", "*save*", "*cookie*", "*bookmark*"]
+area = "programs"
+risk = "safe"
+what = ["Miniaturen, Vorschauen oder Symbole von {app}", "Thumbnails, previews or icons of {app}"]
+after = ["Werden beim nächsten Öffnen neu erstellt.", "Are created again when you open them next time."]
+
+[[class]]
+match = ["*shadercache*", "*shader_cache*", "*shader-cache*", "*shaders*", "*gpucache*", "*gpu cache*", "*dxcache*", "*glcache*", "*qmlcache*", "*codecache*", "*code cache*", "*nv_cache*", "*ddcache*", "*fontcache*", "*font cache*", "*/d3dscache*"]
+not = ["*save*", "*database*", "*.db*", "*cookie*"]
+area = "programs"
+risk = "safe"
+what = ["Grafik-Zwischenspeicher von {app}", "Graphics cache of {app}"]
+after = ["Wird beim nächsten Start neu gebaut, das kann kurz dauern.", "Is built again at the next start, which may take a little while."]
+
+[[class]]
+match = ["*temp*", "*tmp*", "*temporary*", "*.tmp", "*squirreltemp*", "*tempdir*", "*temp dir*"]
+not = ["*templat*", "*tempest*", "*database*", "*.db*", "*save*", "*.sav*", "*cookie*", "*/*profile*", "*license*", "*licence*", "*backup*", "*playback*", "*replay*", "*recording*"]
+area = "programs"
+risk = "safe"
+what = ["Temporäre Dateien von {app}", "Temporary files of {app}"]
+after = ["Das Programm legt sie bei Bedarf neu an.", "The program creates them again when needed."]
+
+[[class]]
+match = ["*cache*", "*.cache*", "*_cache*", "*cache_*", "*httpcache*", "*webcache*", "*cefcache*", "*cachefiles*", "*/http*|*", "*/https*|*", "*/unity|*", "*/unity/*", "*/ac|*", "*clr_v*", "*jumplisticons*", "*cookiereadiness*", "*sslerrorassistant*", "*sslerror*"]
+not = ["*database*", "*.db*", "*save*", "*cookie*", "*login*", "*license*", "*licence*", "*/*profile*", "*backup*", "*token*", "*password*", "*session*", "*credential*", "*offline*", "*local storage*", "*session storage*", "*indexeddb*", "*webstorage*", "*web storage*", "*local state*", "*history*", "*recent*", "*favicons*", "*web data*", "*.sav*", "*/logs*", "*.log*", "*service worker*"]
+area = "programs"
+risk = "safe"
+what = ["Zwischenspeicher von {app}", "Cache of {app}"]
+after = ["Entsteht bei Bedarf neu.", "Is created again when needed."]
+
+[[class]]
+match = ["*/crashpad*", "*shared_proto_db*", "*optimization*", "*certificaterevocation*", "*safe browsing*", "*subresource filter*", "*pkimetadata*", "*safetytips*", "*crowd deny*", "*zxcvbndata*", "*origintrials*", "*origin trials*", "*meipreload*", "*firstpartysets*", "*privacysandbox*", "*datasharing*", "*pki*"]
+not = ["*project*", "*database*", "*.db*", "*save*", "*cookie*", "*login*", "*token*", "*local state*"]
+area = "traces"
+risk = "safe"
+what = ["Browser-Zwischenspeicher von {app}", "Browser cache of {app}"]
+after = ["Der Browser lädt die Daten neu.", "The browser loads the data again."]
+
+[[class]]
+match = ["*avatar*", "*platform notifications*", "*widevinecdm*", "*mediafoundationcdm*", "*gcm store*", "*feature engagement*", "*blbeacon*", "*/gcm*"]
+not = ["*database*", "*.db*", "*save*", "*cookie*", "*login*", "*token*"]
+area = "programs"
+risk = "costs"
+what = ["Bilder, Benachrichtigungen oder Zustände von {app}", "Pictures, notifications or states of {app}"]
+after = ["Wird bei Bedarf neu geladen, Berechtigungen werden neu gefragt.", "Loaded again when needed, permissions are asked again."]
+
+# ---------------------------------------------------------------------------
+# 7. Installer, Updates, Downloads
+# ---------------------------------------------------------------------------
+
+[[class]]
+match = ["*installer*", "*/install|*", "*/install/*", "*/installs/*", "*setup*", "*update*", "*patch*", "*.msp", "*.msi", "*upgrade*", "*/installers*", "*prerequisites*"]
+not = ["*updater.exe*", "*database*", "*.db*", "*save*", "*cookie*", "*license*", "*licence*", "*/*profile*", "*config*", "*settings*", "*preferences*", "*update.log*", "*/logs*", "*.log*", "*setup.ini*", "*setup.xml*", "*.ini*"]
+area = "programs"
+risk = "costs"
+what = ["Installer- oder Update-Dateien von {app}", "Installer or update files of {app}"]
+after = ["Reparatur oder Deinstallation braucht sie eventuell.", "Repair or uninstall may need them."]
+
+[[class]]
+match = ["*download*", "*/pkg/*", "*/archives/*"]
+not = ["*download history*", "*history*", "*recent*", "*/downloads", "*/downloads/*", "*database*", "*.db*", "*save*", "*cookie*", "*license*", "*licence*", "*service*", "*token*"]
+area = "programs"
+risk = "costs"
+what = ["Heruntergeladene Dateien von {app}", "Downloaded files of {app}"]
+after = ["Das Programm lädt sie bei Bedarf erneut.", "The program downloads them again when needed."]
+
+[[class]]
+match = ["*/downloads|*", "*/downloads/*", "*/downloads"]
+not = ["*cache*", "*temp*", "*metadata*", "*history*"]
+area = "programs"
+risk = "touchy"
+what = ["Ordner Downloads oder seine Dateien", "Downloads folder or its files"]
+after = ["Die Dateien sind danach weg.", "The files are gone."]
+
+# ---------------------------------------------------------------------------
+# 8. Entwicklerwerkzeuge: Paket-Caches, Build-Zwischenspeicher, Fassungen
+# ---------------------------------------------------------------------------
+
+[[class]]
+match = ["*npm-cache*", "*/_cacache*", "*/.npm/*", "*/.yarn/cache*", "*yarn/cache*", "*pnpm*store*", "*.nuget/packages*", "*nuget/packages*", "*/.gradle/caches*", "*/.m2/repository*", "*/.cargo/registry*", "*/.cargo/git*", "*go-build*", "*/go/pkg/mod*", "*pip/cache*", "*/composer/cache*", "*/pub-cache*", "*/.cache/pip*", "*/.cache/yarn*", "*/.cache/go-build*", "*/.cache/huggingface*", "*/.cache/uv*", "*/.cache/pypoetry*"]
+not = ["*/.rustup/toolchains*", "*/.cargo/bin*", "*save*", "*token*", "*credential*", "*.db*", "*config*", "*.npmrc*", "*pypirc*", "*pip.conf*", "*pip.ini*", "*nuget.config*", "*settings.xml*", "*gradle.properties*", "*/.dotnet/tools*"]
+area = "developer"
+risk = "costs"
+what = ["Heruntergeladene Pakete von {app}", "Downloaded packages of {app}"]
+after = ["Das nächste Bauen oder Installieren lädt sie erneut.", "The next build or install downloads them again."]
+
+[[class]]
+match = ["*/obj/cache*", "*/.ccache*", "*ccache*", "*/sccache*", "*/.turbo*", "*/.parcel-cache*", "*/.next/cache*", "*/.eslintcache*", "*/.mypy_cache*", "*/.pytest_cache*", "*/.ruff_cache*", "*/.gradle/build*", "*/.dart_tool*", "*/.nx/cache*"]
+not = ["*save*", "*.db*", "*token*"]
+area = "developer"
+risk = "costs"
+what = ["Build-Zwischenspeicher von {app}", "Build cache of {app}"]
+after = ["Das nächste Bauen dauert länger.", "The next build takes longer."]
+
+[[class]]
+match = ["*/.rustup/toolchains/*", "*/toolchains/*", "*/.nvm/versions/*"]
+not = ["*programfiles*", "*program files*", "*programdata*", "*save*", "*token*", "*.db*"]
+area = "developer"
+risk = "costs"
+what = ["Alte oder zusätzliche Fassungen von {app}", "Old or extra versions of {app}"]
+after = ["Muss bei Bedarf neu geladen werden.", "Must be downloaded again when needed."]
+
+[[class]]
+match = ["*.vhd", "*.vhdx", "*.vmdk", "*.qcow2", "*.img", "*/images/*"]
+not = ["*save*", "*token*", "*.db*"]
+area = "developer"
+risk = "touchy"
+what = ["Abbilder von virtuellen Festplatten oder Systemen bei {app}", "Virtual disk images of {app}"]
+after = ["Ein Abbild ohne Inhalt lässt sich nicht wieder herstellen.", "An image without content cannot be restored."]
+
+# ---------------------------------------------------------------------------
+# 9. Auslagerung und Rest
+# ---------------------------------------------------------------------------
+
+[[class]]
+match = ["*swap*", "*pagefile*", "*hiberfil*", "*.swp", "*/~$*", "*.bck", "*.bk"]
+not = ["*save*", "*database*", "*.db*", "*backup*", "*token*"]
+area = "system"
+risk = "costs"
+what = ["Auslagerungs- oder Zwischendateien", "Swap or scratch files"]
+after = ["Das System legt sie bei Bedarf neu an.", "The system creates them again when needed."]
+
+[[class]]
+# Zähler und Statistik: nur Zahlen, die das Programm neu zählt.
+match = ["hk*|*count", "hk*|*counts", "hk*|*launchcount*", "hk*|*launches", "hk*|*runcount*", "hk*|*statistic*", "hk*|*stats", "hk*|*usage", "hk*|*lastrun*", "hk*|*firstrun*", "hk*|*lastlaunch*", "hk*|*position", "hk*|*geometry", "hk*|*windowpos*", "hk*|*lastopened*"]
+not = ["*install*", "*license*", "*password*", "*path*", "*dir*", "*folder*"]
+area = "traces"
+risk = "safe"
+what = ["Zähler oder Statistik von {app}", "Counters or statistics of {app}"]
+after = ["Das Programm zählt wieder von vorn.", "The program counts again from the beginning."]
+
+[[class]]
+# Einstellungen: sie kehren auf die Standardwerte zurück.
+match = ["*setting*", "*config*", "*option*", "*preference*", "*prefs*", "*.ini", "*.ini|*", "*.cfg", "*.conf*", "*.xml", "*.json", "*.plist", "*.toml", "*.yaml", "*.yml", "*layout*", "*toolbar*", "*|*state*", "*|*path*", "*|*dir*", "*|*folder*"]
+not = ["*install*", "*license*", "*licence*", "*password*", "*token*", "*credential*", "*.db*", "*save*", "*.log*", "*/logs*", "*/cache/*", "*/*profile*", "*update*", "*setup*"]
+area = "programs"
+risk = "costs"
+what = ["Einstellungen von {app}", "Settings of {app}"]
+after = ["Sie fallen auf die Standardwerte zurück.", "They fall back to the default values."]
+
+# ---------------------------------------------------------------------------
+# 10. Nachtrag: Verlauf der Adressleiste, Listen zuletzt benutzter Ordner,
+#     Berichte, Nutzungsdaten, Fensterzustand, Werbung, Laufzeitpakete.
+#     Registry-Muster beginnen mit "hk*", damit Dateien nicht treffen.
+# ---------------------------------------------------------------------------
+
+[[class]]
+# Adressleiste: die gespeicherten Eingaben sind ein Verlauf.
+match = ["*|shortcuts*", "*/shortcuts|*", "*|*shortcuts*"]
+not = ["*keyboard*", "*hotkey*", "*license*", "*password*", "*.lnk*"]
+area = "traces"
+risk = "touchy"
+what = ["Adressleisten-Verlauf von {app}", "Address bar history of {app}"]
+after = ["Die Vorschläge der Adressleiste sind weg.", "The address bar suggestions are gone."]
+
+[[class]]
+# Daten von Webseiten-Apps: Offline-Daten lassen sich nicht sicher neu laden.
+match = ["*blob_storage*", "*blob storage*", "*service worker*", "*serviceworker*"]
+not = ["*database*", "*.db*", "*save*", "*login*", "*token*", "*password*", "*local state*", "*cookie*"]
+area = "programs"
+risk = "touchy"
+what = ["Gespeicherte Daten von Webseiten-Apps in {app}", "Saved data of web apps in {app}"]
+after = ["Offline-Daten von Webseiten sind weg.", "Offline data of websites is gone."]
+
+[[class]]
+# Temporäre Ordner im Profil (Pale Moon, Waterfox und ähnliche).
+match = ["*storage/temporary|*", "*storage/temporary/*"]
+not = ["*database*", "*.db*", "*save*", "*cookie*", "*login*", "*token*", "*password*"]
+area = "programs"
+risk = "safe"
+what = ["Temporäre Dateien von {app}", "Temporary files of {app}"]
+after = ["Das Programm legt sie bei Bedarf neu an.", "The program creates them again when needed."]
+
+[[class]]
+# Protokolle auch dort, wo ein Zwischenspeicher-Ordner sie enthält.
+match = ["*|*.log", "*|*.log*", "*|*.cflog*", "*|*log.html*", "*|*debug.txt*", "*|*debug.log*", "*|*logging*", "*/logging|*", "*/logging/*", "*/log|*", "*/logs|*", "*/log/*", "*/logs/*", "*|*.pma"]
+not = ["*database*", "*.db*", "*save*", "*cookie*", "*login*", "*token*", "*license*", "*licence*", "*/*profile*", "*password*", "*session*", "*backup*", "*history*", "*recent*", "*local state*", "*favicons*", "*blog*", "*catalog*", "*logic pro*"]
+area = "programs"
+risk = "safe"
+what = ["Protokolle von {app}", "Logs of {app}"]
+after = ["Entstehen neu, wenn das Programm läuft.", "Are created again when the program runs."]
+
+[[class]]
+# Fehler- und Diagnoseberichte, auch Ordner mit "report" im Namen.
+match = ["*report*", "*diagnos*", "*.dmp*", "*/debug|*", "*/debug/*", "*/errors|*", "*/errors/*", "*|*dump*"]
+not = ["*template*", "*export*", "*reporter*", "*database*", "*.db*", "*save*", "*cookie*", "*login*", "*token*", "*license*", "*licence*", "*password*", "*/*profile*", "*desktop*", "*document*", "*/pictures*", "*project*", "*photo*", "*history*", "*session*"]
+area = "programs"
+risk = "safe"
+what = ["Fehler- oder Diagnoseberichte von {app}", "Error or diagnostic reports of {app}"]
+after = ["Entstehen neu, wenn ein Fehler passiert.", "Are created again when an error happens."]
+
+[[class]]
+# Nutzungs- und Analysedaten, die das Programm neu sammelt.
+match = ["*usage*", "*analytics*", "*metrics*", "*statistic*", "*stats*", "*stat.dat*", "*telemetr*"]
+not = ["*database*", "*.db*", "*save*", "*license*", "*licence*", "*password*", "*token*", "*settings*", "*config*", "*/*profile*", "*session*", "*history*"]
+area = "programs"
+risk = "safe"
+what = ["Nutzungs- oder Analysedaten von {app}", "Usage or analytics data of {app}"]
+after = ["Das Programm sammelt sie neu.", "The program collects them again."]
+
+[[class]]
+# Fensterzustand und Dialoge: nur Größe, Lage und letzte Auswahl.
+match = ["hk*|*dialog*", "hk*|*window*", "hk*|*lastsize*", "hk*/adddialog|*", "*/adddialog|*", "*/windowstate|*"]
+not = ["*save*", "*database*", "*.db*", "*license*", "*licence*", "*password*", "*token*", "*cookie*", "*session*", "*/*profile*", "*template*", "*document*", "*project*"]
+area = "programs"
+risk = "safe"
+what = ["Fensterzustand oder Dialogeinstellungen von {app}", "Window state or dialog settings of {app}"]
+after = ["Fenster und Dialoge öffnen mit Standardwerten.", "Windows and dialogs open with default values."]
+
+[[class]]
+# Listen zuletzt benutzter Ordner und Dateien, meist in der Registry.
+match = ["hk*|*dirs*", "hk*/dirs|*", "hk*/files|*", "hk*|*files*", "hk*/paths|*", "hk*|*paths", "hk*|*lastfolder*", "hk*|*lastflder*", "hk*|*lastsearch*", "hk*|*lastdir*", "hk*|*lastfile*", "hk*|*drives*", "hk*|*filelist*", "hk*/hlp files|*", "hk*/recent|*", "hk*|*recent*", "*/recent|*", "*/recent/*"]
+not = ["*save*", "*database*", "*.db*", "*license*", "*licence*", "*password*", "*token*", "*template*", "*settings*", "*config*", "*plugin*", "*/*profile*", "*programfiles*", "*program files*"]
+area = "traces"
+risk = "safe"
+what = ["Liste zuletzt benutzter Ordner oder Dateien von {app}", "List of recently used folders or files of {app}"]
+after = ["Die Liste beginnt von vorn.", "The list starts again from the beginning."]
+
+[[class]]
+# Werbung, Neuigkeiten und Abrufdaten, die das Programm neu holt.
+match = ["*rss*", "*/news|*", "*/news/*", "*news.xml*", "*unread*", "*promo*", "*advert*", "*/ads|*", "*/ads/*", "*coupon*", "*deals*", "*deliveredaction*", "*tip of the day*", "*whatsnew*", "*commercial*"]
+not = ["*database*", "*.db*", "*save*", "*license*", "*licence*", "*password*", "*token*", "*cookie*", "*login*", "*session*", "*/*profile*", "*mail*", "*message*"]
+area = "programs"
+risk = "safe"
+what = ["Werbung, Neuigkeiten oder Abrufdaten von {app}", "Advertising, news or feed data of {app}"]
+after = ["Kommt beim nächsten Abruf wieder.", "Comes back at the next check."]
+
+[[class]]
+# Laufzeitpakete und Deinstallationsdateien: Reparatur und Entfernen brauchen sie.
+match = ["*redist*", "*uninst*", "*-kb*.exe", "*kb*.exe", "*hotfix*"]
+not = ["*save*", "*database*", "*.db*", "*token*", "*license*", "*licence*", "*password*", "*/*profile*", "*settings*", "*config*"]
+area = "programs"
+risk = "costs"
+what = ["Laufzeitpakete oder Deinstallationsdateien von {app}", "Runtime packages or uninstall files of {app}"]
+after = ["Reparatur oder Entfernen braucht sie eventuell.", "Repair or removal may need them."]
+
+# ---------------------------------------------------------------------------
+# 11. Nachtrag 2: Cookie-Listen, Schriften- und Farblisten, alte Fassungen,
+#     Verlauf (Spanisch), Protokolle mit Namen wie "AnalysisLog" oder "_log".
+# ---------------------------------------------------------------------------
+
+[[class]]
+# Browser laden diese Liste für Cookie-Hinweise von selbst neu.
+match = ["*cookiereadiness*"]
+not = ["*database*", "*.db*", "*save*", "*login*", "*token*", "*password*"]
+area = "programs"
+risk = "safe"
+what = ["Liste für Cookie-Hinweise von {app}", "List for cookie notices of {app}"]
+after = ["Wird beim nächsten Start neu geladen.", "Is loaded again at the next start."]
+
+[[class]]
+# Listen zuletzt geöffneter Projekte, Dateien und Suchen, meist in der Registry.
+match = ["hk*project*|", "hk*closed projects|*", "hk*closed files|*", "hk*recent*|", "hk*recent*|*", "hk*currentmediafilepath|*", "hk*reading locations|*", "hk*iconvectors|file*", "hk*scdemu|imagename*", "hk*bmpath*|*", "hk*lastchatroom*|*", "hk*find*|", "hk*search*|"]
+not = ["*save*", "*database*", "*.db*", "*license*", "*licence*", "*password*", "*token*", "*template*", "*settings*", "*config*", "*/*profile*"]
+area = "traces"
+risk = "safe"
+what = ["Zuletzt geöffnete Projekte, Dateien oder Suchen von {app}", "Recently opened projects, files or searches of {app}"]
+after = ["Die Liste beginnt von vorn.", "The list starts again from the beginning."]
+
+[[class]]
+# Verlauf auch unter spanischem Namen ("historial").
+match = ["*historial*", "*|*history.*"]
+not = ["*cache*", "*.log*", "*install*", "*license*", "*password*", "*database*", "*.db*"]
+area = "traces"
+risk = "touchy"
+what = ["Verlauf von {app}", "History of {app}"]
+after = ["Der Verlauf ist weg. Gespeicherte Dateien bleiben.", "The history is gone. Saved files stay."]
+
+[[class]]
+# Alte Fassungen und Sicherungskopien, die ein Update zurücklässt: nicht angehakt.
+match = ["*|*.old", "*|*.old*", "*|*.older*", "*|*.bad", "*|*.bkp*", "*|*.bak*", "*|*.backup*", "*|*.bck*"]
+not = ["*database*", "*.db*", "*save*", "*license*", "*licence*", "*password*", "*token*", "*/*profile*", "*cookie*"]
+area = "programs"
+risk = "touchy"
+what = ["Alte Fassungen oder Sicherungskopien von {app}", "Old versions or backup copies of {app}"]
+after = ["Alte Stände sind danach weg.", "Old states are gone."]
+
+[[class]]
+# Schriften- und Farblisten, die Adobe und ähnliche beim Start neu bauen.
+match = ["*adobe*|*.lst", "*typespt*|*.lst", "*typesupport*|*.lst", "*/adobe/color|*.lst"]
+not = ["*license*", "*licence*", "*database*", "*.db*", "*save*", "*token*", "*password*"]
+area = "programs"
+risk = "safe"
+what = ["Schriften- oder Farblisten von {app}", "Font or colour lists of {app}"]
+after = ["Entstehen beim nächsten Start neu.", "Are created again at the next start."]
+
+[[class]]
+# Protokolle mit Namen wie "AnalysisLog" oder "xyz_log.txt".
+match = ["*|*_log*", "*|*log.*", "*|*log*.txt*", "*|*log*.dat*", "*|*log*.sr*", "*|*log*.html*", "*|*log*.bin*"]
+not = ["*catalog*", "*blog*", "*dialog*", "*logo*", "*analog*", "*ecolog*", "*technolog*", "*logic pro*", "*database*", "*.db*", "*save*", "*cookie*", "*login*", "*token*", "*license*", "*licence*", "*/*profile*", "*password*", "*session*", "*backup*", "*history*", "*recent*", "*favicons*", "*local state*"]
+area = "programs"
+risk = "safe"
+what = ["Protokolle von {app}", "Logs of {app}"]
+after = ["Entstehen neu, wenn das Programm läuft.", "Are created again when the program runs."]
+
+# ---------------------------------------------------------------------------
+# 7. Nach Bedeutung, vor dem Auffangteil: Begleit- und Bilddateien,
+#    Sicherungen, Suchindex, Aufnahmen, Einstellungen in der Registry.
+# ---------------------------------------------------------------------------
+
+[[class]]
+# Hinweise, Anleitungen und Links, die ein Installer in den Programmordner legt.
+match = ["%programfiles*|*.txt*", "%programfiles*|*.nfo*", "%programfiles*|*.url*", "%programfiles*|*.htm*", "%programfiles*|*.rtf*", "%programfiles*|*.pdf*", "%programfiles*|*.chm*", "%programfiles*|*.hlp*", "%programfiles*|*.ico*", "%programfiles*|*.png*", "%programfiles*|*.jpg*", "%programfiles*|*.gif*", "%programfiles*|*.bmp*"]
+area = "programs"
+risk = "touchy"
+what = ["Hinweise, Anleitungen oder Bilder im Programmordner von {app}", "Notes, guides or pictures in the program folder of {app}"]
+after = ["Fehlen danach im Programmordner. Nicht angehakt.", "Missing afterwards in the program folder. Not ticked."]
+
+[[class]]
+# Sicherungen und Rückgängig-Daten: sie helfen beim Zurücksetzen, nie automatisch löschen.
+match = ["*rollback*", "*undo*", "*snapshot*", "*restore point*", "*recovery*", "*backups*", "*/backup|*", "*/backup/*", "*.gnucash.*"]
+not = ["*cache*", "*log*", "*temp*"]
+area = "programs"
+risk = "touchy"
+what = ["Rückgängig-Daten oder Sicherungen von {app}", "Undo data or backups of {app}"]
+after = ["Zurücksetzen oder Wiederherstellen geht danach nicht mehr.", "Restoring or undoing is no longer possible afterwards."]
+
+[[class]]
+# Absturzspuren, die nur für die Fehlersuche gebraucht werden.
+match = ["*bidmp*", "*crashes*", "*crashdump*", "*crashlog*", "*.rpt|*"]
+area = "programs"
+risk = "safe"
+what = ["Absturzberichte oder Speicherabbilder von {app}", "Crash reports or memory dumps of {app}"]
+after = ["Entstehen bei Bedarf neu, sind nur für die Fehlersuche da.", "Are created again when needed, only useful for finding errors."]
+
+[[class]]
+# Suchindex: wird beim nächsten Suchen neu gebaut, das braucht aber Zeit.
+match = ["*searchindex*", "*search index*", "*/index|*", "*/index/*", "*index-data*", "*.idx|*", "*/indexes|*", "*/indexes/*"]
+area = "programs"
+risk = "costs"
+what = ["Suchindex von {app}", "Search index of {app}"]
+after = ["Wird beim nächsten Suchen neu aufgebaut, das dauert.", "Is rebuilt at the next search, which takes time."]
+
+[[class]]
+# Aufnahmen und Wiederholungen von Spielen oder Programmen: eigene Daten.
+match = ["*replay*"]
+area = "programs"
+risk = "touchy"
+what = ["Aufnahmen oder Wiederholungen von {app}", "Recordings or replays of {app}"]
+after = ["Gehen danach verloren.", "Are lost afterwards."]
+
+[[class]]
+# Bilder im Datenordner, die keine Vorschau sind: können eigene Aufnahmen sein.
+match = ["*|*.png*", "*|*.jpg*", "*|*.jpeg*", "*|*.gif*", "*|*.bmp*", "*|*.ico*", "*|*.svg*", "*|*.webp*"]
+area = "programs"
+risk = "touchy"
+what = ["Bilder von {app}, zum Beispiel eigene Aufnahmen", "Pictures of {app}, for example own captures"]
+after = ["Gehen danach verloren, wenn sie nicht neu entstehen.", "Are lost afterwards if they are not created again."]
+
+[[class]]
+# Einstellungen in der Registry: nach dem Entfernen nehmen Programme ihre Standardwerte.
+match = ["hk*|*"]
+area = "programs"
+risk = "costs"
+what = ["Einstellungen von {app} in der Registry", "Settings of {app} in the registry"]
+after = ["Das Programm nimmt die Standardwerte, bis man sie neu einstellt.", "The program uses its default values until they are set again."]
+
+# ---------------------------------------------------------------------------
+# 8. Nach Bedeutung: Programmdateien, Dokumente, Vorlagen, Papierkorb,
+#    Datenbank-Hilfsdateien, Benachrichtigungen, Miniaturen, weitere Protokolle.
+# ---------------------------------------------------------------------------
+
+[[class]]
+# Programm- und Hilfsdateien im Programmordner: ohne sie startet das Programm nicht.
+match = ["%programfiles*|*.exe*", "%programfiles*|*.dll*", "%programfiles*|*.ocx*", "%programfiles*|*.sys*", "%programfiles*|*.bat*", "%programfiles*|*.cmd*", "%programfiles*|*.msi*", "%programfiles*|*.msp*", "%programfiles*|*.cab*"]
+area = "programs"
+risk = "touchy"
+what = ["Programm- oder Installer-Dateien im Programmordner von {app}", "Program or installer files in the program folder of {app}"]
+after = ["Fehlen danach, das Programm kann dann nicht mehr starten.", "Missing afterwards, the program may no longer start."]
+
+[[class]]
+# Dateien in den Dokumenten: meist eigene Arbeit, nie automatisch angefasst.
+match = ["%userprofile%/documents*"]
+area = "programs"
+risk = "touchy"
+what = ["Dateien in den Dokumenten von {app}, oft eigene Arbeit", "Files in the documents of {app}, often own work"]
+after = ["Gehen danach verloren, wenn sie nicht gesichert sind.", "Are lost afterwards if they are not backed up."]
+
+[[class]]
+# Vorlagen: eigene Vorlagen gehen verloren, Standard-Vorlagen kommen zurück.
+match = ["*/template|*", "*/template/*", "*/templates|*", "*/templates/*", "*|*.pot*", "*|*.dot*", "*|*.xlt*"]
+area = "programs"
+risk = "touchy"
+what = ["Vorlagen von {app}", "Templates of {app}"]
+after = ["Eigene Vorlagen sind danach weg.", "Own templates are gone afterwards."]
+
+[[class]]
+# Papierkorb des Systemlaufwerks: leeren löscht endgültig, daher heikel.
+match = ["%systemdrive%/$recycle.bin*"]
+area = "system"
+risk = "touchy"
+what = ["Papierkorb auf dem Systemlaufwerk", "Recycle bin on the system drive"]
+after = ["Gelöschte Dateien sind danach endgültig weg.", "Deleted files are gone for good afterwards."]
+
+[[class]]
+# Hilfsdateien von Datenbanken (WAL und SHM): beim Löschen während des Laufs kaputt.
+match = ["*-shm|*", "*-wal|*", "*.data-shm*", "*.data-wal*"]
+area = "programs"
+risk = "touchy"
+what = ["Datenbank-Hilfsdateien von {app}", "Database helper files of {app}"]
+after = ["Nur bei geschlossenem Programm sicher, sonst Schaden an den Daten.", "Only safe while the program is closed, otherwise the data can be damaged."]
+
+[[class]]
+# Benachrichtigungen und Zustände, die beim nächsten Start neu entstehen.
+match = ["*wpn*", "*notifications*", "*connectoricons*", "*sharedata*", "*shareidentity*", "*exchange-pro*"]
+area = "programs"
+risk = "costs"
+what = ["Benachrichtigungen oder Zustände von {app}", "Notifications or states of {app}"]
+after = ["Entstehen beim nächsten Start neu, manches verliert seinen Stand.", "Are created again at the next start, some lose their state."]
+
+[[class]]
+# Miniaturen und Kacheln aus Bildspeichern.
+match = ["*imagestore*", "*imageretrieval*", "*photosapptile*", "*tiles|*", "*tiles/*", "*livetile*"]
+area = "programs"
+risk = "safe"
+what = ["Miniaturen oder Kacheln von {app}", "Thumbnails or tiles of {app}"]
+after = ["Entstehen bei Bedarf neu.", "Are created again when needed."]
+
+[[class]]
+# Fehler- und Datenbankprotokolle, die nur für die Fehlersuche gebraucht werden.
+match = ["*errlog*", "*pg_log*", "*|*log"]
+area = "programs"
+risk = "safe"
+what = ["Protokolle von {app}", "Logs of {app}"]
+after = ["Entstehen neu, wenn das Programm läuft.", "Are created again when the program runs."]
+
+# ---------------------------------------------------------------------------
+# 9. Protokollordner auch in Profil- und Speicherpfaden (die Ordnernamen zählen),
+#    Spieldateien im Steam-Ordner.
+# ---------------------------------------------------------------------------
+
+[[class]]
+# Ein Ordner namens logs oder log enthält Protokolle, auch unter einem Profil.
+match = ["*/logs|*", "*/logs/*", "*/log|*", "*/log/*"]
+area = "programs"
+risk = "safe"
+what = ["Protokolle von {app}", "Logs of {app}"]
+after = ["Entstehen neu, wenn das Programm läuft.", "Are created again when the program runs."]
+
+[[class]]
+# Spieldateien, die Steam mitinstalliert: ohne sie startet das Spiel nicht.
+match = ["*/steamapps/common/*"]
+area = "programs"
+risk = "touchy"
+what = ["Spieldateien von {app}", "Game files of {app}"]
+after = ["Fehlen danach, das Spiel muss neu installiert werden.", "Missing afterwards, the game must be installed again."]
+
+# ---------------------------------------------------------------------------
+# 10. Quarantäne von Schutzprogrammen, Dateilisten, Shader-Zwischenspeicher
+#     auch in Spielordnern.
+# ---------------------------------------------------------------------------
+
+[[class]]
+# Quarantäne: Schutzprogramme halten dort Funde zurück. Löschen ist endgültig und heikel.
+match = ["*quarantine*"]
+area = "system"
+risk = "touchy"
+what = ["Quarantäne-Dateien von {app}", "Quarantine files of {app}"]
+after = ["Zurückgehaltene Funde sind danach endgültig weg.", "Held back items are gone for good afterwards."]
+
+[[class]]
+# Dateilisten, die ein Programm beim Teilen neu aufbaut.
+match = ["*filelist*", "*file lists*", "*filelists*"]
+area = "programs"
+risk = "costs"
+what = ["Dateilisten von {app}", "File lists of {app}"]
+after = ["Werden beim nächsten Teilen neu aufgebaut.", "Are rebuilt the next time files are shared."]
+
+[[class]]
+# Shader-Zwischenspeicher in Spielordnern, die beim Start neu entstehen.
+match = ["*/shaders/cache*", "*/shadercache*"]
+area = "programs"
+risk = "safe"
+what = ["Grafik-Zwischenspeicher von {app}", "Graphics cache of {app}"]
+after = ["Entsteht beim nächsten Start neu, der erste Start dauert länger.", "Is created again at the next start, the first start takes longer."]
+
+# ---------------------------------------------------------------------------
+# 12. Nachtrag 3: Telemetrie, Datenbank-Dateien, Protokolle nach dem Wort,
+#     alte Registry-Sicherungen, Suchindex-Dateien, Begleittexte.
+# ---------------------------------------------------------------------------
+
+[[class]]
+# Telemetrie: Qualitätsberichte, die ein Programm von selbst neu sendet.
+match = ["*.sqm", "*/sqm*", "*sqmdata*"]
+area = "programs"
+risk = "safe"
+what = ["Nutzungs- oder Analysedaten von {app}", "Usage or analytics data of {app}"]
+after = ["Entsteht neu, wenn das Programm wieder Daten sammelt.", "Is created again when the program collects data again."]
+
+[[class]]
+# Alte Registry-Sicherungen und umbenannte Altdateien: Rückweg, nicht entbehrlich.
+match = ["*_old", "*.reg", "*.reg|*", "*_old/*"]
+not = ["*database*", "*.db*", "*save*", "*license*", "*licence*", "*password*", "*token*", "*/*profile*", "*cookie*"]
+area = "programs"
+risk = "touchy"
+what = ["Alte Fassungen oder Sicherungskopien von {app}", "Old versions or backup copies of {app}"]
+after = ["Der alte Stand ist danach weg und wird nicht neu angelegt.", "The old state is gone afterwards and is not created again."]
+
+[[class]]
+# Datenbanken, die ein Programm nicht von selbst neu baut.
+match = ["*.tudb*", "*.sdf", "*.mdb", "*.ldb", "*.edb", "*.dbx", "*.mbx", "*.sqlite*"]
+not = ["*cache*", "*log*", "*temp*"]
+area = "programs"
+risk = "touchy"
+what = ["Datenbanken, Sicherungen oder Autosave von {app}", "Databases, backups or autosave of {app}"]
+after = ["Inhalte gehen verloren, die das Programm nicht neu baut.", "Content is lost that the program does not rebuild."]
+
+[[class]]
+# Suchindex-Dateien: das Programm baut sie neu, das dauert aber.
+match = ["*.idx", "*.gid", "*.ft", "*.fts"]
+not = ["*database*", "*save*", "*license*", "*token*"]
+area = "programs"
+risk = "costs"
+what = ["Suchindex von {app}", "Search index of {app}"]
+after = ["Wird neu aufgebaut, die Suche ist danach kurz langsamer.", "Is built again, search is slower for a while afterwards."]
+
+[[class]]
+# Protokolle, nach dem Wort "log" erkannt (ohne Wörter wie Katalog oder Blog).
+match = ["*log*"]
+not = ["*catalog*", "*blog*", "*dialog*", "*logo*", "*analog*", "*ecolog*", "*technolog*", "*logic*", "*logi*", "*logon*", "*logout*", "*login*", "*database*", "*.db*", "*save*", "*cookie*", "*license*", "*licence*", "*password*", "*token*", "*/*profile*", "*history*", "*session*", "*backup*", "*recent*", "*favicons*", "*local state*", "*.sav*", "*tracker*"]
+area = "programs"
+risk = "safe"
+what = ["Protokolle von {app}", "Logs of {app}"]
+after = ["Entsteht beim nächsten Lauf neu.", "Is created again at the next run."]
+
+[[class]]
+# Begleittexte: Hinweise, Lesedateien und Versionsnotizen, die nicht zum Programm gehören.
+match = ["*readme*", "*read me*", "*changelog*", "*release notes*", "*whatsnew*", "*whats new*", "*eula*", "*/help|*", "*/help/*"]
+not = ["*database*", "*.db*", "*save*", "*license*", "*licence*", "*password*", "*token*", "*/*profile*", "*cache*"]
+area = "programs"
+risk = "safe"
+what = ["Hinweise oder Lesedateien von {app}", "Notes or read-me files of {app}"]
+after = ["Nur Begleittexte, das Programm läuft ohne sie.", "Only accompanying texts, the program runs without them."]
+
+# ---------------------------------------------------------------------------
+# 13. Nachtrag 4: Fehlerdateien, Fensterlagen, Sperrdateien, Archive aus Programmordnern,
+#     Datenbanken mit Namen, Autoausfüllen.
+# ---------------------------------------------------------------------------
+
+[[class]]
+# Fehler- und Diagnosedateien, die ein Programm bei Bedarf neu schreibt.
+match = ["*error*", "*failure*", "*diagoutput*", "*diag*output*", "*debuginfo*", "*.dbg", "*console.txt*", "*rkill*"]
+not = ["*database*", "*.db*", "*save*", "*license*", "*licence*", "*password*", "*token*", "*/*profile*", "*cookie*", "*template*", "*settings*", "*config*"]
+area = "programs"
+risk = "safe"
+what = ["Fehler- oder Diagnoseberichte von {app}", "Error or diagnostic reports of {app}"]
+after = ["Entsteht bei Fehlern neu.", "Is created again when errors happen."]
+
+[[class]]
+# Fensterlagen: wo Fenster stehen. Verloren geht nur die Anordnung.
+match = ["*windowpos*", "*window position*", "*windowstate*", "*winpos*", "*window pos*"]
+not = ["*database*", "*.db*", "*save*", "*license*", "*password*", "*token*"]
+area = "programs"
+risk = "safe"
+what = ["Fensterzustand oder Dialogeinstellungen von {app}", "Window state or dialog settings of {app}"]
+after = ["Fenster öffnen sich danach an der Standardstelle.", "Windows then open at the default place."]
+
+[[class]]
+# Sperrdateien und Reste laufender Programme: entbehrlich, wenn nichts läuft.
+match = ["*.lck", "*.chk", "*.lock"]
+not = ["*database*", "*.db*", "*save*", "*license*", "*password*", "*token*", "*/*profile*"]
+area = "system"
+risk = "costs"
+what = ["Temporäre Dateien von {app}", "Temporary files of {app}"]
+after = ["Entstehen neu, wenn das Programm läuft.", "Are created again when the program runs."]
+
+[[class]]
+# Archive und Pakete, die ein Programm im eigenen Ordner geladen hat.
+match = ["*.zip", "*.zip.*", "*.cab", "*.gz", "*.tar.gz", "*.bz2", "*.tar"]
+not = ["*backup*", "*save*", "*database*", "*.db*", "*license*", "*licence*", "*password*", "*token*", "*/*profile*", "*cookie*", "*document*", "*project*", "*/pictures*", "*/music*", "*/videos*", "*/desktop*", "*/downloads*"]
+area = "programs"
+risk = "costs"
+what = ["Installer- oder Update-Dateien von {app}", "Installer or update files of {app}"]
+after = ["Wird bei Bedarf neu geladen.", "Is loaded again when needed."]
+
+[[class]]
+# Datenbank-Dateien mit eigenem Namen, die ein Programm nicht neu baut.
+match = ["*.jmd", "*.dbu", "*.journal", "*.bnk*", "*.hds"]
+not = ["*cache*", "*log*", "*temp*"]
+area = "programs"
+risk = "touchy"
+what = ["Datenbanken, Sicherungen oder Autosave von {app}", "Databases, backups or autosave of {app}"]
+after = ["Inhalte gehen verloren, die das Programm nicht neu baut.", "Content is lost that the program does not rebuild."]
+
+[[class]]
+# Alte Registry-Sicherungen, die ein Programm beim Löschen anlegt.
+match = ["*undeletereg*", "*_tureg*", "*regbak*", "*reg_backup*"]
+area = "programs"
+risk = "touchy"
+what = ["Alte Fassungen oder Sicherungskopien von {app}", "Old versions or backup copies of {app}"]
+after = ["Der alte Stand ist danach weg und wird nicht neu angelegt.", "The old state is gone afterwards and is not created again."]
+
+[[class]]
+# Adressen und Formulardaten zum Ausfüllen: nicht entbehrlich.
+match = ["*autocomplete*", "*formfill*", "*formfiller*", "*autofill*"]
+not = ["*cache*", "*log*"]
+area = "traces"
+risk = "touchy"
+what = ["Browser-Daten von {app}, zum Beispiel Lesezeichen, Adressen oder Einstellungen", "Browser data of {app}, for example bookmarks, addresses or settings"]
+after = ["Gespeicherte Formulareingaben sind danach weg.", "Saved form entries are gone afterwards."]
+
+[[class]]
+# Hilfe- und Hinweisdateien im Programmordner (Windows-Hilfe und Verzeichnisse).
+match = ["%programfiles*|*.diz*", "%programfiles*|*.cnt*", "%programfiles*|*.gid*"]
+area = "programs"
+risk = "touchy"
+what = ["Hinweise, Anleitungen oder Bilder im Programmordner von {app}", "Notes, guides or images in the program folder of {app}"]
+after = ["Hilfetexte fehlen danach, das Programm läuft weiter.", "Help texts are missing afterwards, the program keeps running."]
+
+# ---------------------------------------------------------------------------
+# 14. Nachtrag 5: Ordnernamen ohne Dateimuster (Ganz-Ordner-Einträge).
+# ---------------------------------------------------------------------------
+
+[[class]]
+# Abgebrochene Downloads: der Teil, den das Programm wieder holt.
+match = ["*incomplete*", "*/incomplete|*"]
+not = ["*database*", "*.db*", "*save*", "*license*", "*password*", "*token*"]
+area = "programs"
+risk = "costs"
+what = ["Heruntergeladene Dateien von {app}", "Downloaded files of {app}"]
+after = ["Der Download beginnt danach von vorn.", "The download starts again from the beginning."]
+
+[[class]]
+# Speicherabbilder und Dump-Ordner: entstehen bei Absturz neu.
+match = ["*dump*", "*/dump|*", "*/dump/*"]
+not = ["*database*", "*.db*", "*save*", "*license*", "*password*", "*token*", "*/*profile*", "*cookie*"]
+area = "programs"
+risk = "safe"
+what = ["Absturzberichte oder Speicherabbilder von {app}", "Crash reports or memory dumps of {app}"]
+after = ["Entsteht bei einem Absturz neu.", "Is created again after a crash."]
+
+[[class]]
+# Symbol- und Logo-Zwischenspeicher, die das Programm neu lädt.
+match = ["*jump list icons*", "*jumplist*icon*", "*search logos*", "*peak files*", "*reviewdocuments*", "*collected_torrent*"]
+not = ["*database*", "*.db*", "*save*", "*license*", "*password*", "*token*", "*/*profile*"]
+area = "programs"
+risk = "safe"
+what = ["Zwischenspeicher von {app}", "Cache of {app}"]
+after = ["Entsteht beim nächsten Gebrauch neu.", "Is created again when next used."]
+
+[[class]]
+# Lokale Web-Speicher von Programmen: Daten, die dort liegen, bleiben weg.
+match = ["*localstorage*", "*isolatedstorage*", "*domstore*"]
+not = ["*cache*", "*log*"]
+area = "programs"
+risk = "touchy"
+what = ["Gespeicherte Daten von Webseiten-Apps in {app}", "Saved data of web apps in {app}"]
+after = ["Gespeicherte Einstellungen oder Daten der Web-App sind danach weg.", "Saved settings or data of the web app are gone afterwards."]
+
+[[class]]
+# Sicherungen und Wiederherstellungen, die ein Programm selbst anlegt.
+match = ["*autoback*", "*recovered*", "*/restore|*", "*/restore/*", "*_old*", "*-old*", "*_old|*"]
+not = ["*database*", "*.db*", "*license*", "*password*", "*token*", "*cookie*"]
+area = "programs"
+risk = "touchy"
+what = ["Alte Fassungen oder Sicherungskopien von {app}", "Old versions or backup copies of {app}"]
+after = ["Der alte Stand ist danach weg und wird nicht neu angelegt.", "The old state is gone afterwards and is not created again."]
+
+[[class]]
+# Sitzungsordner: Zustand offener Programme, nicht entbehrlich.
+match = ["*/sessions|*", "*/sessions/*"]
+not = ["*cache*", "*log*", "*database*", "*.db*"]
+area = "programs"
+risk = "touchy"
+what = ["Sitzungen oder Zustand von {app}", "Sessions or state of {app}"]
+after = ["Der letzte Stand offener Programme geht verloren.", "The last state of open programs is lost."]
+
+[[class]]
+# Bildschirmfotos und Aufnahmen, oft eigene Arbeit.
+match = ["*screenshots*", "*screenshot*"]
+not = ["*cache*", "*thumb*"]
+area = "programs"
+risk = "touchy"
+what = ["Bilder von {app}, zum Beispiel eigene Aufnahmen", "Images of {app}, for example own recordings"]
+after = ["Eigene Aufnahmen sind danach weg.", "Own recordings are gone afterwards."]
+
+[[class]]
+# Anhänge aus Mail- und Chat-Programmen, oft eigene Dateien.
+match = ["*attachments*", "*attachment*"]
+not = ["*cache*", "*temp*", "*database*", "*.db*"]
+area = "programs"
+risk = "touchy"
+what = ["Dateien in den Dokumenten von {app}, oft eigene Arbeit", "Files in the documents of {app}, often own work"]
+after = ["Anhänge sind danach weg.", "Attachments are gone afterwards."]
+
+[[class]]
+# Lizenz- und Kopierschutzdaten (DRM): nicht automatisch löschen.
+match = ["*playready*", "*drm*", "*.dvdcss*", "*/.dvdcss*"]
+area = "programs"
+risk = "touchy"
+what = ["Lizenz- oder Aktivierungsdaten von {app}", "License or activation data of {app}"]
+after = ["Das Programm muss neu aktiviert werden.", "The program must be activated again."]
+
+[[class]]
+# Adobe-Aktualisierungsdienst: Protokolle und Daten, die der Dienst neu anlegt.
+match = ["*/arm|*", "*/arm/*"]
+not = ["*database*", "*.db*", "*save*", "*license*", "*password*", "*token*"]
+area = "programs"
+risk = "costs"
+what = ["Installer- oder Update-Dateien von {app}", "Installer or update files of {app}"]
+after = ["Der Dienst legt sie bei der nächsten Prüfung neu an.", "The service creates them again at the next check."]
+
+[[class]]
+match = ["*"]
+area = "programs"
+risk = "touchy"
+what = ["Dateien oder Einträge von {app}, nicht sicher erkannt", "Files or entries of {app}, not clearly recognised"]
+after = ["Unklar, was danach fehlt. Nicht angehakt.", "Unclear what will be missing afterwards. Not ticked."]

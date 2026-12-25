@@ -1,0 +1,141 @@
+# Entwicklerwerkzeuge: Java, .NET, C/C++ (belegt aus Herstellerdoku)
+# Nicht enthalten: JetBrains (Toolbox liegt im selben Ordner), VS Code, Unity, Unreal, Android Studio und Android SDK (Pfade nicht belegt).
+
+[[rule]]
+id = "gradle-build-cache"
+title = "Gradle Build-Cache"
+area = "developer"
+risk = "safe"
+what = ["Ausgaben früherer Gradle-Builds", "Outputs of earlier Gradle builds"]
+after = ["Der nächste Build rechnet diese Schritte neu.", "The next build runs these steps again."]
+windows = ["%USERPROFILE%/.gradle/caches/build-cache-1"]
+linux = ["~/.gradle/caches/build-cache-1"]
+env = ["GRADLE_USER_HOME/caches/build-cache-1"]
+source = "https://docs.gradle.org/current/userguide/directory_layout.html"
+
+[[rule]]
+id = "gradle-dependencies"
+title = "Gradle Abhängigkeiten"
+area = "developer"
+risk = "costs"
+what = ["Heruntergeladene Java-Bibliotheken für Gradle", "Downloaded Java libraries for Gradle"]
+after = ["Gradle lädt die Bibliotheken beim nächsten Build neu. Offline-Builds schlagen so lange fehl.", "Gradle downloads the libraries on the next build. Offline builds fail until then."]
+windows = ["%USERPROFILE%/.gradle/caches/modules-2"]
+linux = ["~/.gradle/caches/modules-2"]
+env = ["GRADLE_USER_HOME/caches/modules-2"]
+source = "https://docs.gradle.org/current/userguide/dependency_caching.html"
+
+[[rule]]
+id = "gradle-jars-transforms"
+title = "Gradle Zwischenstände"
+area = "developer"
+risk = "safe"
+what = ["Instrumentierte Jars und Ergebnisse von Artifact-Transforms", "Instrumented jars and artifact transform results"]
+after = ["Gradle erzeugt sie beim nächsten Build neu, etwas langsamer.", "Gradle creates them again on the next build, a bit slower."]
+windows = ["%USERPROFILE%/.gradle/caches/jars-9", "%USERPROFILE%/.gradle/caches/transforms-3"]
+linux = ["~/.gradle/caches/jars-9", "~/.gradle/caches/transforms-3"]
+env = ["GRADLE_USER_HOME/caches/jars-9", "GRADLE_USER_HOME/caches/transforms-3"]
+source = "https://docs.gradle.org/current/userguide/directory_layout.html"
+
+[[rule]]
+id = "gradle-daemon"
+title = "Gradle Daemon-Ordner"
+area = "developer"
+risk = "safe"
+what = ["Registry und Logs der Gradle-Daemons", "Registry and logs of the Gradle daemons"]
+after = ["Gradle legt den Ordner neu an. Alte Logs fehlen.", "Gradle creates the folder again. Old logs are gone."]
+windows = ["%USERPROFILE%/.gradle/daemon"]
+linux = ["~/.gradle/daemon"]
+env = ["GRADLE_USER_HOME/daemon"]
+busy = ["java"]
+source = "https://docs.gradle.org/current/userguide/directory_layout.html"
+
+[[rule]]
+id = "maven-repository"
+title = "Maven Repository"
+area = "developer"
+risk = "touchy"
+what = ["Heruntergeladene Java-Bibliotheken und mit mvn install eigene installierte Pakete", "Downloaded Java libraries and your own packages installed with mvn install"]
+after = ["Maven lädt Bibliotheken neu. Eigene Pakete fehlen, bis man sie neu installiert.", "Maven downloads libraries again. Your own packages are missing until you install them again."]
+windows = ["%USERPROFILE%/.m2/repository"]
+linux = ["~/.m2/repository"]
+source = "https://maven.apache.org/settings.html"
+
+[[rule]]
+id = "flutter-pub-cache"
+title = "Flutter und Dart Pakete"
+area = "developer"
+risk = "costs"
+what = ["Heruntergeladene Dart- und Flutter-Pakete", "Downloaded Dart and Flutter packages"]
+after = ["pub get lädt die Pakete neu herunter.", "pub get downloads the packages again."]
+windows = ["%LOCALAPPDATA%/Pub/Cache"]
+linux = ["~/.pub-cache"]
+env = ["PUB_CACHE"]
+keep = ["bin", "global_packages"]   # Programme aus "dart pub global activate" bleiben
+source = "https://dart.dev/tools/pub/environment-variables"
+
+[[rule]]
+id = "nuget-packages"
+title = "NuGet Paketordner"
+area = "developer"
+risk = "costs"
+what = ["Alle NuGet-Pakete, die Projekte geladen haben", "All NuGet packages that projects have loaded"]
+after = ["Projekte laden die Pakete beim nächsten Restore neu.", "Projects download the packages again on the next restore."]
+windows = ["%USERPROFILE%/.nuget/packages"]
+linux = ["~/.nuget/packages"]
+env = ["NUGET_PACKAGES"]
+command = ["dotnet", "nuget", "locals", "global-packages", "--clear"]
+source = "https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders"
+
+[[rule]]
+id = "nuget-http-cache"
+title = "NuGet HTTP-Cache"
+area = "developer"
+risk = "safe"
+what = ["Zwischenspeicher der Antworten von NuGet-Quellen", "Cached answers from NuGet feeds"]
+after = ["NuGet fragt die Quellen erneut ab.", "NuGet asks the feeds again."]
+windows = ["%LOCALAPPDATA%/NuGet/v3-cache"]
+linux = ["~/.local/share/NuGet/v3-cache"]
+env = ["NUGET_HTTP_CACHE_PATH"]
+command = ["dotnet", "nuget", "locals", "http-cache", "--clear"]
+source = "https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders"
+
+[[rule]]
+id = "nuget-plugins-cache"
+title = "NuGet Plugin-Cache"
+area = "developer"
+risk = "safe"
+what = ["Ergebnisse der Anfragen an NuGet-Plugins", "Results of requests to NuGet plugins"]
+after = ["NuGet fragt beim nächsten Mal neu nach.", "NuGet asks again next time."]
+windows = ["%LOCALAPPDATA%/NuGet/plugins-cache"]
+linux = ["~/.local/share/NuGet/plugins-cache"]
+env = ["NUGET_PLUGINS_CACHE_PATH"]
+command = ["dotnet", "nuget", "locals", "plugins-cache", "--clear"]
+source = "https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders"
+
+[[rule]]
+id = "vcpkg-archives"
+title = "vcpkg Binär-Cache"
+area = "developer"
+risk = "costs"
+what = ["Fertig gebaute Bibliotheken von vcpkg", "Ready built libraries from vcpkg"]
+after = ["vcpkg baut sie beim nächsten Install neu. Das kann lange dauern.", "vcpkg builds them again on the next install. This can take a long time."]
+windows = ["%LOCALAPPDATA%/vcpkg/archives"]
+linux = ["~/.cache/vcpkg/archives"]
+env = ["VCPKG_DEFAULT_BINARY_CACHE"]
+source = "https://learn.microsoft.com/en-us/vcpkg/users/binarycaching"
+
+[[rule]]
+id = "nuget-temp"
+title = "NuGet Arbeitsordner"
+area = "developer"
+risk = "safe"
+what = ["Arbeitsordner von NuGet für Installation und Restore", "NuGet working folder for installs and restores"]
+after = ["NuGet legt ihn beim nächsten Restore neu an.", "NuGet creates it again on the next restore."]
+windows = ["%TEMP%/NuGetScratch"]
+linux = ["/tmp/NuGetScratch*"]
+env = ["NUGET_SCRATCH"]
+min_age_days = 1
+busy = ["dotnet"]
+command = ["dotnet", "nuget", "locals", "temp", "--clear"]
+source = "https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders"

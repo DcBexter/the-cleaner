@@ -1,0 +1,3750 @@
+# Hintergrund-Wissen: Autostart, Dienste, Aufgaben, Units.
+# Background knowledge: autostart, services, tasks, units.
+#
+# advice: keep = nicht anbieten | optional = nur mit Hinweis, wann man es braucht | off = abschaltbar, folgenlos belegt
+# advice: keep = never offer | optional = offer with the note when it is needed | off = can be turned off, proven harmless
+# match: Dienstname (Windows, kurzer Name); bei user-service Muster mit Suffix _*; Linux: systemd-Unit
+
+[[entry]]
+match = "AarSvc_*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Agent-Aktivierung", "Agent Activation runtime"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "BluetoothUserService_*"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Bluetooth-Benutzerdienst", "Bluetooth User Support Service"]
+why = ["Nur mit Bluetooth-Geräten.", "Only with Bluetooth devices."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "CaptureService_*"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Bildschirmaufnahme für Apps", "Capture Service"]
+why = ["Nur für Apps, die Bildschirm aufnehmen.", "Only for apps that record the screen."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "cbdhsvc_*"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Zwischenablage-Verlauf", "Clipboard User Service"]
+why = ["Nur für Zwischenablage-Verlauf und Geräte-Sync.", "Only for clipboard history and device sync."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "CloudBackupRestoreSvc_*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Cloud-Sicherung", "Cloud Backup and Restore"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "CDPUserSvc_*"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Verbundene Geräte (Benutzer)", "Connected Devices Platform User Service"]
+why = ["Nur für Teilen mit Geräten in der Nähe.", "Only for sharing with nearby devices."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "ConsentUxUserSvc_*"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Zustimmungs-Abfragen für Apps", "ConsentUX"]
+why = ["Nur für Zugriffsabfragen von Apps, z. B. auf den Standort.", "Only for app access prompts, e.g. location."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "PimIndexMaintenanceSvc_*"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Kontakte-Suche", "Contact Data"]
+why = ["Nur für die Suche in Kontakten.", "Only for searching contacts."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "CredentialEnrollmentManagerUserSvc_*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Anmeldedaten-Verwaltung", "Credential Enrollment Manager"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "DeviceAssociationBroker_*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Geräte-Kopplung in Apps", "Device Association Broker"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "DevicePickerUserSvc_*"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Geräteauswahl (Miracast, DLNA)", "DevicePicker"]
+why = ["Nur für Bildschirm-Übertragung zu Fernsehern.", "Only for casting to TVs."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "DevicesFlowUserSvc_*"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Verbinden-Oberfläche", "DevicesFlow"]
+why = ["Nur zum Koppeln von WLAN-Displays und Bluetooth-Geräten.", "Only to pair Wi-Fi displays and Bluetooth devices."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "BcastDVRUserService_*"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Spielaufnahme und Übertragung", "GameDVR and Broadcast User Service"]
+why = ["Nur für Spielaufnahmen und Live-Übertragungen.", "Only for game recordings and live broadcasts."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "MessagingService_*"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Nachrichten-Dienst", "Messaging Service"]
+why = ["Nur für Text-Nachrichten über die Nachrichten-App.", "Only for text messages in the Messaging app."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "NPSMSvc_*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Medien-Sitzungen", "Now Playing Session Manager"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "PenService_*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Stift-Taste", "Pen Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "P9RdrSvc_*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Plan-9-Dateiserver (WSL)", "Plan 9 Redirector"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "PrintWorkflowUserSvc_*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Druck-Workflow", "Print Workflow"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "OneSyncSvc_*"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Synchronisierung (Mail, Kontakte, Kalender)", "Sync Host"]
+why = ["Nur wenn Mail-, Kontakt- oder Kalender-Apps synchronisieren sollen.", "Only if mail, contact or calendar apps must sync."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "UdkUserSvc_*"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Shell-Koordination", "Udk User Service"]
+why = ["Nur für einige Oberflächen-Funktionen der Shell.", "Only for some shell features."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "UserDataSvc_*"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Zugriff auf Nutzerdaten für Apps", "User Data Access"]
+why = ["Nur für Apps, die Kontakte, Kalender oder Nachrichten lesen.", "Only for apps that read contacts, calendars or messages."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "UnistoreSvc_*"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Speicher für Nutzerdaten", "User Data Storage"]
+why = ["Nur für Apps, die Kontakte, Kalender oder Nachrichten speichern.", "Only for apps that store contacts, calendars or messages."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WpnUserService_*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Push-Benachrichtigungen (Benutzer)", "Windows Push Notifications User Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "AxInstSV"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["ActiveX-Installation", "ActiveX Installer"]
+why = ["Nur für alte ActiveX-Steuerelemente im Browser.", "Only for old ActiveX controls in the browser."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "AJRouter"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["AllJoyn-Router", "AllJoyn Router Service"]
+why = ["Nur für AllJoyn-Geräte im Heimnetz.", "Only for AllJoyn devices on the home network."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "AppReadiness"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Vorbereitung neuer Apps", "App Readiness"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "AppIDSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Anwendungsidentität (AppLocker)", "Application Identity"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "Appinfo"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Administrator-Start von Programmen", "Application Information"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "ALG"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Protokoll-Helfer Internetfreigabe", "Application Layer Gateway"]
+why = ["Nur bei Internetverbindungsfreigabe.", "Only with Internet Connection Sharing."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "AppMgmt"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Softwareverteilung per Gruppenrichtlinie", "Application Management"]
+why = ["Nur in Firmennetzen mit Gruppenrichtlinie.", "Only in company networks with Group Policy."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "AppXSVC"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Installation von Store-Apps", "AppX Deployment Service"]
+why = ["Nur wenn du Store-Apps (MSIX) installieren willst.", "Only if you install Store (MSIX) apps."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "AssignedAccessManagerSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Kiosk-Modus", "AssignedAccessManager"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "BthAvctpSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Bluetooth-Audio-Steuerung", "AVCTP Service"]
+why = ["Nur für Bluetooth-Kopfhörer mit Tasten-Steuerung.", "Only for Bluetooth headphones with media keys."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "BITS"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Hintergrund-Downloads", "Background Intelligent Transfer Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "BrokerInfrastructure"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Hintergrundaufgaben-Infrastruktur", "Background Tasks Infrastructure"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "BFE"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Firewall-Filtermodul", "Base Filtering Engine"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "BDESVC"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["BitLocker-Verschlüsselung", "BitLocker Drive Encryption"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "wbengine"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Windows-Sicherungs-Engine", "Block Level Backup Engine"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "BTAGService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Bluetooth-Freisprechen", "Bluetooth Audio Gateway"]
+why = ["Nur für Freisprechen über Bluetooth.", "Only for hands-free calls over Bluetooth."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "bthserv"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Bluetooth-Unterstützung", "Bluetooth Support Service"]
+why = ["Nur mit Bluetooth-Geräten.", "Only with Bluetooth devices."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "PeerDistSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["BranchCache", "BranchCache"]
+why = ["Nur in Firmennetzen mit BranchCache.", "Only in company networks with BranchCache."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "camsvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Zugriffsrechte von Store-Apps", "Capability Access Manager"]
+why = ["Behalten: steuert Kamera- und Mikrofon-Freigabe an Apps (Datenschutz). Microsoft nennt es \"OK to disable\", hier nicht geändert."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "autotimesvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Zeit über Mobilfunk", "Cellular Time"]
+why = ["Nur ohne Internet-Zeitsync, z. B. bei Mobilfunk-Geräten.", "Only without internet time sync, e.g. on mobile devices."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "CertPropSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Zertifikate von Smartcards", "Certificate Propagation"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "ClipSVC"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Store-Lizenzen", "Client License Service"]
+why = ["Nur für Apps aus dem Store, die gekauft wurden.", "Only for paid Store apps."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "CDPSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Verbundene Geräte", "Connected Devices Platform Service"]
+why = ["Nur für Kopplung mit Geräten in der Nähe.", "Only for pairing with nearby devices."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "DiagTrack"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Telemetrie und Nutzungsdaten", "Connected User Experiences and Telemetry"]
+why = ["Schaltet die Übermittlung von Diagnosedaten an Microsoft ab. Apps funktionieren weiter.", "Stops sending diagnostic data to Microsoft. Apps keep working."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "CoreMessaging"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Nachrichten zwischen Systemteilen", "CoreMessaging"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "VaultSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Anmeldedaten-Tresor", "Credential Manager"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "CryptSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Signaturen und Zertifikate", "Cryptographic Services"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "DsSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Datenaustausch zwischen Apps", "Data Sharing Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "DusmSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Datenverbrauch und Limits", "Data Usage"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "DcomLaunch"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["COM-Server-Start", "DCOM Server Process Launcher"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "DoSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Lieferoptimierung (Updates)", "Delivery Optimization"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "DeviceAssociationService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Kopplung von Geräten", "Device Association Service"]
+why = ["Nur beim Koppeln neuer Geräte.", "Only when pairing new devices."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "DeviceInstall"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Geräteerkennung", "Device Install Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "DmEnrollmentSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Geräteverwaltung Anmeldung", "Device Management Enrollment"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "dmwappushservice"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Mobilfunk-Verwaltungsnachrichten", "Device Management WAP Push"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "DsmSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Gerätesoftware (Treiber-Pakete)", "Device Setup Manager"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "DevQueryBroker"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Geräte-Suche für Apps", "DevQuery Background Discovery"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "Dhcp"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["IP-Adressen (DHCP)", "DHCP Client"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "diagsvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Diagnose-Ausführung", "Diagnostic Execution Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "DPS"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Problem-Diagnose", "Diagnostic Policy Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WdiSystemHost"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Diagnose-Host", "Diagnostic System Host"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "DisplayEnhancementService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Bildschirm-Helligkeit", "Display Enhancement Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "DispBrokerDesktopSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Bildschirm-Verwaltung", "Display Policy Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "TrkWks"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Verknüpfte Dateien im Netz", "Distributed Link Tracking Client"]
+why = ["Nur für Verknüpfungen zu Dateien in Netzfreigaben.", "Only for links to files on network shares."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "MSDTC"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Verteilte Transaktionen", "Distributed Transaction Coordinator"]
+why = ["Nur für Apps mit verteilten Transaktionen, z. B. Datenbanken.", "Only for apps with distributed transactions, e.g. databases."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "Dnscache"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["DNS-Auflösung", "DNS Client"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "MapsBroker"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Offline-Karten", "Downloaded Maps Manager"]
+why = ["Nur für Karten-Apps mit Offline-Karten.", "Only for map apps with offline maps."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "embeddedmode"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Hintergrund-Apps", "Embedded Mode"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "EFS"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Dateiverschlüsselung (EFS)", "Encrypting File System"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "EntAppSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Unternehmens-Apps", "Enterprise App Management"]
+why = ["Nur in Firmen mit Geräteverwaltung.", "Only in companies with device management."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "EapHost"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["802.1X-Netzwerkanmeldung", "Extensible Authentication Protocol"]
+why = ["Nur für 802.1X-Netze und einige VPN-Verbindungen.", "Only for 802.1X networks and some VPNs."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "Fax"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Fax", "Fax"]
+why = ["Nur wenn du über Windows faxt.", "Only if you fax through Windows."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "fhsvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Dateiversionen (Dateiversionsverlauf)", "File History Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "fdPHost"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Netzwerk-Erkennung (SSDP, WS-Discovery)", "Function Discovery Provider Host"]
+why = ["Nur zum Finden von Netzwerkgeräten wie Drucker oder Medienserver.", "Only to find network devices like printers or media servers."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "FDResPub"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Netz-Veröffentlichung dieses PCs", "Function Discovery Resource Publication"]
+why = ["Nur wenn andere Geräte diesen PC im Netz finden sollen.", "Only if other devices should find this PC on the network."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "lfsvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Standort", "Geolocation Service"]
+why = ["Nur für Apps, die den Standort brauchen.", "Only for apps that need your location."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "GraphicsPerfSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Grafik-Leistungsüberwachung", "Graphics Performance Monitor"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "gpsvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Gruppenrichtlinien", "Group Policy Client"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "hidserv"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Hot-Tasten und Tastaturen", "Human Interface Device Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "HvHost"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Hyper-V-Leistungszähler", "HV Host Service"]
+why = ["Nur mit Hyper-V-Virtualisierung.", "Only with Hyper-V virtualization."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "vmickvpexchange"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Hyper-V Datenaustausch", "Hyper-V Data Exchange"]
+why = ["Nur in virtuellen Maschinen mit Hyper-V.", "Only in Hyper-V virtual machines."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "vmicguestinterface"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Hyper-V Gastschnittstelle", "Hyper-V Guest Service Interface"]
+why = ["Nur in virtuellen Maschinen mit Hyper-V.", "Only in Hyper-V virtual machines."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "vmicshutdown"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Hyper-V Herunterfahren", "Hyper-V Guest Shutdown"]
+why = ["Nur in virtuellen Maschinen mit Hyper-V.", "Only in Hyper-V virtual machines."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "vmicheartbeat"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Hyper-V Herzschlag", "Hyper-V Heartbeat"]
+why = ["Nur in virtuellen Maschinen mit Hyper-V.", "Only in Hyper-V virtual machines."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "vmicvmsession"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Hyper-V PowerShell Direct", "Hyper-V PowerShell Direct"]
+why = ["Nur für PowerShell-Zugriff auf virtuelle Maschinen.", "Only for PowerShell access to virtual machines."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "vmicrdv"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Hyper-V Remote-Desktop-Virtualisierung", "Hyper-V Remote Desktop Virtualization"]
+why = ["Nur für Remote-Desktop in virtuellen Maschinen.", "Only for remote desktop in virtual machines."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "vmictimesync"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Hyper-V Zeitsync", "Hyper-V Time Synchronization"]
+why = ["Nur in virtuellen Maschinen mit Hyper-V.", "Only in Hyper-V virtual machines."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "vmicvss"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Hyper-V Schattenkopien", "Hyper-V Volume Shadow Copy Requestor"]
+why = ["Nur für Sicherung von virtuellen Maschinen.", "Only for backing up virtual machines."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "IKEEXT"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["IPsec-Schlüsselaustausch", "IKE and AuthIP IPsec Keying Modules"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SharedAccess"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Internetverbindungsfreigabe", "Internet Connection Sharing"]
+why = ["Nur wenn dieser PC anderen Geräten Internet gibt.", "Only if this PC shares its Internet connection."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "iphlpsvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["IPv6-Übergangstechniken", "IP Helper"]
+why = ["Nur für Teredo, 6to4 und ähnliche IPv6-Tunnel.", "Only for Teredo, 6to4 and similar IPv6 tunnels."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "IpxlatCfgSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["IPv4-IPv6-Übersetzung", "IP Translation Configuration"]
+why = ["Nur in IPv6-only-Netzen mit Übersetzung.", "Only in IPv6-only networks with translation."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "PolicyAgent"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["IPsec-Richtlinien", "IPsec Policy Agent"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "KtmRm"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Transaktionen (Kernel)", "KtmRm for Distributed Transaction Coordinator"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "LxpSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Sprachpakete", "Language Experience Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "lltdsvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Netzwerkkarten-Ansicht", "Link-Layer Topology Discovery Mapper"]
+why = ["Nur für die Netzwerkkarte im Explorer.", "Only for the network map in Explorer."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "wlpasvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["SIM-Profile (Mobilfunk)", "Local Profile Assistant"]
+why = ["Nur für Mobilfunk-Profile auf SIM-Karten.", "Only for mobile profiles on SIM cards."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "LSM"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Benutzersitzungen", "Local Session Manager"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "diagnosticshub.standardcollector.service"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Diagnose-Sammler", "Diagnostics Hub Standard Collector"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "wlidsvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Microsoft-Konto-Anmeldung", "Microsoft Account Sign-in Assistant"]
+why = ["Behalten: Anmeldung mit Microsoft-Konto. Microsoft nennt es \"OK to disable\", hier nicht geändert."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WdNisSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Defender Netzwerkschutz", "Defender Network Inspection"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WinDefend"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Microsoft Defender", "Microsoft Defender Antivirus"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "MicrosoftEdgeElevationService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Edge-Aktualisierung (Rechte)", "Edge Elevation Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "edgeupdate"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Edge-Aktualisierung", "Edge Update Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "edgeupdatem"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Edge-Aktualisierung (manuell)", "Edge Update Service (manual)"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "MSiSCSI"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["iSCSI-Speicher", "Microsoft iSCSI Initiator"]
+why = ["Nur für iSCSI-Speicher im Netz.", "Only for iSCSI storage on the network."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "MsKeyboardFilter"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Tastenfilter", "Microsoft Keyboard Filter"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "NgcSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Windows-Hello-Schlüssel", "Microsoft Passport"]
+why = ["Behalten: Anmeldung mit Windows Hello und Schlüsseln. Microsoft nennt es \"OK to disable\", hier nicht geändert."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "NgcCtnrSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Windows-Hello-Container", "Microsoft Passport Container"]
+why = ["Behalten: Anmeldung mit Windows Hello. Microsoft nennt es \"OK to disable\", hier nicht geändert."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "swprv"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Schattenkopien (Software)", "Software Shadow Copy Provider"]
+why = ["Nur für Schattenkopien über Windows-Sicherung.", "Only for shadow copies made by Windows Backup."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "smphost"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Storage Spaces", "Storage Spaces SMP"]
+why = ["Nur wenn du Storage Spaces nutzt.", "Only if you use Storage Spaces."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "InstallService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Store-Installation", "Microsoft Store Install Service"]
+why = ["Nur für die Installation von Store-Apps.", "Only for installing Store apps."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SmsRouter"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["SMS-Weiterleitung", "Microsoft Windows SMS Router"]
+why = ["Nur für SMS-Weiterleitung vom Handy.", "Only for SMS forwarding from a phone."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "NaturalAuthentication"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Entsperren per Nähe (Dynamic Lock)", "Natural Authentication"]
+why = ["Behalten: Gerät-Entsperrung und Dynamic Lock. Microsoft nennt es \"OK to disable\", hier nicht geändert."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "Netlogon"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Domänen-Anmeldung", "Netlogon"]
+why = ["Behalten: Anmeldung in einer Windows-Domäne. Microsoft nennt es \"OK to disable\", hier nicht geändert."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "NcdAutoSetup"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Automatische Einrichtung von Netzwerkgeräten", "Network Connected Devices Auto-Setup"]
+why = ["Nur wenn Windows Netzwerkgeräte automatisch einrichten soll.", "Only if Windows should set up network devices automatically."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "NcbService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Store-Apps mit Internet-Benachrichtigungen", "Network Connection Broker"]
+why = ["Nur für Store-Apps mit Benachrichtigungen aus dem Internet.", "Only for Store apps with internet notifications."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "NcaSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["DirectAccess-Status", "Network Connectivity Assistant"]
+why = ["Nur in Firmennetzen mit DirectAccess.", "Only in company networks with DirectAccess."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "Netman"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Netzwerkverbindungen", "Network Connections"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "netprofm"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Netzwerkprofile", "Network List Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "NlaSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Netzwerk-Standort (Firewall-Profil)", "Network Location Awareness"]
+why = ["Behalten: Firewall-Profile hängen davon ab. Microsoft nennt es \"OK to disable\", hier nicht geändert."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "NetSetupSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Netzwerk-Treiber-Einrichtung", "Network Setup Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "nsi"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Netzwerk-Meldungen", "Network Store Interface Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "CscService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Offlinedateien", "Offline Files"]
+why = ["Nur wenn du Offlinedateien von Netzfreigaben nutzt.", "Only if you use offline files from network shares."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "defragsvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Laufwerke optimieren (TRIM)", "Optimize drives"]
+why = ["Behalten: plant TRIM und Optimierung. Microsoft nennt es \"OK to disable\", hier nicht geändert, weil TRIM für SSDs daran hängt."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WpcMonSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Kindersicherung", "Parental Controls"]
+why = ["Nur wenn Kinderkonten eingerichtet sind.", "Only if child accounts are set up."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SEMgrSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["NFC-Zahlungen", "Payments and NFC/SE Manager"]
+why = ["Nur für NFC-Zahlungen mit diesem Gerät.", "Only for NFC payments on this device."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "PNRPsvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Peer-Namensauflösung", "Peer Name Resolution Protocol"]
+why = ["Nur für Peer-to-Peer-Apps.", "Only for peer-to-peer apps."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "p2psvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Peer-Gruppen", "Peer Networking Grouping"]
+why = ["Nur für Peer-to-Peer-Apps.", "Only for peer-to-peer apps."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "p2pimsvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Peer-Identität", "Peer Networking Identity Manager"]
+why = ["Nur für Peer-to-Peer-Apps.", "Only for peer-to-peer apps."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "PerfHost"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Leistungszähler für fremde Abfragen", "Performance Counter DLL Host"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "pla"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Leistungsprotokolle", "Performance Logs and Alerts"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "PhoneSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Telefon-Status", "Phone Service"]
+why = ["Nur für Anbindung eines Handys als Telefon.", "Only for linking a phone as a telephone."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "PlugPlay"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Plug and Play", "Plug and Play"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "PNRPAutoReg"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["PNRP-Namensveröffentlichung", "PNRP Machine Name Publication"]
+why = ["Nur für Peer-to-Peer-Apps.", "Only for peer-to-peer apps."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WPDBusEnum"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Tragbare Geräte (Medien)", "Portable Device Enumerator"]
+why = ["Nur für Übertragung von Fotos und Musik an Medien-Apps.", "Only for copying photos and music to media apps."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "Power"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Energieverwaltung", "Power"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "Spooler"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Druckerwarteschlange", "Print Spooler"]
+why = ["Nur wenn du drucken willst.", "Only if you print."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "PrintNotify"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Drucker-Benachrichtigungen", "Printer Extensions and Notifications"]
+why = ["Nur für Druckerdialoge und Druckerhersteller-Apps.", "Only for printer dialogs and vendor apps."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "wercplsupport"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Problemberichte-Anzeige", "Problem Reports Control Panel Support"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "TroubleshootingSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Empfohlene Fehlerbehebung", "Recommended Troubleshooting"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "PcaSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Kompatibilität alter Programme", "Program Compatibility Assistant"]
+why = ["Nur für Hinweise bei alten Programmen.", "Only for hints about old programs."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "QWAVE"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Netzwerk-Qualität für Video", "Quality Windows Audio Video Experience"]
+why = ["Nur für Audio- und Video-Streams im Heimnetz.", "Only for audio and video streams on the home network."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "RmSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Flugmodus und Funk", "Radio Management"]
+why = ["Nur wenn du den Flugmodus in Windows umschaltest.", "Only if you switch airplane mode in Windows."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "RasAuto"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Automatische Wählverbindung", "Remote Access Auto Connection Manager"]
+why = ["Nur für Einwahl- oder VPN-Verbindungen.", "Only for dial-up or VPN connections."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "RasMan"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Einwahl und VPN", "Remote Access Connection Manager"]
+why = ["Nur für Einwahl- und VPN-Verbindungen.", "Only for dial-up and VPN connections."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SessionEnv"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Remote-Desktop-Konfiguration", "Remote Desktop Configuration"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "TermService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Remote-Desktop", "Remote Desktop Services"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "UmRdpService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Druckerumleitung Remote-Desktop", "RDS UserMode Port Redirector"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "RpcSs"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Fernaufrufe (RPC)", "Remote Procedure Call"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "RpcLocator"
+os = "windows"
+kind = "service"
+advice = "off"
+what = ["RPC-Namensdienst (alt)", "Remote Procedure Call Locator"]
+why = ["Ohne Funktion in heutigen Windows-Versionen laut Microsoft.", "No function in current Windows versions according to Microsoft."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "RemoteRegistry"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Registrierung aus der Ferne", "Remote Registry"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "RetailDemo"
+os = "windows"
+kind = "service"
+advice = "off"
+what = ["Vorführmodus", "Retail Demo Service"]
+why = ["Nur für Verkaufsvorführungen. Im normalen Betrieb ohne Wirkung.", "Only for retail store demos. No effect in normal use."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SstpSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["SSTP-VPN", "Secure Socket Tunneling Protocol"]
+why = ["Nur für VPN über SSTP.", "Only for VPN over SSTP."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SamSs"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Benutzerkonten-Datenbank", "Security Accounts Manager"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "wscsvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Sicherheitscenter", "Security Center"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SensorDataService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Sensordaten", "Sensor Data Service"]
+why = ["Nur für Sensoren wie Helligkeit oder Lage.", "Only for sensors like brightness or orientation."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SensrSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Sensorüberwachung", "Sensor Monitoring Service"]
+why = ["Nur für Helligkeits- und Lagesensoren.", "Only for brightness and orientation sensors."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SensorService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Lage-Sensor (Drehung)", "Sensor Service"]
+why = ["Nur für automatisches Drehen des Bildschirms.", "Only for automatic screen rotation."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "LanmanServer"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Dateifreigabe (Server)", "Server"]
+why = ["Nur wenn du Ordner oder Drucker im Netz freigibst.", "Only if you share folders or printers on the network."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "shpamsvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Gemeinsamer PC-Modus", "Shared PC Account Manager"]
+why = ["Nur für gemeinsam genutzte PCs mit Konten-Verwaltung.", "Only for shared PCs with account management."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "ShellHWDetection"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Auto-Play bei Geräten", "Shell Hardware Detection"]
+why = ["Nur für Hinweise beim Anstecken von Geräten.", "Only for prompts when you plug in devices."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SCardSvr"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Smartcard-Lesegerät", "Smart Card"]
+why = ["Nur mit Smartcard-Lesegerät.", "Only with a smart card reader."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "ScDeviceEnum"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Smartcard-Geräteliste", "Smart Card Device Enumeration"]
+why = ["Nur für Store-Apps mit Smartcard.", "Only for Store apps with smart cards."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SCPolicySvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Sperre bei Kartenabzug", "Smart Card Removal Policy"]
+why = ["Nur wenn der Desktop beim Ziehen der Smartcard sperren soll.", "Only if the desktop should lock when the smart card is removed."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SNMPTRAP"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["SNMP-Meldungen", "SNMP Trap"]
+why = ["Nur mit SNMP-Überwachung.", "Only with SNMP monitoring."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "sppsvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Windows-Lizenzprüfung", "Software Protection"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SharedRealitySvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Räumliche Wahrnehmung", "Spatial Data Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "svsvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Dateisystem-Prüfung", "Spot Verifier"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SSDPSRV"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["UPnP-Geräteerkennung", "SSDP Discovery"]
+why = ["Nur zum Finden von UPnP-Geräten im Netz.", "Only to find UPnP devices on the network."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "StateRepository"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["App-Modell", "State Repository"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WiaRpc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Scanner-Ereignisse", "Still Image Acquisition Events"]
+why = ["Nur für Scanner und Kameras, die Ereignisse melden.", "Only for scanners and cameras that send events."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "stisvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Scanner und Kameras", "Windows Image Acquisition"]
+why = ["Nur für Scanner und Kameras.", "Only for scanners and cameras."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "StorSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Speicher-Einstellungen", "Storage Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "TieringEngineService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Speicherebenen", "Storage Tiers Management"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SysMain"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Systemleistung (Superfetch)", "SysMain"]
+why = ["Behalten: Microsoft sagt \"Don't disable\". Kein belegter Bremsfaktor."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SENS"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Systemereignisse", "System Event Notification Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SystemEventsBroker"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Hintergrundarbeit von Apps", "System Events Broker"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SgrmBroker"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Plattform-Integrität", "System Guard Runtime Monitor Broker"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "Schedule"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Aufgabenplanung", "Task Scheduler"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "lmhosts"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["NetBIOS über TCP/IP", "TCP/IP NetBIOS Helper"]
+why = ["Nur für alte NetBIOS-Netze und Freigaben.", "Only for old NetBIOS networks and shares."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "TapiSrv"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Telefonie-Schnittstelle", "Telephony"]
+why = ["Nur für Programme, die Telefone steuern.", "Only for programs that control telephones."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "Themes"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Windows-Designs", "Themes"]
+why = ["Nur für Design-Wechsel. Bedienungshilfe-Designs gehen dann nicht.", "Only for theme switching. Accessibility themes stop working."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "TimeBrokerSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Zeitplan für Hintergrundarbeit", "Time Broker"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "TabletInputService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Touch-Tastatur und Schreibfeld", "Touch Keyboard and Handwriting Panel"]
+why = ["Nur für Touch-Tastatur und Handschrift.", "Only for the touch keyboard and handwriting."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "UsoSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Windows-Update-Steuerung", "Update Orchestrator Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "upnphost"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["UPnP-Geräte hosten", "UPnP Device Host"]
+why = ["Nur wenn dieser PC UPnP-Geräte anbieten soll.", "Only if this PC should offer UPnP devices."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "UserManager"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Benutzerverwaltung", "User Manager"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "ProfSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Benutzerprofile", "User Profile Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "vds"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Datenträger-Verwaltung", "Virtual Disk"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "VSS"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Schattenkopien (Sicherung)", "Volume Shadow Copy"]
+why = ["Nur für Schattenkopien und Windows-Sicherung.", "Only for shadow copies and Windows Backup."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "VacSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Raumklang (Mixed Reality)", "Volumetric Audio Compositor"]
+why = ["Nur für Mixed-Reality-Audio.", "Only for mixed reality audio."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WalletService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Wallet-App", "WalletService"]
+why = ["Nur für die Wallet-App.", "Only for the Wallet app."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WarpJITSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Software-Grafik (WARP)", "WarpJITSvc"]
+why = ["Nur für Programme mit Software-Renderer.", "Only for programs with a software renderer."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "TokenBroker"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Web-Konten-Anmeldung für Apps", "Web Account Manager"]
+why = ["Behalten: Anmeldung an Apps und Diensten. Microsoft nennt es \"OK to disable\", hier nicht geändert."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WebClient"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["WebDAV-Freigaben", "Web Client"]
+why = ["Nur für Netzlaufwerke über WebDAV.", "Only for network drives over WebDAV."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WFDSConMgrSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Drahtloses Anzeigen (Miracast)", "Wi-Fi Direct Services Connection Manager"]
+why = ["Nur für Miracast und drahtlose Docks.", "Only for Miracast and wireless docks."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "Audiosrv"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Tonausgabe", "Windows Audio"]
+why = ["Behalten: ohne diesen Dienst kein Ton. Microsoft nennt es \"OK to disable\", hier nicht geändert."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "AudioEndpointBuilder"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Audiogeräte", "Windows Audio Endpoint Builder"]
+why = ["Behalten: ohne diesen Dienst kein Ton. Microsoft nennt es \"OK to disable\", hier nicht geändert."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SDRSVC"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Windows-Sicherung", "Windows Backup"]
+why = ["Nur für Windows-Sicherung und Wiederherstellung.", "Only for Windows Backup and restore."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WbioSrvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Fingerabdruck und Gesicht", "Windows Biometric Service"]
+why = ["Behalten: Anmeldung mit Windows Hello. Microsoft nennt es \"OK to disable\", hier nicht geändert."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "FrameServer"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Kamera-Bilder für Apps", "Windows Camera Frame Server"]
+why = ["Nur für Apps mit Kamera, z. B. Video-Konferenzen.", "Only for apps with the camera, e.g. video calls."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "Wcncsvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["WLAN-Einrichtung (WPS)", "Windows Connect Now"]
+why = ["Nur für WLAN-Einrichtung per WPS-Tasten.", "Only for Wi-Fi setup with WPS buttons."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "Wcmsvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["WLAN-Verbindungsverwaltung", "Windows Connection Manager"]
+why = ["Behalten: Netzwerkverbindung. Microsoft nennt es \"OK to disable\", hier nicht geändert."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "Sense"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Defender ATP", "Windows Defender Advanced Threat Protection"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "mpssvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Windows-Firewall", "Windows Defender Firewall"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WEPHOSTSVC"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Verschlüsselungs-Anbieter (Mail)", "Windows Encryption Provider Host"]
+why = ["Nur für Mail-Konten mit Geräte-Richtlinien.", "Only for mail accounts with device policies."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WerSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Fehlerberichte", "Windows Error Reporting"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "Wecsvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Ereignis-Sammler", "Windows Event Collector"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "EventLog"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Ereignisprotokoll", "Windows Event Log"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "FontCache"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Schriften-Zwischenspeicher", "Windows Font Cache Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "wisvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Windows-Insider", "Windows Insider Service"]
+why = ["Nur für Windows-Insider-Vorabversionen.", "Only for Windows Insider preview builds."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "LicenseManager"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Store-Lizenzen", "Windows License Manager"]
+why = ["Nur für Store-Käufe.", "Only for Store purchases."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "msiserver"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Installation von Programmen (MSI)", "Windows Installer"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "Winmgmt"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Windows-Verwaltung (WMI)", "Windows Management Instrumentation"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WManSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Geräteverwaltung", "Windows Management Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WMPNetworkSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Medienfreigabe (Media Player)", "Windows Media Player Network Sharing"]
+why = ["Nur für Medienfreigabe an andere Geräte.", "Only for sharing media with other devices."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "icssvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Mobiler Hotspot", "Windows Mobile Hotspot Service"]
+why = ["Nur für den mobilen Hotspot.", "Only for the mobile hotspot."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "TrustedInstaller"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Windows-Updates installieren", "Windows Modules Installer"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "spectrum"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Räumliche Wahrnehmung (HoloLens)", "Windows Perception Service"]
+why = ["Nur für HoloLens und Mixed Reality.", "Only for HoloLens and mixed reality."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "perceptionsimulation"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Simulation Mixed Reality", "Windows Perception Simulation"]
+why = ["Nur für Entwicklung mit Mixed Reality.", "Only for mixed reality development."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WpnService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Push-Benachrichtigungen", "Windows Push Notifications System Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "PushToInstall"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Store-Installation aus dem Web", "Windows PushToInstall"]
+why = ["Nur für Store-Installation aus dem Web.", "Only for installing Store apps from the web."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WinRM"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Fernverwaltung (WinRM)", "Windows Remote Management"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WSearch"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Windows-Suche (Index)", "Windows Search"]
+why = ["Nur für die Suche in E-Mail und Dateiinhalten. Dateinamen-Suche bleibt auch so.", "Only for searching e-mail and file contents. File name search still works."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "SecurityHealthService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Sicherheits-Dienst", "Windows Security Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "W32Time"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Zeitsynchronisierung", "Windows Time"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "wuauserv"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Windows Update", "Windows Update"]
+why = ["Behalten: Sicherheitsupdates. Microsoft nennt es \"OK to disable\", hier nicht geändert."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WaaSMedicSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Update-Reparatur", "Windows Update Medic Service"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WinHttpAutoProxySvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Proxy-Erkennung", "WinHTTP Auto-Proxy"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "dot3svc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["802.1X-Kabelnetz", "Wired AutoConfig"]
+why = ["Nur in Kabelnetzen mit 802.1X.", "Only in wired networks with 802.1X."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WLANSVC"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["WLAN", "WLAN AutoConfig"]
+why = ["Behalten: WLAN-Adapter wären sonst nicht ansprechbar. Microsoft nennt es \"OK to disable\", hier nicht geändert."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "wmiApSrv"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["WMI-Leistungsdaten", "WMI Performance Adapter"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "workfolderssvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Arbeitsordner", "Work Folders"]
+why = ["Nur mit Arbeitsordner-Server der Firma.", "Only with a company Work Folders server."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "LanmanWorkstation"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Netzwerk-Client (SMB)", "Workstation"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "WwanSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Mobilfunk-Modem", "WWAN AutoConfig"]
+why = ["Nur für eingebaute Mobilfunk-Modems.", "Only for built-in mobile broadband modems."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "XboxGipSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Xbox-Zubehör", "Xbox Accessory Management"]
+why = ["Nur für Xbox-Controller mit Kabel oder Funk-Adapter.", "Only for Xbox accessories with an adapter."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "XblAuthManager"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Xbox-Live-Anmeldung", "Xbox Live Auth Manager"]
+why = ["Nur für Xbox-Apps und Xbox-Spiele.", "Only for Xbox apps and games."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "XblGameSave"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Xbox-Spielstände", "Xbox Live Game Save"]
+why = ["Nur für Xbox-Spielstände in der Cloud.", "Only for Xbox cloud game saves."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "XboxNetApiSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Xbox-Netzwerk", "Xbox Live Networking Service"]
+why = ["Nur für Xbox-Live-Netzwerk-Funktionen.", "Only for Xbox Live network features."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "NetworkManager.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Netzwerkverwaltung", "NetworkManager"]
+source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
+
+[[entry]]
+match = "systemd-resolved.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["DNS-Auflösung", "systemd-resolved"]
+source = "systemd-Vorgabe-Preset: Debian 12"
+
+[[entry]]
+match = "systemd-timesyncd.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Zeitsynchronisierung", "systemd-timesyncd"]
+source = "systemd-Vorgabe-Preset: Debian 12"
+
+[[entry]]
+match = "chronyd.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Zeitsynchronisierung (chrony)", "chronyd"]
+source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
+
+[[entry]]
+match = "firewalld.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Firewall", "firewalld"]
+source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
+
+[[entry]]
+match = "auditd.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Sicherheits-Protokoll", "auditd"]
+source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
+
+[[entry]]
+match = "gdm.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Anmeldebildschirm", "GNOME Display Manager"]
+source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
+
+[[entry]]
+match = "getty@tty1.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Anmeldung auf der Konsole", "getty on tty1"]
+source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
+
+[[entry]]
+match = "accounts-daemon.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Benutzerkonten", "accounts-daemon"]
+source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
+
+[[entry]]
+match = "dbus-broker.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Systembus", "dbus-broker"]
+source = "systemd-Vorgabe-Preset: Fedora (latest)"
+
+[[entry]]
+match = "dkms.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Kernel-Module nachbauen (Treiber)", "DKMS"]
+source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
+
+[[entry]]
+match = "crond.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Geplante Aufgaben (cron)", "cron"]
+source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
+
+[[entry]]
+match = "dnf-makecache.timer"
+os = "linux"
+kind = "timer"
+advice = "keep"
+what = ["Paketlisten aktualisieren", "dnf makecache"]
+source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
+
+[[entry]]
+match = "fstrim.timer"
+os = "linux"
+kind = "timer"
+advice = "keep"
+what = ["SSD-Trim", "fstrim"]
+source = "systemd-Vorgabe-Preset: Fedora (latest)"
+
+[[entry]]
+match = "systemd-boot-update.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Boot-Manager aktualisieren", "systemd-boot update"]
+source = "systemd-Vorgabe-Preset: Debian 13"
+
+[[entry]]
+match = "cups.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Druckdienst", "CUPS"]
+why = ["Nur wenn du drucken willst.", "Only if you print."]
+source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
+
+[[entry]]
+match = "avahi-daemon.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Netzwerk-Erkennung (mDNS)", "Avahi"]
+why = ["Nur zum Finden von Druckern und Geräten im Netz.", "Only to find printers and devices on the network."]
+source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
+
+[[entry]]
+match = "bluetooth.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Bluetooth", "Bluetooth"]
+why = ["Nur mit Bluetooth-Geräten.", "Only with Bluetooth devices."]
+source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
+
+[[entry]]
+match = "ModemManager.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Mobilfunk-Modem", "ModemManager"]
+why = ["Nur mit Mobilfunk-Modem.", "Only with a mobile broadband modem."]
+source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
+
+[[entry]]
+match = "atd.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Einmalige geplante Befehle (at)", "atd"]
+why = ["Nur wenn du Befehle mit at zu einer Uhrzeit planst.", "Only if you schedule commands with at."]
+source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
+
+[[entry]]
+match = "abrtd.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Absturzberichte (ABRT)", "ABRT"]
+why = ["Nur für Absturzberichte, die ABRT sammelt.", "Only for crash reports collected by ABRT."]
+source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
+
+[[entry]]
+match = "systemd-coredumpd.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Absturzdaten speichern", "systemd-coredump"]
+why = ["Nur für Fehlersuche bei Programmabstürzen.", "Only for debugging program crashes."]
+source = "systemd-Vorgabe-Preset: Arch Linux"
+
+[[entry]]
+match = "PackageKit.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Software-Hintergrunddienst", "PackageKit"]
+why = ["Nur für Software-Center und Paket-Hinweise.", "Only for the software center and package notices."]
+source = "systemd-Vorgabe-Preset: AlmaLinux 8 (RHEL 8 family)"
+
+[[entry]]
+match = "docker.socket"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Docker", "Docker socket"]
+why = ["Nur wenn du Docker nutzt.", "Only if you use Docker."]
+source = "systemd-Vorgabe-Preset: Fedora (latest)"
+
+[[entry]]
+match = "gpsd.socket"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["GPS-Dienst", "gpsd"]
+why = ["Nur mit GPS-Empfänger.", "Only with a GPS receiver."]
+source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
+
+[[entry]]
+match = "cloud-init.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Cloud-Start-Einrichtung", "cloud-init"]
+why = ["Nur auf Cloud-Servern beim Start, sonst ohne Wirkung.", "Only on cloud servers at boot, otherwise no effect."]
+source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
+
+[[entry]]
+match = "NetworkManager-wait-online.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Warten auf Netz beim Start", "NetworkManager wait-online"]
+why = ["Verzögert den Start, bis das Netz steht. Nur nötig, wenn Dienste ein fertiges Netz brauchen.", "Delays boot until the network is up. Only needed if services need a ready network."]
+source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
+
+[[entry]]
+match = "systemd-networkd-wait-online.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Warten auf Netz beim Start (networkd)", "systemd-networkd wait-online"]
+why = ["Verzögert den Start. Nur mit systemd-networkd nötig.", "Delays boot. Only needed with systemd-networkd."]
+source = "systemd-Vorgabe-Preset: Ubuntu 24.04"
+
+[[entry]]
+match = "hypervkvpd.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Hyper-V Datenaustausch", "Hyper-V KVP"]
+why = ["Nur in Hyper-V-Gästen.", "Only in Hyper-V guests."]
+source = "systemd-Vorgabe-Preset: AlmaLinux 8 (RHEL 8 family)"
+
+[[entry]]
+match = "systemd-homed.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Benutzerprofile in Dateien (homed)", "systemd-homed"]
+source = "systemd-Vorgabe-Preset: Debian 12"
+
+# Ergänzt: Updater, Geräte, Spiele, Cloud, Chat, Fernwartung, Datenbanken, Aufgaben ab Werk, Linux.
+# Added: updaters, devices, games, cloud, chat, remote tools, databases, built-in tasks, Linux.
+
+[[entry]]
+match = "AdobeARMservice"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Adobe-Updates im Hintergrund", "Adobe update service"]
+why = ["Nur für automatische Adobe-Updates. Ohne sie fehlen Sicherheitsupdates, bis man sie von Hand holt.", "Only for automatic Adobe updates. Without them, security updates are missing until installed by hand."]
+source = "https://www.adobe.com"
+
+[[entry]]
+match = "Adobe Acrobat Update Task"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Adobe-Updates für Acrobat", "Adobe Acrobat update task"]
+why = ["Nur für automatische Acrobat-Updates. Ohne sie fehlen Sicherheitsupdates, bis man sie von Hand holt.", "Only for automatic Acrobat updates. Without them, security updates are missing until installed by hand."]
+source = "https://www.adobe.com"
+
+[[entry]]
+match = "AGSService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Adobe-Lizenzprüfung", "Adobe Genuine Software Integrity"]
+why = ["Nur für Adobe-Programme mit Lizenzprüfung.", "Only for Adobe programs with a license check."]
+source = "https://www.adobe.com"
+
+[[entry]]
+match = "AdobeFlashPlayerUpdateSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Flash-Player-Updates (veraltet)", "Flash Player update service"]
+why = ["Flash ist seit 2021 abgeschaltet. Der Dienst wird nicht mehr gebraucht.", "Flash was shut down in 2021. The service is no longer needed."]
+source = "https://www.adobe.com"
+
+[[entry]]
+match = "gupdate"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Google-Updates im Hintergrund", "Google Update service (gupdate)"]
+why = ["Ohne sie werden Google-Programme im Hintergrund nicht aktualisiert. Sicherheitsupdates können ausbleiben.", "Without it, Google programs are not updated in the background. Security updates may stay away."]
+source = "https://www.google.com/chrome/"
+
+[[entry]]
+match = "gupdatem"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Google-Updates im Hintergrund", "Google Update service (gupdatem)"]
+why = ["Ohne sie werden Google-Programme im Hintergrund nicht aktualisiert. Sicherheitsupdates können ausbleiben.", "Without it, Google programs are not updated in the background. Security updates may stay away."]
+source = "https://www.google.com/chrome/"
+
+[[entry]]
+match = "GoogleUpdateTaskMachineCore*"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Google-Update-Aufgabe", "Google Update scheduled task"]
+why = ["Ohne sie prüft Google nicht im Zeitplan auf Updates. Sicherheitsupdates können ausbleiben.", "Without it, Google does not check for updates on schedule. Security updates may stay away."]
+source = "https://www.google.com/chrome/"
+
+[[entry]]
+match = "GoogleUpdateTaskMachineUA*"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Google-Update-Aufgabe (Benutzer)", "Google Update user task"]
+why = ["Ohne sie prüft Google nicht im Zeitplan auf Updates. Sicherheitsupdates können ausbleiben.", "Without it, Google does not check for updates on schedule. Security updates may stay away."]
+source = "https://www.google.com/chrome/"
+
+[[entry]]
+match = "BraveSoftwareUpdateTaskMachineCore*"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Brave-Update-Aufgabe", "Brave update scheduled task"]
+why = ["Nur für Brave-Updates im Hintergrund. Ohne Aufgabe kommen Sicherheitsupdates nur beim Start von Brave.", "Only for background Brave updates. Without this task, security updates come only at Brave start."]
+source = "https://brave.com"
+
+[[entry]]
+match = "BraveSoftwareUpdateTaskMachineUA*"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Brave-Update-Aufgabe (Benutzer)", "Brave update user task"]
+why = ["Nur für Brave-Updates im Hintergrund. Ohne Aufgabe kommen Sicherheitsupdates nur beim Start von Brave.", "Only for background Brave updates. Without this task, security updates come only at Brave start."]
+source = "https://brave.com"
+
+[[entry]]
+match = "BraveElevationService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Brave-Installation mit Adminrechten", "Brave elevation service"]
+why = ["Nur für Installation und Update von Brave mit Adminrechten.", "Only for installing or updating Brave with admin rights."]
+source = "https://brave.com"
+
+[[entry]]
+match = "MicrosoftEdgeUpdateTaskMachineCore*"
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Edge-Update-Aufgabe", "Edge update scheduled task"]
+source = "https://www.microsoft.com/edge"
+
+[[entry]]
+match = "MicrosoftEdgeUpdateTaskMachineUA*"
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Edge-Update-Aufgabe (Benutzer)", "Edge update user task"]
+source = "https://www.microsoft.com/edge"
+
+[[entry]]
+match = "Java Update Scheduler"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Java-Updates prüfen", "Java update scheduler"]
+why = ["Nur mit installiertem Java. Mit Java fehlen ohne diese Aufgabe Sicherheitsupdates.", "Only with Java installed. With Java, security updates are missing without this task."]
+source = "https://www.java.com"
+
+[[entry]]
+match = "MozillaMaintenance"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Firefox-Wartungsdienst für Updates", "Mozilla Maintenance Service"]
+why = ["Nur für Firefox-Updates mit Adminrechten. Ohne sie fehlen Firefox-Sicherheitsupdates, bis man sie von Hand holt.", "Only for Firefox updates with admin rights. Without it, Firefox security updates are missing until installed by hand."]
+source = "https://www.mozilla.org/firefox/"
+
+[[entry]]
+match = "Firefox Background Update*"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Firefox-Hintergrundupdate", "Firefox background update"]
+why = ["Nur für Firefox-Updates im Hintergrund. Ohne sie kommen Sicherheitsupdates nur bei Handaktualisierung.", "Only for background Firefox updates. Without it, security updates come only when updating by hand."]
+source = "https://www.mozilla.org/firefox/"
+
+[[entry]]
+match = "Firefox Default Browser Agent*"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Firefox-Standardbrowser-Prüfung", "Firefox default browser agent"]
+why = ["Nur für den Hinweis, ob Firefox Standardbrowser ist.", "Only for the check whether Firefox is the default browser."]
+source = "https://www.mozilla.org/firefox/"
+
+[[entry]]
+match = "Opera scheduled Autoupdate*"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Opera-Updates prüfen", "Opera automatic update check"]
+why = ["Nur für automatische Opera-Updates. Ohne sie kommen Sicherheitsupdates nur von Hand.", "Only for automatic Opera updates. Without them, security updates come only by hand."]
+source = "https://www.opera.com"
+
+[[entry]]
+match = "OneDrive Standalone Update Task*"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["OneDrive-Update separat", "OneDrive standalone update"]
+why = ["Nur wenn OneDrive nicht genutzt wird. OneDrive aktualisiert sich auch selbst.", "Only if OneDrive is not used. OneDrive also updates itself."]
+source = "https://support.microsoft.com/onedrive"
+
+[[entry]]
+match = "OneDrive Reporting Task*"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["OneDrive-Berichte", "OneDrive reporting task"]
+why = ["Sendet nur Berichte an Microsoft. OneDrive läuft auch ohne.", "Only sends reports to Microsoft. OneDrive runs without it."]
+source = "https://support.microsoft.com/onedrive"
+
+[[entry]]
+match = "DropboxUpdateTaskMachineCore*"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Dropbox-Update-Aufgabe", "Dropbox update scheduled task"]
+why = ["Nur für Dropbox-Updates im Hintergrund. Ohne Aufgabe fehlen Sicherheitsupdates, bis man sie von Hand holt.", "Only for background Dropbox updates. Without this task, security updates are missing until installed by hand."]
+source = "https://www.dropbox.com"
+
+[[entry]]
+match = "DropboxUpdateTaskMachineUA*"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Dropbox-Update-Aufgabe (Benutzer)", "Dropbox update user task"]
+why = ["Nur für Dropbox-Updates im Hintergrund. Ohne Aufgabe fehlen Sicherheitsupdates, bis man sie von Hand holt.", "Only for background Dropbox updates. Without this task, security updates are missing until installed by hand."]
+source = "https://www.dropbox.com"
+
+[[entry]]
+match = "DbxSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Dropbox-Updates im Hintergrund", "Dropbox update service"]
+why = ["Nur für Dropbox-Updates im Hintergrund. Ohne sie fehlen Sicherheitsupdates, bis man sie von Hand holt.", "Only for background Dropbox updates. Without them, security updates are missing until installed by hand."]
+source = "https://www.dropbox.com"
+
+[[entry]]
+match = "NvDriverUpdateCheckDaily_*"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["NVIDIA prüft täglich auf Treiber", "NVIDIA daily driver check"]
+why = ["Ohne sie prüft NVIDIA nicht selbst. Treiber dann von Hand holen, sonst fehlen Sicherheitsfixes.", "Without it NVIDIA does not check itself. Get drivers by hand, or security fixes are missing."]
+source = "checked"
+
+[[entry]]
+match = "NVIDIA App SelfUpdate_*"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["NVIDIA-App aktualisiert sich", "NVIDIA app self update"]
+why = ["Nur die NVIDIA-App. Treiber bleiben unberührt.", "Only the NVIDIA app. Drivers are not affected."]
+source = "checked"
+
+[[entry]]
+match = "NvContainerLocalSystem"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["NVIDIA-Hintergrunddienst", "NVIDIA LocalSystem container"]
+why = ["Nötig für die NVIDIA-Systemsteuerung und Treiber-Funktionen.", "Needed for the NVIDIA control panel and driver functions."]
+source = "https://www.nvidia.com"
+
+[[entry]]
+match = "NVDisplay.ContainerLocalSystem"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["NVIDIA-Anzeige-Dienst", "NVIDIA display container"]
+why = ["Nötig für NVIDIA-Einstellungen. Ohne ihn fehlen Anzeigeoptionen.", "Needed for NVIDIA settings. Without it display options are missing."]
+source = "checked"
+
+[[entry]]
+match = "NvTelemetryContainer"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["NVIDIA-Nutzungsdaten", "NVIDIA telemetry container"]
+why = ["Sendet Nutzungsdaten an NVIDIA. Der Treiber läuft ohne ihn.", "Sends usage data to NVIDIA. The driver runs without it."]
+source = "https://www.nvidia.com"
+
+[[entry]]
+match = "NvStreamSvc"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["NVIDIA-Streaming", "NVIDIA streaming service"]
+why = ["Nur für Streaming und Aufnahme mit GeForce-Funktionen.", "Only for streaming and recording with GeForce features."]
+source = "https://www.nvidia.com"
+
+[[entry]]
+match = "nvagent"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["NVIDIA-Netzwerkvirtualisierung", "Network Virtualization Service"]
+why = ["Nur für Netzwerk-Virtualisierung. Sonst nicht nötig.", "Only for network virtualization. Otherwise not needed."]
+source = "checked"
+
+[[entry]]
+match = "CorsairService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Corsair-Dienst (iCUE)", "Corsair service"]
+why = ["Nur für Corsair-Geräte mit iCUE, etwa Tastatur oder Lüfter.", "Only for Corsair devices with iCUE, such as keyboard or fans."]
+source = "https://www.corsair.com"
+
+[[entry]]
+match = "CorsairCpuIdService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Corsair CPU-Kennung", "Corsair CpuIdService"]
+why = ["Nur für Kühler-Anzeigen in iCUE.", "Only for cooler displays in iCUE."]
+source = "checked"
+
+[[entry]]
+match = "CorsairDeviceListerService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Corsair-Geräteliste", "Corsair device listing service"]
+why = ["Nur für die Geräteliste in iCUE.", "Only for the device list in iCUE."]
+source = "checked"
+
+[[entry]]
+match = "iCUE Launcher.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Corsair iCUE startet im Hintergrund", "Corsair iCUE starts in background"]
+why = ["Nötig für Beleuchtung und Profile. Geräte laufen sonst mit Standardwerten.", "Needed for lighting and profiles. Devices otherwise use default values."]
+source = "checked"
+
+[[entry]]
+match = "RtkAudioUniversalService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Realtek-Audio-Einstellungen", "Realtek audio universal service"]
+why = ["Nur für die Realtek-Systemsteuerung. Der Ton läuft ohne ihn.", "Only for the Realtek control panel. Sound works without it."]
+source = "https://www.realtek.com"
+
+[[entry]]
+match = "IntelAudioService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Intel-Audio-Zusatzdienst", "Intel audio service"]
+why = ["Nur für Intel-Audio-Zusatzfunktionen.", "Only for extra Intel audio functions."]
+source = "https://www.intel.com"
+
+[[entry]]
+match = "jhi_service"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Intel-Anwendungsladedienst", "Intel dynamic application loader"]
+why = ["Nur für Intel-Zusatzsoftware. Sonst nicht nötig.", "Only for Intel add-on software. Otherwise not needed."]
+source = "https://www.intel.com"
+
+[[entry]]
+match = "LMS"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Intel-Fernverwaltung (AMT)", "Intel management and security service"]
+why = ["Nur bei Verwaltung über Intel AMT aus dem Netz.", "Only for remote management through Intel AMT."]
+source = "https://www.intel.com"
+
+[[entry]]
+match = "LogiRegistryService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Logitech-Registrierung", "Logitech registry service"]
+why = ["Nur für Logitech-Software wie G HUB.", "Only for Logitech software such as G HUB."]
+source = "https://www.logitech.com"
+
+[[entry]]
+match = "lghub_agent.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Logitech G HUB startet im Hintergrund", "Logitech G HUB agent"]
+why = ["Nur für Tasten und Beleuchtung von Logitech-Geräten.", "Only for keys and lighting of Logitech devices."]
+source = "https://www.logitech.com"
+
+[[entry]]
+match = "RzSDKService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Razer-Chroma-Dienst", "Razer Chroma SDK service"]
+why = ["Nur für Razer-Beleuchtung und Razer-Software.", "Only for Razer lighting and Razer software."]
+source = "https://www.razer.com"
+
+[[entry]]
+match = "SteelSeriesGGClient.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["SteelSeries GG startet im Hintergrund", "SteelSeries GG client"]
+why = ["Nur für SteelSeries-Geräte und -Software.", "Only for SteelSeries devices and software."]
+source = "https://steelseries.com"
+
+[[entry]]
+match = "ArmouryCrateService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["ASUS Armoury Crate", "ASUS Armoury Crate service"]
+why = ["Nur für ASUS-Software und Beleuchtung.", "Only for ASUS software and lighting."]
+source = "https://www.asus.com"
+
+[[entry]]
+match = "GigabyteUpdateService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Gigabyte-Update-Dienst", "Gigabyte update service"]
+why = ["Nur für Gigabyte-Software-Updates.", "Only for Gigabyte software updates."]
+source = "https://www.gigabyte.com"
+
+[[entry]]
+match = "HPSupportSolutionsFrameworkService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["HP-Support-Dienst", "HP support solutions framework"]
+why = ["Nur für HP-Support und HP-Updates.", "Only for HP support and HP updates."]
+source = "https://support.hp.com"
+
+[[entry]]
+match = "HotKeyServiceUWP"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["HP-Sondertasten", "HP hotkey service"]
+why = ["Nur für HP-Sondertasten.", "Only for HP special keys."]
+source = "https://support.hp.com"
+
+[[entry]]
+match = "DellHardwareSupport"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Dell-Hardware-Unterstützung", "Dell hardware support"]
+why = ["Nur für Dell-Diagnose und Dell-Software.", "Only for Dell diagnostics and Dell software."]
+source = "https://www.dell.com"
+
+[[entry]]
+match = "ImControllerService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Lenovo-Verwaltung", "Lenovo management service"]
+why = ["Nur für Lenovo-Software wie Vantage.", "Only for Lenovo software such as Vantage."]
+source = "https://www.lenovo.com"
+
+[[entry]]
+match = "RadeonSoftware.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["AMD-Radeon-Software startet im Hintergrund", "AMD Radeon Software starts in background"]
+why = ["Nur für Radeon-Einstellungen und Treiber-Hinweise.", "Only for Radeon settings and driver notices."]
+source = "https://www.amd.com"
+
+[[entry]]
+match = "AppleMobileDeviceService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Apple-Gerätedienst", "Apple Mobile Device service"]
+why = ["Nur für iPhone und iPad, die per Kabel verbunden werden.", "Only for iPhones and iPads connected by cable."]
+source = "https://support.apple.com"
+
+[[entry]]
+match = "Bonjour Service"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Bonjour (Gerätesuche im Netz)", "Bonjour service"]
+why = ["Nur für Drucker- und Gerätesuche im Netz, etwa AirPrint.", "Only for finding printers and devices on the network, such as AirPrint."]
+source = "https://support.apple.com"
+
+[[entry]]
+match = "Steam Client Service"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Steam-Hintergrunddienst", "Steam client service"]
+why = ["Nur für Installation und Updates von Steam-Spielen mit Adminrechten.", "Only for installing and updating Steam games with admin rights."]
+source = "checked"
+
+[[entry]]
+match = "steam.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Steam startet im Hintergrund", "Steam starts in background"]
+why = ["Nur für Steam-Spiele, die im Hintergrund laden sollen.", "Only for Steam games that should download in background."]
+source = "checked"
+
+[[entry]]
+match = "EpicGamesLauncher.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Epic Games startet im Hintergrund", "Epic Games launcher"]
+why = ["Nur für Epic-Spiele und Gratis-Hinweise.", "Only for Epic games and free game notices."]
+source = "https://www.epicgames.com"
+
+[[entry]]
+match = "Battle.net.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Battle.net startet im Hintergrund", "Battle.net launcher"]
+why = ["Nur für Blizzard-Spiele.", "Only for Blizzard games."]
+source = "https://www.blizzard.com"
+
+[[entry]]
+match = "GalaxyClient.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["GOG Galaxy startet im Hintergrund", "GOG Galaxy"]
+why = ["Nur für GOG-Spiele.", "Only for GOG games."]
+source = "https://www.gog.com"
+
+[[entry]]
+match = "EADesktop.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["EA-App startet im Hintergrund", "EA app"]
+why = ["Nur für EA-Spiele.", "Only for EA games."]
+source = "https://www.ea.com"
+
+[[entry]]
+match = "UbisoftConnect.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Ubisoft Connect startet im Hintergrund", "Ubisoft Connect"]
+why = ["Nur für Ubisoft-Spiele.", "Only for Ubisoft games."]
+source = "https://www.ubisoft.com"
+
+[[entry]]
+match = "RiotClientServices.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Riot Client startet im Hintergrund", "Riot Client"]
+why = ["Nur für Riot-Spiele.", "Only for Riot games."]
+source = "https://www.riotgames.com"
+
+[[entry]]
+match = "OneDrive.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["OneDrive synchronisiert im Hintergrund", "OneDrive syncs in background"]
+why = ["Nur wenn OneDrive genutzt wird. Ohne Start wird nichts synchronisiert.", "Only if OneDrive is used. Nothing syncs without the start."]
+source = "https://support.microsoft.com/onedrive"
+
+[[entry]]
+match = "Dropbox.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Dropbox synchronisiert im Hintergrund", "Dropbox syncs in background"]
+why = ["Nur wenn Dropbox genutzt wird.", "Only if Dropbox is used."]
+source = "https://www.dropbox.com"
+
+[[entry]]
+match = "GoogleDriveFS.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Google Drive synchronisiert im Hintergrund", "Google Drive syncs in background"]
+why = ["Nur wenn Google Drive genutzt wird.", "Only if Google Drive is used."]
+source = "https://www.google.com/drive/"
+
+[[entry]]
+match = "nextcloud.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Nextcloud synchronisiert im Hintergrund", "Nextcloud syncs in background"]
+why = ["Nur wenn Nextcloud genutzt wird.", "Only if Nextcloud is used."]
+source = "https://nextcloud.com"
+
+[[entry]]
+match = "iCloudDrive.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["iCloud Drive synchronisiert im Hintergrund", "iCloud Drive syncs in background"]
+why = ["Nur wenn iCloud Drive genutzt wird.", "Only if iCloud Drive is used."]
+source = "https://support.apple.com/icloud"
+
+[[entry]]
+match = "MEGAsync.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["MEGA synchronisiert im Hintergrund", "MEGA syncs in background"]
+why = ["Nur wenn MEGA genutzt wird.", "Only if MEGA is used."]
+source = "https://mega.io"
+
+[[entry]]
+match = "pCloud Drive.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["pCloud synchronisiert im Hintergrund", "pCloud syncs in background"]
+why = ["Nur wenn pCloud genutzt wird.", "Only if pCloud is used."]
+source = "https://www.pcloud.com"
+
+[[entry]]
+match = "Teams.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Teams startet beim Anmelden", "Teams starts at sign-in"]
+why = ["Nur wenn Teams genutzt wird. Anrufe kommen ohne Start nicht an.", "Only if Teams is used. Calls do not arrive without a start."]
+source = "https://www.microsoft.com/microsoft-teams"
+
+[[entry]]
+match = "ms-teams.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Teams (neu) startet beim Anmelden", "Teams (new) starts at sign-in"]
+why = ["Nur wenn Teams genutzt wird.", "Only if Teams is used."]
+source = "https://www.microsoft.com/microsoft-teams"
+
+[[entry]]
+match = "Discord.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Discord startet beim Anmelden", "Discord starts at sign-in"]
+why = ["Nur wenn Discord genutzt wird. Anrufe kommen ohne Start nicht an.", "Only if Discord is used. Calls do not arrive without a start."]
+source = "https://discord.com"
+
+[[entry]]
+match = "slack.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Slack startet beim Anmelden", "Slack starts at sign-in"]
+why = ["Nur wenn Slack genutzt wird.", "Only if Slack is used."]
+source = "https://slack.com"
+
+[[entry]]
+match = "Zoom.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Zoom startet beim Anmelden", "Zoom starts at sign-in"]
+why = ["Nur für Zoom-Meetings.", "Only for Zoom meetings."]
+source = "https://zoom.us"
+
+[[entry]]
+match = "Skype.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Skype startet beim Anmelden", "Skype starts at sign-in"]
+why = ["Nur wenn Skype genutzt wird.", "Only if Skype is used."]
+source = "https://www.skype.com"
+
+[[entry]]
+match = "Spotify.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Spotify startet beim Anmelden", "Spotify starts at sign-in"]
+why = ["Nur für Musik über Spotify.", "Only for music through Spotify."]
+source = "https://www.spotify.com"
+
+[[entry]]
+match = "Telegram.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Telegram startet beim Anmelden", "Telegram starts at sign-in"]
+why = ["Nur wenn Telegram genutzt wird.", "Only if Telegram is used."]
+source = "https://telegram.org"
+
+[[entry]]
+match = "AvastSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Avast-Virenschutz", "Avast antivirus service"]
+source = "https://www.avast.com"
+
+[[entry]]
+match = "AVGSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["AVG-Virenschutz", "AVG antivirus service"]
+source = "https://www.avg.com"
+
+[[entry]]
+match = "avp"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Kaspersky-Virenschutz", "Kaspersky antivirus service"]
+source = "https://www.kaspersky.com"
+
+[[entry]]
+match = "NortonSecurity"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Norton-Schutz", "Norton security service"]
+source = "https://www.norton.com"
+
+[[entry]]
+match = "ekrn"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["ESET-Virenschutz", "ESET service"]
+source = "https://www.eset.com"
+
+[[entry]]
+match = "BitdefenderAgent"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Bitdefender-Schutz", "Bitdefender agent"]
+source = "https://www.bitdefender.com"
+
+[[entry]]
+match = "MBAMService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Malwarebytes-Schutz", "Malwarebytes service"]
+source = "https://www.malwarebytes.com"
+
+[[entry]]
+match = "SAVService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Sophos-Virenschutz", "Sophos antivirus service"]
+source = "https://www.sophos.com"
+
+[[entry]]
+match = "WRSVC"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Webroot-Schutz", "Webroot service"]
+source = "https://www.webroot.com"
+
+[[entry]]
+match = "OpenVPNService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["OpenVPN-Dienst", "OpenVPN service"]
+why = ["Nur für OpenVPN-Verbindungen.", "Only for OpenVPN connections."]
+source = "https://openvpn.net"
+
+[[entry]]
+match = "WireGuardTunnel$*"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["WireGuard-Tunnel", "WireGuard tunnel"]
+why = ["Nur für aktive WireGuard-Tunnel.", "Only for active WireGuard tunnels."]
+source = "https://www.wireguard.com"
+
+[[entry]]
+match = "Tailscale"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Tailscale-VPN", "Tailscale VPN"]
+why = ["Nur wenn das Tailscale-Netz genutzt wird.", "Only if the Tailscale network is used."]
+source = "https://tailscale.com"
+
+[[entry]]
+match = "TeamViewer"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Fernwartung (TeamViewer)", "TeamViewer remote service"]
+why = ["Nur wenn andere den Rechner per TeamViewer steuern sollen.", "Only if others should control this computer with TeamViewer."]
+source = "checked"
+
+[[entry]]
+match = "AnyDesk"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Fernzugriff (AnyDesk)", "AnyDesk service"]
+why = ["Nur für Fernzugriff per AnyDesk.", "Only for remote access with AnyDesk."]
+source = "https://anydesk.com"
+
+[[entry]]
+match = "RustDesk"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Fernzugriff (RustDesk)", "RustDesk service"]
+why = ["Nur für Fernzugriff per RustDesk.", "Only for remote access with RustDesk."]
+source = "https://rustdesk.com"
+
+[[entry]]
+match = "chromoting"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Chrome-Fernzugriff", "Chrome Remote Desktop host"]
+why = ["Nur für Chrome Remote Desktop.", "Only for Chrome Remote Desktop."]
+source = "https://remotedesktop.google.com"
+
+[[entry]]
+match = "uvnc_service"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["UltraVNC-Server", "UltraVNC server"]
+why = ["Nur wenn der Rechner per VNC erreichbar sein soll.", "Only if the computer should be reachable by VNC."]
+source = "https://www.uvnc.com"
+
+[[entry]]
+match = "tvnserver"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["TightVNC-Server", "TightVNC server"]
+why = ["Nur wenn der Rechner per VNC erreichbar sein soll.", "Only if the computer should be reachable by VNC."]
+source = "https://www.tightvnc.com"
+
+[[entry]]
+match = "SplashtopRemoteService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Fernzugriff (Splashtop)", "Splashtop remote service"]
+why = ["Nur für Fernzugriff per Splashtop.", "Only for remote access with Splashtop."]
+source = "https://www.splashtop.com"
+
+[[entry]]
+match = "MySQL*"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["MySQL-Datenbank", "MySQL database"]
+why = ["Nur für lokale MySQL-Datenbanken. Entwickler brauchen sie.", "Only for local MySQL databases. Developers need them."]
+source = "https://www.mysql.com"
+
+[[entry]]
+match = "postgresql-x64-*"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["PostgreSQL-Datenbank", "PostgreSQL database"]
+why = ["Nur für lokale PostgreSQL-Datenbanken. Entwickler brauchen sie.", "Only for local PostgreSQL databases. Developers need them."]
+source = "https://www.postgresql.org"
+
+[[entry]]
+match = "MSSQLSERVER"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["SQL Server", "SQL Server"]
+why = ["Nur für lokale SQL-Server-Datenbanken.", "Only for local SQL Server databases."]
+source = "https://learn.microsoft.com/sql/"
+
+[[entry]]
+match = "MSSQL$*"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["SQL-Server-Instanz", "SQL Server named instance"]
+why = ["Nur für benannte SQL-Server-Instanzen.", "Only for named SQL Server instances."]
+source = "https://learn.microsoft.com/sql/"
+
+[[entry]]
+match = "SQLBrowser"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["SQL-Server-Browser", "SQL Server Browser"]
+why = ["Nur für benannte SQL-Server-Instanzen im Netz.", "Only for named SQL Server instances on the network."]
+source = "https://learn.microsoft.com/sql/"
+
+[[entry]]
+match = "MongoDB"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["MongoDB-Datenbank", "MongoDB database"]
+why = ["Nur für lokale MongoDB-Datenbanken.", "Only for local MongoDB databases."]
+source = "https://www.mongodb.com"
+
+[[entry]]
+match = "Redis"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Redis-Speicher", "Redis server"]
+why = ["Nur für lokalen Redis-Speicher.", "Only for local Redis storage."]
+source = "https://redis.io"
+
+[[entry]]
+match = "com.docker.service"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["Docker-Hintergrunddienst", "Docker background service"]
+why = ["Nur wenn Docker genutzt wird. Container starten sonst nicht.", "Only if Docker is used. Containers do not start otherwise."]
+source = "https://docs.docker.com"
+
+[[entry]]
+match = "Docker Desktop.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Docker Desktop startet beim Anmelden", "Docker Desktop starts at sign-in"]
+why = ["Nur wenn Container genutzt werden.", "Only if containers are used."]
+source = "checked"
+
+[[entry]]
+match = "WSLService"
+os = "windows"
+kind = "service"
+advice = "optional"
+what = ["WSL-Dienst (Linux unter Windows)", "WSL service"]
+why = ["Nur für Linux unter Windows. Entwickler brauchen ihn.", "Only for Linux under Windows. Developers need it."]
+source = "checked"
+
+[[entry]]
+match = "ollama app.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Ollama startet beim Anmelden", "Ollama starts at sign-in"]
+why = ["Nur für lokale KI-Modelle mit Ollama.", "Only for local AI models with Ollama."]
+source = "https://ollama.com"
+
+[[entry]]
+match = "Focusrite Notifier.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Focusrite-Hinweise", "Focusrite notifier"]
+why = ["Nur für Focusrite-Audiogeräte.", "Only for Focusrite audio devices."]
+source = "checked"
+
+[[entry]]
+match = "SecurityHealthSystray.exe"
+os = "windows"
+kind = "autostart"
+advice = "keep"
+what = ["Windows-Sicherheit im Infobereich", "Windows Security tray icon"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = "Creative Cloud.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Adobe Creative Cloud startet", "Adobe Creative Cloud starts"]
+why = ["Nur für Adobe-Programme und Adobe-Updates.", "Only for Adobe programs and Adobe updates."]
+source = "https://www.adobe.com"
+
+[[entry]]
+match = "Greenshot.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["Greenshot-Screenshots", "Greenshot screenshot tool"]
+why = ["Nur wenn Greenshot für Screenshots genutzt wird.", "Only if Greenshot is used for screenshots."]
+source = "https://getgreenshot.org"
+
+[[entry]]
+match = "ShareX.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["ShareX-Screenshots", "ShareX screenshot tool"]
+why = ["Nur wenn ShareX für Screenshots genutzt wird.", "Only if ShareX is used for screenshots."]
+source = "https://getsharex.com"
+
+[[entry]]
+match = "PowerToys.exe"
+os = "windows"
+kind = "autostart"
+advice = "optional"
+what = ["PowerToys startet beim Anmelden", "PowerToys starts at sign-in"]
+why = ["Nur für die PowerToys-Werkzeuge.", "Only for the PowerToys tools."]
+source = "https://learn.microsoft.com/windows/powertoys/"
+
+[[entry]]
+match = "Microsoft Compatibility Appraiser"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Kompatibilitätsprüfung mit Nutzungsdaten", "Compatibility appraiser with usage data"]
+why = ["Sendet Nutzungsdaten an Microsoft. Kompatibilitätshinweise entfallen.", "Sends usage data to Microsoft. Compatibility notices stop."]
+source = "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization"
+
+[[entry]]
+match = "ProgramDataUpdater"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Telemetrie-Aktualisierung", "Telemetry data updater"]
+why = ["Nur für Telemetrie-Daten an Microsoft.", "Only for telemetry data sent to Microsoft."]
+source = "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization"
+
+[[entry]]
+match = "Consolidator"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Programm zur Verbesserung (Nutzungsdaten)", "Customer experience consolidator"]
+why = ["Sendet Nutzungsdaten an Microsoft.", "Sends usage data to Microsoft."]
+source = "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization"
+
+[[entry]]
+match = "UsbCeip"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["USB-Nutzungsdaten", "USB customer experience task"]
+why = ["Sendet Daten zu USB-Geräten an Microsoft.", "Sends USB device data to Microsoft."]
+source = "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization"
+
+[[entry]]
+match = "QueueReporting"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Fehlerberichte senden", "Windows error reporting queue"]
+why = ["Sendet gesammelte Absturzberichte an Microsoft.", "Sends collected crash reports to Microsoft."]
+source = "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization"
+
+[[entry]]
+match = "Microsoft-Windows-DiskDiagnosticDataCollector"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Festplatten-Diagnosedaten", "Disk diagnostic data collector"]
+why = ["Sammelt Festplatten-Daten für Microsoft.", "Collects disk data for Microsoft."]
+source = "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization"
+
+[[entry]]
+match = "Power Efficiency Diagnostics"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Energie-Diagnose", "Power efficiency diagnostics"]
+why = ["Nur für Energie-Berichte in der Systemsteuerung.", "Only for power reports in the control panel."]
+source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+
+[[entry]]
+match = "WinSAT"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Leistungsbewertung", "Windows system assessment"]
+why = ["Nur für die Leistungsbewertung in den Einstellungen.", "Only for the performance rating in settings."]
+source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+
+[[entry]]
+match = "Automatic App Update"
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Store-Apps automatisch aktualisieren", "Store app automatic update"]
+why = ["Store-Apps aktualisieren sich dann nicht von selbst. Sicherheitsupdates kommen nur von Hand.", "Store apps then do not update by themselves. Security updates come only by hand."]
+source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+
+[[entry]]
+match = "StartComponentCleanup"
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Aufräumen des Komponentenspeichers", "Component store cleanup"]
+source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+
+[[entry]]
+match = "ScheduledDefrag"
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Defragmentieren von Festplatten", "Scheduled disk optimization"]
+source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+
+[[entry]]
+match = "Windows Defender Scheduled Scan"
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Virenscan von Windows", "Windows Defender scheduled scan"]
+source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+
+[[entry]]
+match = "Windows Defender Cache Maintenance"
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Pflege des Schutz-Caches", "Windows Defender cache maintenance"]
+source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+
+[[entry]]
+match = "Windows Defender Cleanup"
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Aufräumen des Schutzes", "Windows Defender cleanup"]
+source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+
+[[entry]]
+match = "Windows Defender Verification"
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Prüfung des Schutzes", "Windows Defender verification"]
+source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+
+[[entry]]
+match = "Schedule Maintenance Work"
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Windows-Wartung", "Windows maintenance"]
+source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+
+[[entry]]
+match = "snapd.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Snap-Paketverwaltung", "Snap package daemon"]
+why = ["Nur für Snap-Programme. Ohne Snap nicht nötig.", "Only for Snap programs. Not needed without Snap."]
+source = "https://snapcraft.io/docs"
+
+[[entry]]
+match = "snapd.socket"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Snap-Paketverwaltung (Socket)", "Snap daemon socket"]
+why = ["Nur für Snap-Programme. Ohne Snap nicht nötig.", "Only for Snap programs. Not needed without Snap."]
+source = "https://snapcraft.io/docs"
+
+[[entry]]
+match = "tracker-miner-fs-3.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Dateisuche (Tracker)", "Tracker file indexer"]
+why = ["Nur für die Dateisuche im Desktop.", "Only for file search in the desktop."]
+source = "https://wiki.gnome.org/Projects/Tracker"
+
+[[entry]]
+match = "localsearch-3.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Dateisuche (Localsearch, neuer Name von Tracker)", "Localsearch file indexer"]
+why = ["Nur für die Dateisuche im Desktop.", "Only for file search in the desktop."]
+source = "https://wiki.gnome.org/Projects/Tracker"
+
+[[entry]]
+match = "baloo_file.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Dateisuche (KDE Baloo)", "KDE Baloo file indexer"]
+why = ["Nur für die Dateisuche in KDE.", "Only for file search in KDE."]
+source = "https://community.kde.org/Baloo"
+
+[[entry]]
+match = "unattended-upgrades.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Automatische Sicherheitsupdates", "Automatic security updates"]
+source = "https://wiki.debian.org/UnattendedUpgrades"
+
+[[entry]]
+match = "insights-client.timer"
+os = "linux"
+kind = "timer"
+advice = "optional"
+what = ["Red-Hat-Insights-Bericht", "Red Hat Insights report"]
+why = ["Nur für Berichte an Red Hat Insights.", "Only for reports to Red Hat Insights."]
+source = "https://access.redhat.com/products/red-hat-insights"
+
+[[entry]]
+match = "rhsmcertd.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Erneuerung der Red-Hat-Zertifikate", "Red Hat subscription certificate daemon"]
+source = "https://access.redhat.com"
+
+[[entry]]
+match = "tuned.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Leistungsprofile", "tuned performance profiles"]
+why = ["Ohne tuned gelten Standardwerte. Nur für Server mit Profil.", "Without tuned default values apply. Only for servers with a profile."]
+source = "https://github.com/redhat-performance/tuned"
+
+[[entry]]
+match = "postfix.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Mailversand (Postfix)", "Postfix mail server"]
+why = ["Nur für lokalen Mailversand.", "Only for local mail delivery."]
+source = "https://www.postfix.org"
+
+[[entry]]
+match = "libvirtd.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Virtuelle Maschinen (KVM)", "libvirt virtual machines"]
+why = ["Nur mit virtuellen Maschinen.", "Only with virtual machines."]
+source = "https://libvirt.org"
+
+[[entry]]
+match = "docker.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Docker", "Docker"]
+why = ["Nur wenn Container genutzt werden.", "Only if containers are used."]
+source = "https://docs.docker.com"
+
+[[entry]]
+match = "podman.socket"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Podman-Dienst", "Podman socket"]
+why = ["Nur für Container mit Podman über den Socket.", "Only for containers with Podman through the socket."]
+source = "https://podman.io"
+
+[[entry]]
+match = "podman-restart.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Container nach Neustart starten", "Podman restart containers"]
+why = ["Nur für Container, die nach dem Neustart laufen sollen.", "Only for containers that should run after a reboot."]
+source = "https://podman.io"
+
+[[entry]]
+match = "smb.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Windows-Freigaben (Samba)", "Samba file sharing"]
+why = ["Nur wenn andere Rechner per Samba zugreifen.", "Only if other computers access through Samba."]
+source = "https://www.samba.org"
+
+[[entry]]
+match = "nmb.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Samba-Namensdienst", "Samba name service"]
+why = ["Nur mit Samba-Freigaben im Netz.", "Only with Samba shares on the network."]
+source = "https://www.samba.org"
+
+[[entry]]
+match = "rpcbind.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["NFS-Dienst (rpcbind)", "rpcbind"]
+why = ["Nur für Netzwerkfreigaben über NFS.", "Only for network shares over NFS."]
+source = "https://linux-nfs.org"
+
+[[entry]]
+match = "nfs-server.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["NFS-Freigaben", "NFS server"]
+why = ["Nur wenn dieser Rechner NFS-Freigaben anbietet.", "Only if this computer offers NFS shares."]
+source = "https://linux-nfs.org"
+
+[[entry]]
+match = "bolt.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Thunderbolt-Geräte", "Thunderbolt device manager"]
+why = ["Nur für Thunderbolt-Geräte.", "Only for Thunderbolt devices."]
+source = "https://gitlab.freedesktop.org/bolt/bolt"
+
+[[entry]]
+match = "switcheroo-control.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Grafikumschaltung (Laptop)", "GPU switching"]
+why = ["Nur bei Laptops mit zwei Grafikkarten.", "Only on laptops with two graphics cards."]
+source = "https://gitlab.freedesktop.org/hadess/switcheroo-control"
+
+[[entry]]
+match = "iio-sensor-proxy.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Lagesensor (Bildschirm drehen)", "Orientation sensor proxy"]
+why = ["Nur zum Drehen des Bildschirms.", "Only to rotate the screen."]
+source = "https://gitlab.freedesktop.org/hadess/iio-sensor-proxy"
+
+[[entry]]
+match = "geoclue.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Standortdienst", "Location service"]
+why = ["Nur für Apps, die den Standort brauchen.", "Only for apps that need the location."]
+source = "https://gitlab.freedesktop.org/geoclue/geoclue"
+
+[[entry]]
+match = "colord.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Farbprofile", "Color profile manager"]
+why = ["Nur für Farbprofile von Bildschirm und Drucker.", "Only for color profiles of screen and printer."]
+source = "https://www.freedesktop.org/software/colord/"
+
+[[entry]]
+match = "cockpit.socket"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Web-Oberfläche (Cockpit)", "Cockpit web console"]
+why = ["Nur wenn Sie den Rechner im Browser verwalten.", "Only if the computer is managed in a browser."]
+source = "https://cockpit-project.org"
+
+[[entry]]
+match = "gnome-remote-desktop.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["GNOME-Fernzugriff", "GNOME remote desktop"]
+why = ["Nur für Fernzugriff auf den Desktop.", "Only for remote access to the desktop."]
+source = "https://gitlab.gnome.org/GNOME/gnome-remote-desktop"
+
+[[entry]]
+match = "low-memory-monitor.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Warnung bei wenig Speicher", "Low memory monitor"]
+why = ["Nur für Warnungen bei fast vollem Speicher.", "Only for warnings when memory is nearly full."]
+source = "https://gitlab.freedesktop.org/hadess/low-memory-monitor"
+
+[[entry]]
+match = "power-profiles-daemon.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Energieprofile", "Power profiles"]
+why = ["Ohne ihn fehlen die Umschalter für Energiesparen.", "Without it the power mode switches are missing."]
+source = "https://gitlab.freedesktop.org/upower/power-profiles-daemon"
+
+[[entry]]
+match = "fwupd.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Firmware-Updates", "Firmware updates"]
+source = "https://fwupd.org"
+
+[[entry]]
+match = "smartd.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Festplatten-Überwachung (SMART)", "Disk health monitoring (SMART)"]
+source = "https://www.smartmontools.org"
+
+[[entry]]
+match = "sshd.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Fernzugriff per SSH", "SSH remote access"]
+source = "https://www.openssh.com"
+
+[[entry]]
+match = "nvidia-persistenced.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["NVIDIA-Dauerdienst", "NVIDIA persistence daemon"]
+why = ["Nur für Rechenlast mit CUDA. Spart Startzeit.", "Only for CUDA compute loads. Saves start time."]
+source = "https://docs.nvidia.com"
+
+[[entry]]
+match = "cups-browsed.service"
+os = "linux"
+kind = "service"
+advice = "optional"
+what = ["Drucker im Netz finden", "Browse network printers"]
+why = ["Nur für Drucker, die im Netz gesucht werden.", "Only for printers found on the network."]
+source = "https://openprinting.github.io"
+
+[[entry]]
+match = "apt-daily.timer"
+os = "linux"
+kind = "timer"
+advice = "keep"
+what = ["Paketlisten aktualisieren", "Daily package list update"]
+source = "https://wiki.debian.org/UnattendedUpgrades"

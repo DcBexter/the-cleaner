@@ -1,0 +1,48 @@
+# Linux, Systemposten (nur mit Adminrechten, nie angehakt).
+# Gemessen und belegt: siehe source je Regel. Nicht aufgenommen: /tmp und /var/tmp (systemd-tmpfiles),
+# Journal, Paket-Caches, alte Kernel (Systembefehle, eigenes Modul).
+
+[[rule]]
+id = "system-rotated-logs"
+title = "Alte Protokolle"
+area = "system"
+risk = "costs"
+what = ["Alte, gepackte Protokolle, die logrotate schon verdichtet hat", "Old compressed logs that logrotate already packed"]
+after = ["Der alte Verlauf ist weg. Neue Protokolle entstehen weiter.", "The old history is gone. New logs keep being written."]
+linux = ["/var/log/*"]
+only = ["*.gz", "*.xz", "*.zst", "*.1", "*-20*"]
+admin = true
+source = "https://man7.org/linux/man-pages/man8/logrotate.8.html"
+
+[[rule]]
+id = "system-coredumps"
+title = "Absturzberichte von systemd"
+area = "system"
+risk = "costs"
+what = ["Gespeicherte Speicherabbilder abgestürzter Programme", "Saved memory images of crashed programs"]
+after = ["Die Absturzberichte sind weg. Neue entstehen bei neuen Abstürzen.", "The crash reports are gone. New ones appear with new crashes."]
+linux = ["/var/lib/systemd/coredump/*"]
+admin = true
+source = "https://www.freedesktop.org/software/systemd/man/latest/systemd-coredump.html"
+
+[[rule]]
+id = "system-crash-reports"
+title = "Absturzberichte der Anwendungen"
+area = "system"
+risk = "costs"
+what = ["Gesammelte Absturzberichte von Programmen", "Collected crash reports of programs"]
+after = ["Die Berichte sind weg. Neue entstehen bei neuen Abstürzen.", "The reports are gone. New ones appear with new crashes."]
+linux = ["/var/crash/*"]
+admin = true
+source = "https://manpages.debian.org/bookworm/apport/apport.8.en.html"
+
+[[rule]]
+id = "system-support-archives"
+title = "Support-Archive und ABRT-Berichte"
+area = "system"
+risk = "costs"
+what = ["Archive von sosreport und ABRT-Absturzberichte", "Archives made by sosreport and ABRT crash reports"]
+after = ["Die Archive sind weg. Ein Support-Fall braucht sie vielleicht noch.", "The archives are gone. A support case may still need them."]
+linux = ["/var/tmp/sosreport-*", "/var/tmp/abrt/*"]
+admin = true
+source = "https://github.com/sosreport/sos"
