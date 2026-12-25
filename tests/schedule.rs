@@ -40,7 +40,8 @@ fn system_the_schedule_cleans_what_is_safe() {
     if std::env::var_os("CLEANER_SYSTEM_TESTS").is_none() {
         return;
     }
-    let home = tempfile::tempdir().unwrap();
+    // Not in the temp folder: there everything from today stays.
+    let home = tempfile::tempdir_in(std::env::home_dir().unwrap()).unwrap();
     if cfg!(unix) {
         cleans(Path::new(CLI), home.path());
     }

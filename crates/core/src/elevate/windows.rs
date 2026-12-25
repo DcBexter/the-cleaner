@@ -21,12 +21,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_CANCELLED, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE,
-    HLOCAL, LocalFree, WAIT_OBJECT_0,
+    HLOCAL, LUID, LocalFree, WAIT_OBJECT_0,
 };
 use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows::Win32::Security::{
-    GetTokenInformation, ImpersonateLoggedOnUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ACCESS_MASK,
-    TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_IMPERSONATE, TOKEN_QUERY, TokenElevation,
+    AdjustTokenPrivileges, GetTokenInformation, ImpersonateLoggedOnUser, ImpersonateSelf, LUID_AND_ATTRIBUTES,
+    LookupPrivilegeValueW, PSECURITY_DESCRIPTOR, SE_DEBUG_NAME, SE_PRIVILEGE_ENABLED, SECURITY_ATTRIBUTES,
+    SecurityImpersonation, TOKEN_ACCESS_MASK, TOKEN_ADJUST_PRIVILEGES, TOKEN_DUPLICATE, TOKEN_ELEVATION,
+    TOKEN_IMPERSONATE, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenElevation,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING,
@@ -40,9 +42,9 @@ use windows::Win32::System::Pipes::{
 };
 use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, GetProcessId, INFINITE, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForMultipleObjects,
-    WaitForSingleObject,
+    CreateEventW, GetCurrentProcess, GetCurrentThread, GetProcessId, INFINITE, OpenProcess, OpenProcessToken,
+    OpenThreadToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    QueryFullProcessImageNameW, WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_Profile, FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesCommon,
@@ -126,8 +128,33 @@ fn is_our_helper(pipe: &Pipe, helper: &OwnedHandle, program: &Path) -> bool {
 /// The helper: finds the pipe that was named, and refuses to talk to any other program than ours.
 pub(super) fn accept(args: &[String]) -> Result<(Link, User), Text> {
     let (pipe, process) = connect(args)?;
-    let user = token_of(HANDLE(process.as_raw_handle())).map_err(super::failed)?;
+    let user = as_administrator(|| token_of(HANDLE(process.as_raw_handle()))).map_err(super::failed)?;
     Ok((link(Arc::new(pipe)), user))
+}
+
+/// Runs `f` with the right to open processes of other accounts. When an administrator types in his password for a user
+/// who has no such rights himself, the caller belongs to somebody else. On a thread of its own, so nothing we start gets
+/// this right too. Without administrator rights only our own processes open, as always.
+fn as_administrator<T: Send>(f: impl FnOnce() -> io::Result<T> + Send) -> io::Result<T> {
+    let ask = || -> windows::core::Result<()> {
+        let (mut token, mut id) = (HANDLE::default(), LUID::default());
+        // SAFETY: the thread is ours, the name is a constant, and all others are valid memory for the results. The token
+        // was just given to us and is closed once.
+        unsafe {
+            ImpersonateSelf(SecurityImpersonation)?;
+            OpenThreadToken(GetCurrentThread(), TOKEN_ADJUST_PRIVILEGES, true, &mut token)?;
+            let token = OwnedHandle::from_raw_handle(token.0);
+            LookupPrivilegeValueW(PCWSTR::null(), SE_DEBUG_NAME, &mut id)?;
+            let one = LUID_AND_ATTRIBUTES { Luid: id, Attributes: SE_PRIVILEGE_ENABLED };
+            let wanted = TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [one] };
+            AdjustTokenPrivileges(HANDLE(token.as_raw_handle()), false, Some(&wanted), 0, None, None)
+        }
+    };
+    let work = || {
+        let _ = ask();
+        f()
+    };
+    thread::scope(|scope| scope.spawn(work).join()).unwrap_or_else(|_| Err(io::ErrorKind::Other.into()))
 }
 
 /// `process` must be open.
@@ -196,17 +223,20 @@ fn connect(args: &[String]) -> Result<(Pipe, OwnedHandle), Text> {
     if server != caller {
         return Err(strange());
     }
-    // SAFETY: only numbers are passed.
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, server) }
-        .map_err(|_| strange())?;
-    // SAFETY: the handle was just given to us, and nobody else closes it.
-    let process = unsafe { OwnedHandle::from_raw_handle(process.0) };
+    let process = as_administrator(|| open(server)).map_err(|_| strange())?;
     let program = path_of(HANDLE(process.as_raw_handle())).map_err(|_| strange())?;
     let own = own_path().map_err(|_| strange())?;
     if !is_ours(&program, &own) {
         return Err(strange());
     }
     Ok((pipe, process))
+}
+
+fn open(process: u32) -> io::Result<OwnedHandle> {
+    // SAFETY: only numbers are passed.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, process) };
+    // SAFETY: the handle was just given to us, and nobody else closes it.
+    Ok(unsafe { OwnedHandle::from_raw_handle(process.map_err(io_error)?.0) })
 }
 
 /// Our window or our terminal program right beside the helper, or the same file: one of them alone is both sides.
@@ -687,17 +717,70 @@ pub(super) mod tests {
         assert!(report.open.is_empty() && !log.exists(), "{report:?}");
     }
 
+    /// Plays the window of an ordinary user, when the test below starts it as one. It does nothing otherwise.
+    #[test]
+    fn another_account() {
+        let Some(id) = std::env::args().skip_while(|arg| arg != "caller").nth(1) else { return };
+        let pipe = create(&format!("{PIPE}{id}")).unwrap();
+        crate::journal::write_fixture(
+            &own_path().unwrap().with_file_name("caller.pid"),
+            &std::process::id().to_string(),
+        );
+        pipe.connect(&open(std::process::id()).unwrap(), Instant::now() + PATIENCE).unwrap();
+        // Until the other side is done
+        let _ = link(Arc::new(pipe)).reader.read(&mut [0]);
+    }
+
+    /// Somebody without administrator rights asked, and an administrator typed in his password: the helper belongs to
+    /// another account than the window. Here with an account made for it, on the runners of GitHub.
+    #[test]
+    fn system_the_helper_of_another_account_knows_who_asked() {
+        if std::env::var_os("CLEANER_SYSTEM_TESTS").is_none() {
+            return;
+        }
+        let windows = PathBuf::from(folder(&FOLDERID_System, None).unwrap());
+        let tool = |name: &str, args: &[&str]| {
+            let limits = Limits { timeout: Duration::from_secs(60), max_output: 10_000 };
+            run(&windows.join(name), args, limits, &AtomicBool::new(false)).is_ok_and(|out| out.success())
+        };
+        let own = own_path().unwrap();
+        let (window, pid) = (own.with_file_name(WINDOW), own.with_file_name("caller.pid"));
+        assert!(tool("cmd.exe", &["/D", "/C", "copy", "/Y", own.to_str().unwrap(), window.to_str().unwrap()]));
+        let id = format!("{:032x}", crate::journal::new_run());
+        let name = format!("cleaner{}", &id[24..]);
+        // SAFETY: nothing is passed.
+        let random = unsafe { CoCreateGuid() }.unwrap().data1;
+        let word = format!("Aa1!{random:08x}");
+        let start = format!("\"{}\" elevate::system::tests::another_account --exact caller {id}", window.display());
+        assert!(tool("net.exe", &["user", &name, &word, "/add"]), "an account for the test");
+        let mut task = vec!["/Create", "/TN", &name, "/TR", &start, "/SC", "ONCE", "/ST", "00:00", "/F"];
+        task.extend(["/RU", &name, "/RP", &word]);
+        assert!(tool("schtasks.exe", &task) && tool("schtasks.exe", &["/Run", "/TN", &name]), "its program");
+        let end = Instant::now() + PATIENCE;
+        let caller = loop {
+            match std::fs::read_to_string(&pid) {
+                Ok(text) if !text.is_empty() => break text,
+                _ => assert!(Instant::now() < end, "the other side never came"),
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+        let (_link, user) = accept(&[id, caller]).map_err(|why| why.en).unwrap();
+        let his = of_the_user(Some(HANDLE(user.as_raw_handle()))).unwrap();
+        let system = Path::new(r"C:\Windows\System32");
+        assert!(his["USERPROFILE"].to_lowercase().contains(&name), "his folders");
+        assert!(!has_rights(&user));
+        assert_eq!(super::as_caller(&user, || may_delete_in(system)), Some(false));
+        drop(_link);
+        assert!(tool("schtasks.exe", &["/Delete", "/TN", &name, "/F"]) && tool("net.exe", &["user", &name, "/delete"]));
+    }
+
     #[test]
     fn a_stranger_at_the_pipe_is_thrown_out() {
         let name = format!("{PIPE}{:032x}", crate::journal::new_run());
         let pipe = create(&name).unwrap();
         assert!(create(&name).is_err(), "the name belongs to the first");
         // We are the client ourselves: our program, but not the process that was started.
-        let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
-        // SAFETY: only numbers are passed.
-        let own = unsafe { OpenProcess(access, false, std::process::id()) }.unwrap();
-        // SAFETY: the handle was just given to us, and nobody else closes it.
-        let own = unsafe { OwnedHandle::from_raw_handle(own.0) };
+        let own = open(std::process::id()).unwrap();
         let helper = start("nothing", "open").unwrap();
         let id = name.strip_prefix(PIPE).unwrap().to_owned();
         let pid = std::process::id().to_string();

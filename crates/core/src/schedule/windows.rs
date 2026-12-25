@@ -52,7 +52,7 @@ fn with_folder<T: Send>(work: impl FnOnce(&ITaskFolder) -> windows::core::Result
 
 /// The window has no console, so nothing flashes up at noon. It hands the run on, see [`super::start`].
 pub(super) fn program() -> Result<PathBuf, Text> {
-    elevate::program(elevate::WINDOW).or_else(|_| elevate::program(elevate::CLI))
+    elevate::program(elevate::WINDOW)
 }
 
 pub(super) fn current() -> Option<Every> {
