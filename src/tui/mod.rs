@@ -1,10 +1,11 @@
-//! The view for the terminal, with the same five parts as the window. Findings appear while the search runs, everything
+//! The view for the terminal, with the same six parts as the window. Findings appear while the search runs, everything
 //! slow happens in threads, and the screen is only drawn again when something has changed.
 //!
 //! This file holds what is there and what the keys do. `draw` puts it on the screen.
 
 mod draw;
 mod setup;
+mod space;
 pub mod stream;
 #[cfg(test)]
 mod tests;
@@ -53,13 +54,14 @@ const RISKS: [Risk; 3] = [Risk::Safe, Risk::Costs, Risk::Touchy];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
     Clean,
+    Space,
     Programs,
     Background,
     Speed,
     History,
 }
 
-const TABS: [Tab; 5] = [Tab::Clean, Tab::Programs, Tab::Background, Tab::Speed, Tab::History];
+const TABS: [Tab; 6] = [Tab::Clean, Tab::Space, Tab::Programs, Tab::Background, Tab::Speed, Tab::History];
 
 /// A line in a list: the head of a group, or the entry with this number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,6 +133,8 @@ enum Then {
     Clean(Vec<Finding>),
     Remove(Box<Program>, Box<Finding>),
     Leftovers(Vec<Finding>),
+    /// What was chosen by hand in the view of the disk space
+    Chosen(Vec<PathBuf>, Vec<Finding>),
     Switch(Box<Finding>, bool),
     Undo(Run),
     Clear,
@@ -155,12 +159,13 @@ struct Tui {
     file: Option<PathBuf>,
     clock: Clock,
     tab: Tab,
-    lists: [List; 5],
+    lists: [List; 6],
     /// which parts have been asked for already
-    loaded: [bool; 5],
+    loaded: [bool; 6],
     /// rows of the list on the screen
     high: usize,
 
+    space: space::Space,
     found: Vec<Found>,
     ticked: HashSet<String>,
     /// why something was left over the last time
@@ -260,8 +265,9 @@ impl Tui {
             clock: if world.is_sample() { Clock::demo() } else { Clock::system() },
             tab: Tab::Clean,
             lists: Default::default(),
-            loaded: [false; 5],
+            loaded: [false; 6],
             high: 1,
+            space: space::Space::new(world),
             found: Vec::new(),
             ticked: HashSet::new(),
             stayed: HashMap::new(),
@@ -383,6 +389,12 @@ impl Tui {
             || self.job.is_some()
             || self.news_in.is_some()
             || self.rules_in.is_some()
+            || self.space_goes_on()
+    }
+
+    /// Elsewhere nobody has to look: what the view has read waits there.
+    fn space_goes_on(&self) -> bool {
+        self.tab == Tab::Space && self.space.view.is_waiting()
     }
 
     // ---- what the threads bring
@@ -399,6 +411,7 @@ impl Tui {
                 let wanted = self.set.wanted();
                 self.search = Some(Stream::start(move |progress, found| world.find(&wanted, progress, found)));
             }
+            Tab::Space => {}
             Tab::Programs => {
                 self.programs.clear();
                 self.programs_in = Some(Stream::start(move |progress, found| world.programs(true, progress, found)));
@@ -479,6 +492,7 @@ impl Tui {
                 self.ask_facts(None);
             }
         }
+        self.changed |= self.space_goes_on();
         self.collect_job();
         self.ask_next();
     }
@@ -489,6 +503,9 @@ impl Tui {
         let now = (progress.done().0, progress.done().1, progress.hint());
         self.changed |= now != self.drawn;
         self.drawn = now;
+        if matches!(job.then, Then::Chosen(..)) {
+            self.space.view.session.deleted_so_far(self.drawn.1 as usize);
+        }
         let (mut reports, over) = job.stream.take();
         let report = reports.pop();
         if report.is_none() && !over {
@@ -497,6 +514,9 @@ impl Tui {
         self.changed = true;
         if let Some(job) = self.job.take() {
             stop::working(false);
+            if let Then::Chosen(paths, _) = &job.then {
+                self.chosen_deleted(paths, report.as_ref());
+            }
             // Only a crash gives none.
             let crashed = || {
                 self.warn(t("Das Aufräumen ist abgestürzt.", "Cleaning up has crashed."));
@@ -576,6 +596,7 @@ impl Tui {
                 }
                 rows
             }
+            Tab::Space => Vec::new(),
             Tab::Programs => {
                 let fitting = |&i: &usize| {
                     let one = &self.programs[i];
@@ -630,6 +651,7 @@ impl Tui {
         match (row, self.tab) {
             (Row::Head(risk), _) => format!("{risk:?}"),
             (Row::Entry(i), Tab::Clean) => self.found[i].finding.id.clone(),
+            (Row::Entry(_), Tab::Space) => String::new(),
             (Row::Entry(i), Tab::Programs) => self.programs[i].id.clone(),
             (Row::Entry(i), Tab::Background) => self.items[i].id.clone(),
             (Row::Entry(i), Tab::Speed) => self.cards[i].id.clone(),
@@ -717,6 +739,9 @@ impl Tui {
         if self.typing && self.type_in(key.code) {
             return;
         }
+        if self.tab == Tab::Space && self.key_space(key) {
+            return;
+        }
         if let Some(job) = &self.job
             && key.code == KeyCode::Esc
         {
@@ -784,12 +809,12 @@ impl Tui {
             KeyCode::PageDown => self.go_to((at + page).min(last)),
             KeyCode::Home => self.go_to(0),
             KeyCode::End => self.go_to(last),
-            KeyCode::Char(digit @ '1'..='5') => self.visit(TABS[digit as usize - '1' as usize]),
-            KeyCode::Tab => self.visit(TABS[(self.tab as usize + 1) % 5]),
-            KeyCode::BackTab => self.visit(TABS[(self.tab as usize + 4) % 5]),
+            KeyCode::Char(digit @ '1'..='6') => self.visit(TABS[digit as usize - '1' as usize]),
+            KeyCode::Tab => self.visit(TABS[(self.tab as usize + 1) % TABS.len()]),
+            KeyCode::BackTab => self.visit(TABS[(self.tab as usize + TABS.len() - 1) % TABS.len()]),
             KeyCode::Char('q') => self.end(),
             KeyCode::Esc if !self.list().query.is_empty() => self.list().query.clear(),
-            KeyCode::Char('/') if !matches!(self.tab, Tab::Speed | Tab::History) => self.typing = true,
+            KeyCode::Char('/') if !matches!(self.tab, Tab::Space | Tab::Speed | Tab::History) => self.typing = true,
             KeyCode::Char('?') | KeyCode::F(1) => self.show(t("Hilfe", "Help"), Vec::new(), true),
             KeyCode::Char('s') => {
                 self.setup = Some(Setup::default());
@@ -800,6 +825,7 @@ impl Tui {
             KeyCode::Char('f') => self.next_filter(),
             _ => match self.tab {
                 Tab::Clean => self.key_clean(code),
+                Tab::Space => {}
                 Tab::Programs => self.key_programs(code),
                 Tab::Background => self.key_background(code),
                 Tab::Speed => self.key_speed(code),
@@ -845,7 +871,7 @@ impl Tui {
             Tab::Clean => self.area = next(&AREAS, self.area),
             Tab::Programs => self.only_preinstalled = !self.only_preinstalled,
             Tab::Background => self.only = next(&ONLY, self.only),
-            Tab::Speed | Tab::History => {}
+            Tab::Space | Tab::Speed | Tab::History => {}
         }
     }
 
@@ -859,6 +885,7 @@ impl Tui {
                 let at = self.list().rows.iter().position(|row| *row == head);
                 at.into_iter().for_each(|at| self.go_to(at));
             }
+            (KeyCode::Char('o'), Some(Row::Entry(i))) => self.show_folder_of(i),
             // The list must not change under the hands of the work.
             _ if self.job.is_some() => {}
             (KeyCode::Char(' '), Some(Row::Entry(i))) => {
@@ -1001,6 +1028,7 @@ impl Tui {
                 "programs" => Tab::Programs,
                 "background" => Tab::Background,
                 "history" => Tab::History,
+                "space" => Tab::Space,
                 _ => Tab::Clean,
             }),
             Some(Help::Settings(page)) if self.world.is_sample() => self.say(page),
@@ -1048,11 +1076,16 @@ impl Tui {
 
     fn begin(&mut self, then: Then) {
         if self.job.is_some() {
+            if let Then::Chosen(paths, findings) = &then {
+                self.space.view.session.deleted(world::not_now(paths, findings));
+            }
             return self.warn(t("Bitte warten, bis die Arbeit fertig ist.", "Please wait until the work is done."));
         }
         let world = self.world;
         let (task, total) = match &then {
-            Then::Clean(all) | Then::Leftovers(all) => (Task::clean(world, all.clone()), all.len()),
+            Then::Clean(all) | Then::Leftovers(all) | Then::Chosen(_, all) => {
+                (Task::clean(world, all.clone()), all.len())
+            }
             Then::Remove(_, finding) => (Task::clean(world, vec![(**finding).clone()]), 1),
             Then::Switch(finding, on) => (Task::switch(world, vec![(**finding).clone()], |_| *on), 1),
             Then::Undo(run) => (Task::undo(world, run), run.undoable),
@@ -1107,7 +1140,12 @@ impl Tui {
         }
         let first = report.open.first().map(|open| get(&open.why).to_owned());
         match then {
+            // see `chosen_deleted`
+            Then::Chosen(..) => {}
             Then::Clean(findings) | Then::Leftovers(findings) => {
+                let done = |one: &&Finding| report.done.iter().any(|done| done.id == one.id);
+                let folders = findings.iter().filter(done).flat_map(Finding::folders).map(|(folder, _)| folder);
+                world::read_again(&mut self.space.view.session, &folders.collect::<Vec<_>>());
                 let open: HashSet<&str> = report.open.iter().map(|open| open.id.as_str()).collect();
                 let gone = |id: &str| !open.contains(id) && report.done.iter().any(|done| done.id == id);
                 self.found.retain(|one| !gone(&one.finding.id));

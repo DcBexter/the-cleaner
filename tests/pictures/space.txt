@@ -1,0 +1,24 @@
+┌ 1 Aufräumen [2 Speicherplatz] 3 Programme  4 Hintergrund  5 Tempo  6 Verlauf ┐
+│ C:\                                         4.667 Dateien · 235,3 GB · 2,2 s │
+│ ███████████████████████▉░░░░░░░░░░░░░░░░░░░░░░░░  239,0 GB frei von 476,0 GB │
+│ Darin: Kann gefahrlos weg, 4,6 GB  C:\Users                                  │
+│ ▸ [4,6 GB] Users\                                219,2 GB █████████▍  93,1 % │
+│   pagefile.sys                                     8,0 GB ▍░░░░░░░░░   3,4 % │
+│   Program Files\                                   7,1 GB ▎░░░░░░░░░   3,0 % │
+│   Windows\                                         1,1 GB ░░░░░░░░░░   0,5 % │
+│   System Volume Information\ (kein Zugriff)           0 B ░░░░░░░░░░   0,0 % │
+│   Dokumente und Einstellungen\ →                      0 B ░░░░░░░░░░   0,0 % │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│ / suchen  f Dateien  u Duplikate  Entf Papierkorb  ? alle Tasten         1/6 │
+└ s Einstellungen  F1 Hilfe  q Ende ───────────────────────────────────────────┘

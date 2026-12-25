@@ -1,4 +1,4 @@
-┌ The Cleaner [1 Aufräumen] 2 Programme  3 Hintergrund  4 Tempo  5 Verlauf ────────────────────────────────────────────┐
+┌ The Cleaner [1 Aufräumen] 2 Speicherplatz  3 Programme  4 Hintergrund  5 Tempo  6 Verlauf ───────────────────────────┐
 │ Gewählt: 25,6 GB · 22 von 59 Funden, 162,3 GB                                                                        │
 │ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │
 │   [-] Sicher  22 von 26 gewählt                                                                              29,4 GB │

@@ -2,12 +2,13 @@
 
 [English](terminal.en.md)
 
-`the-cleaner-cli` ohne Befehl öffnet die Ansicht: Aufräumen, Programme, Hintergrund, Tempo und Verlauf, bedient mit Tasten. `?` zeigt alle. Das geht auch über SSH und in tmux, ab 80 × 24 Zeichen, und mit `NO_COLOR=1` ohne Farben. Unter Windows genügt nach der Installation `the-cleaner`.
+`the-cleaner-cli` ohne Befehl öffnet die Ansicht: Aufräumen, Speicherplatz, Programme, Hintergrund, Tempo und Verlauf, bedient mit Tasten. `?` zeigt sie. Das geht auch über SSH und in tmux, ab 80 × 24 Zeichen, und mit `NO_COLOR=1` ohne Farben. Unter Windows genügt nach der Installation `the-cleaner`.
 
 ```
 the-cleaner-cli scan                    alles suchen und auflisten, ändert nichts
 the-cleaner-cli clean                   aufräumen, was angehakt ist, nach einer Rückfrage
 the-cleaner-cli clean --only KENNUNG    nur diesen Fund, auch Spuren und Heikles
+the-cleaner-cli space D: -n 5           die fünf größten Ordner und Dateien auf D:
 the-cleaner-cli programs remove KENNUNG
 the-cleaner-cli background off KENNUNG
 the-cleaner-cli history undo LAUF
@@ -30,6 +31,12 @@ Braucht etwas Adminrechte, fragt das System danach. Ohne Terminal und mit `--jso
 Sind die Einstellungen beschädigt oder nicht lesbar, ist nicht bekannt, was Sie abgewählt haben. Dann ändern `clean` und `programs remove` nichts und enden mit 1. Reparieren oder löschen Sie die genannte Datei, oder nennen Sie mit `--only`, was weg soll.
 
 Strg+C, `kill` oder das Ende der Verbindung brechen das Aufräumen nach dem laufenden Schritt ab. Was bis dahin weg ist, steht in der Ausgabe und im Verlauf. Ein zweites Strg+C beendet sofort.
+
+## Speicherplatz
+
+`space` ohne Ordner listet die Laufwerke, mit Ordner das Größte darin. `--files` nimmt die größten Dateien aus allen Ordnern darunter, `--duplicates` Dateien ab 1 MB mit gleichem Inhalt. `-n` sagt, wie viele Zeilen es werden, sonst 20. Der Befehl liest nur.
+
+Löschen geht in der Ansicht: `Entf` in den Papierkorb, `Umschalt+Entf` endgültig, beides nach einer Rückfrage. Nicht wählen lassen sich ganze Laufwerke, das System, installierte Programme, das Profil und die eigenen Bibliotheken selbst, dazu alles mit Kennwörtern, Schlüsseln oder Dateien einer Cloud. Der Grund steht dabei. In `[ ]` vor einem Ordner steht, was darin gefahrlos weg kann, `m` führt zum Fund und `o` vom Fund zum Ordner.
 
 ## Rückgabewert
 
@@ -193,6 +200,60 @@ Mit `--json` antwortet jeder Befehl mit einem JSON-Dokument auf der Standardausg
 ```
 
 `leftovers` sind die gefundenen Reste. Mit `--leftovers` kommen sie gleich mit weg und stehen dann auch unter `done` oder `open`. Das geht nur in diesem Aufruf: Danach steht das Programm nicht mehr in der Liste, und niemand kann seine Reste noch zuordnen.
+
+`the-cleaner-cli space C:\Users\Alex\Downloads --json`
+
+```json
+{
+  "bytes": 11386486784,
+  "entries": [
+    {
+      "bytes": 6186598400,
+      "files": 0,
+      "kind": "file",
+      "modified": 1784023200,
+      "path": "C:\\Users\\Alex\\Downloads\\ubuntu-26.04-desktop-amd64.iso"
+    }
+  ],
+  "files": 6,
+  "folders": 0,
+  "format": 1,
+  "more": {
+    "bytes": 0,
+    "count": 0
+  },
+  "path": "C:\\Users\\Alex\\Downloads"
+}
+```
+
+`kind`: `folder`, `file`, `link`. `bytes` ist der belegte Platz, `more` zählt, was über `-n` hinausgeht. `modified` ist `null`, wenn die Zeit unbekannt ist. `--files` hat dieselbe Form.
+
+`the-cleaner-cli space C:\Users\Alex\Downloads --duplicates --json`
+
+```json
+{
+  "bytes": 11386486784,
+  "files": 6,
+  "folders": 0,
+  "format": 1,
+  "groups": [
+    {
+      "bytes": 2202009600,
+      "paths": [
+        "C:\\Users\\Alex\\Downloads\\Fotos von Oma.zip"
+      ],
+      "spare": 2202009600
+    }
+  ],
+  "more": {
+    "bytes": 0,
+    "count": 0
+  },
+  "path": "C:\\Users\\Alex\\Downloads"
+}
+```
+
+`bytes` einer Gruppe ist die Größe einer Datei, `spare` das, was frei wird, wenn eine davon bleibt. `space --json` ohne Ordner antwortet mit `drives`: `path`, `label`, `system`, `total`, `free` und `local`.
 
 `the-cleaner-cli programs --json`
 

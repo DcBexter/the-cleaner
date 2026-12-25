@@ -15,7 +15,10 @@ pub fn set_language(wanted: &str) {
         _ => sys_locale::get_locale().is_some_and(|name| name.starts_with("de")),
     };
     // The tests run side by side and all expect German.
-    GERMAN.store(german || cfg!(test), Relaxed);
+    let german = german || cfg!(test);
+    GERMAN.store(german, Relaxed);
+    // the view of the disk space comes from outside and has its own texts
+    rust_bausteine::space::text::set_german(german);
 }
 
 pub fn german() -> bool {

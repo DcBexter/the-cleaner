@@ -169,6 +169,7 @@ fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, pr
             }
             Err(why) => Outcome::stuck(why),
         },
+        Plan::Chosen(path, way) => files::clean_chosen(path, *way, progress),
         // Such a finding only tells something. What to do stands in `after`.
         Plan::Command(list) if list.is_empty() => Outcome::stuck(finding.after.clone()),
         Plan::Command(list) => command::run_all(list, finding.bytes, progress),
@@ -231,6 +232,7 @@ fn first_path(finding: &Finding) -> String {
     };
     match &finding.plan {
         Plan::Files(sets) => sets.first().map(|set| above(&set.folder)),
+        Plan::Chosen(path, _) => Some(path.display().to_string()),
         Plan::Command(list) => list.first().map(|fixed| fixed.program.display().to_string()),
         Plan::DiskCleanup(parts) => parts.first().map(|part| (*part).to_owned()),
         Plan::Rows(list) => list.first().map(|rows| rows.db.display().to_string()),

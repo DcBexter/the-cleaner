@@ -1,4 +1,4 @@
-┌ The Cleaner  1 Aufräumen [2 Programme] 3 Hintergrund  4 Tempo  5 Verlauf ────┐
+┌ 1 Aufräumen  2 Speicherplatz [3 Programme] 4 Hintergrund  5 Tempo  6 Verlauf ┐
 │ 40 Programme, 96,3 GB · nach Größe                                           │
 │ ──────────────────────────────────────────────────────────────────────────── │
 │ ► Sternenflotte: Rückkehr zum Rand der bekannten G 1.9               82,2 GB │

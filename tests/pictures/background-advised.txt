@@ -1,4 +1,4 @@
-┌ The Cleaner  1 Aufräumen  2 Programme [3 Hintergrund] 4 Tempo  5 Verlauf ────┐
+┌ 1 Aufräumen  2 Speicherplatz  3 Programme [4 Hintergrund] 5 Tempo  6 Verlauf ┐
 │ 31 starten von selbst · nach Verbrauch · nur was aus kann                    │
 │ ──────────────────────────────────────────────────────────────────────────── │
 │ ► an  Teams                     Autostart Kann aus     45 min 30 s  940,0 MB │

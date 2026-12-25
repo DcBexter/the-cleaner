@@ -665,6 +665,10 @@ fn ask(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool, heard: 
 pub enum Shown<'a> {
     /// In the file manager. The folder of a file when it is one: a file itself would be started.
     Folder(&'a Path),
+    /// A file or folder with the program for it, as a double click does. Only what a person has picked right now.
+    Open(&'a Path),
+    /// Marked in the folder it is in. On Linux only that folder, there is no way that all file managers know.
+    Reveal(&'a Path),
     /// In the editor of the system
     Text(&'a Path),
     /// A page of the Windows settings, `ms-settings:…`
@@ -677,7 +681,19 @@ pub enum Shown<'a> {
 pub fn show(what: Shown) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind};
     let folder;
+    #[cfg(windows)]
+    let mut before = "";
+    let there = |path: &Path| path.is_absolute() && path.symlink_metadata().is_ok();
     let target = match what {
+        Shown::Open(path) if there(path) => path.as_os_str(),
+        #[cfg(windows)]
+        Shown::Reveal(path) if there(path) && path.parent().is_some() => {
+            before = "/select,";
+            path.as_os_str()
+        }
+        #[cfg(unix)]
+        Shown::Reveal(path) if there(path) => path.parent().unwrap_or(path).as_os_str(),
+        Shown::Open(_) | Shown::Reveal(_) => return Err(ErrorKind::NotFound.into()),
         Shown::Folder(path) => {
             folder = path.ancestors().find(|path| path.is_dir()).filter(|path| path.parent().is_some());
             folder.ok_or(ErrorKind::NotFound)?.as_os_str()
@@ -696,7 +712,8 @@ pub fn show(what: Shown) -> std::io::Result<()> {
         let mut command = Command::new(system.join(program));
         // Explorer reads its command line itself and would take a comma for the start of the next argument.
         // Nothing here can contain a quote, Windows allows none in names.
-        let mut quoted = std::ffi::OsString::from("\"");
+        let mut quoted = std::ffi::OsString::from(before);
+        quoted.push("\"");
         quoted.push(target);
         quoted.push("\"");
         command.raw_arg(quoted);
@@ -945,6 +962,8 @@ mod tests {
         assert!(show(Shown::Text(&missing)).is_err());
         assert!(show(Shown::Text(Path::new("Cargo.toml"))).is_err(), "not absolute");
         assert!(show(Shown::Folder(Path::new("relative/and/missing"))).is_err());
+        assert!(show(Shown::Open(&missing)).is_err() && show(Shown::Reveal(&missing)).is_err());
+        assert!(show(Shown::Open(Path::new("Cargo.toml"))).is_err(), "not absolute");
         assert!(show(Shown::Settings("https://example.com")).is_err());
         assert!(show(Shown::Settings("cmd.exe")).is_err());
     }

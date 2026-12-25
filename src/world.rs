@@ -1,6 +1,7 @@
 //! What window and terminal have in common: ask the core, or the sample data with `--demo`, and carry out what the person
 //! has chosen, with administrator rights where it needs them.
 
+use crate::say::{german, get};
 use cleaner_core::background::{self, Item};
 use cleaner_core::context::{self, Context};
 use cleaner_core::finding::{Done, Finding, Open, Report};
@@ -9,10 +10,13 @@ use cleaner_core::programs::{self, Program};
 use cleaner_core::rules::{self, store};
 use cleaner_core::speed::{self, Card};
 use cleaner_core::text::{Text, t};
-use cleaner_core::{Progress, Wanted, demo, elevate, scan, sweep};
+use cleaner_core::{Progress, Wanted, demo, elevate, scan, space, sweep};
 use rust_bausteine::files;
+use rust_bausteine::space::{Mark, Outcome, Session, Stays};
 use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// The real computer or the sample data. With the sample data nothing is ever changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +127,109 @@ impl World {
     pub fn switch(self, item: &Item, on: bool) -> Option<Finding> {
         if self.is_sample() { demo::switch(item, on) } else { background::switch(item, on) }
     }
+}
+
+// ---- disk space
+
+impl World {
+    /// Shows the invented drive with the sample data. Then the view never looks at this computer.
+    pub fn invent_space(self, session: &mut Session) {
+        if self.is_sample() {
+            let (drives, tree) = demo::space();
+            session.invent(drives, tree, Duration::from_millis(2240));
+        }
+    }
+
+    /// The duplicates of the invented drive, as soon as it is there and whenever somebody searches for them.
+    pub fn invent_duplicates(self, session: &mut Session) {
+        if self.is_sample()
+            && let Some(tree) = session.tree().cloned()
+            && (session.groups().is_none() || session.comparing().is_some())
+        {
+            session.invent_dups(demo::duplicates(&tree));
+        }
+    }
+
+    /// Says why something has to stay, before the person is asked about it.
+    pub fn stays(self) -> Stays {
+        Arc::new(move |tree, ids| {
+            let all = if self.is_sample() { demo::stays(tree, ids) } else { space::stays(tree, ids) };
+            all.into_iter().map(|why| why.map(|why| get(&why).to_owned())).collect()
+        })
+    }
+
+    /// The signs of these findings. Their `id` is the place of the finding.
+    pub fn marks<'a>(self, findings: impl Iterator<Item = &'a Finding>) -> Vec<Mark> {
+        let folders = if self.is_sample() { demo::folders } else { Finding::folders };
+        space::marks(findings, folders, german())
+    }
+
+    /// Is something of this in the folder of a safe finding, or the other way round? Then the search has to run again.
+    pub fn touches<'a>(self, findings: impl Iterator<Item = &'a Finding>, paths: &[PathBuf]) -> bool {
+        let marks = self.marks(findings);
+        paths.iter().any(|path| marks.iter().any(|mark| mark.path.starts_with(path) || path.starts_with(&mark.path)))
+    }
+
+    /// Where a finding is in the view of the disk space: the folder from which the most goes.
+    pub fn folder_of(self, finding: &Finding) -> Option<PathBuf> {
+        let folders = if self.is_sample() { demo::folders(finding) } else { finding.folders() };
+        folders.into_iter().max_by_key(|(_, bytes)| *bytes).map(|(folder, _)| folder)
+    }
+
+    /// What was chosen by hand, one finding for each path. Never with the helper: that only deletes what it finds itself.
+    pub fn chosen(self, paths: &[PathBuf], way: files::Way) -> Vec<Finding> {
+        if self.is_sample() { demo::chosen(paths, way) } else { space::chosen(paths, way) }
+    }
+}
+
+/// The findings that have a sign in the view of the disk space.
+#[derive(Default)]
+pub struct Marked {
+    /// By the number of the sign
+    ids: Vec<String>,
+    /// Number and bytes of the findings when the signs were made
+    seen: (usize, u64),
+}
+
+impl Marked {
+    /// Makes the signs again when there are other findings than before. Not while the search still brings some.
+    pub fn refresh<'a>(
+        &mut self,
+        world: World,
+        findings: impl Iterator<Item = &'a Finding> + Clone,
+        session: &mut Session,
+    ) {
+        let now = findings.clone().fold((0, 0), |(count, bytes), finding| (count + 1, bytes + finding.bytes));
+        if now != self.seen {
+            self.seen = now;
+            self.ids = findings.clone().map(|finding| finding.id.clone()).collect();
+            session.set_marks(world.marks(findings));
+        }
+    }
+
+    pub fn id(&self, sign: u64) -> Option<&str> {
+        self.ids.get(sign as usize).map(String::as_str)
+    }
+}
+
+/// These folders were cleaned from somewhere else: they are read again, as far as they were read before.
+pub fn read_again(session: &mut Session, folders: &[PathBuf]) {
+    let Some(tree) = session.tree().cloned() else { return };
+    let ids = Session::outermost(&tree, tree.find(folders).into_iter().flatten());
+    // the session changes it, and copies it as long as somebody else holds it
+    drop(tree);
+    ids.into_iter().for_each(|id| session.read_again(id));
+}
+
+/// What became of the chosen paths. `None`: the work crashed.
+pub fn outcomes(paths: &[PathBuf], report: Option<&Report>) -> Vec<Outcome> {
+    space::outcomes(paths, report, german())
+}
+
+/// Nothing of it was even begun, because something else is still going on.
+pub fn not_now(paths: &[PathBuf], findings: &[Finding]) -> Vec<Outcome> {
+    let why = t("Erst muss die laufende Arbeit fertig sein", "The work that is going on has to end first");
+    outcomes(paths, Some(&refused(findings.iter().map(|finding| &finding.id), &why)))
 }
 
 /// Where log and backups of this user are.

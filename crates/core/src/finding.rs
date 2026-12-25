@@ -7,7 +7,7 @@ use crate::sweep;
 use crate::text::{Text, t};
 use rust_bausteine::files;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -470,6 +470,8 @@ pub(crate) enum Bookmarks {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Plan {
     Files(Vec<FileSet>),
+    /// One file or folder with all in it that a person has chosen by hand, see `space`
+    Chosen(PathBuf, Way),
     /// One after the other, the first failure stops the rest. Cancelling works before the next one.
     Command(Vec<Fixed>),
     /// Parts of the disk cleanup of Windows, by their names in the registry.
@@ -676,11 +678,19 @@ impl Finding {
         }
     }
 
+    /// The same with what goes from each folder. Of very many only the [`MAX_PARTS`] largest.
+    pub fn folders(&self) -> Vec<(PathBuf, u64)> {
+        let bytes: HashMap<&str, u64> = self.parts.iter().map(|part| (&*part.name, part.bytes)).collect();
+        let one = |set: &FileSet| Some((set.folder.clone(), *bytes.get(&*set.name())?));
+        self.plan_files().into_iter().flatten().filter_map(one).collect()
+    }
+
     pub fn way_back(&self) -> WayBack {
         match &self.plan {
             _ if self.area == Area::Traces => WayBack::None,
             Plan::Changes(_) => WayBack::History,
             Plan::Files(sets) if sets.iter().all(|set| set.way == Way::Bin) => WayBack::Bin,
+            Plan::Chosen(_, Way::Bin) => WayBack::Bin,
             _ => WayBack::None,
         }
     }

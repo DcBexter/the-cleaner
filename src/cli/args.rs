@@ -15,6 +15,8 @@ pub enum Do {
     Scan,
     Clean,
     Orphans,
+    /// The drives, or what is in this one or in a folder
+    Space(Option<String>),
     Background,
     Switch(String, bool),
     Programs,
@@ -54,6 +56,10 @@ pub struct Args {
     pub long: bool,
     pub leftovers: bool,
     pub advised: bool,
+    pub files: bool,
+    pub duplicates: bool,
+    /// So many lines, `None` when nobody said
+    pub lines: Option<usize>,
     pub only: Vec<String>,
     pub area: Option<Area>,
 }
@@ -81,6 +87,9 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "orphans", usage: ("", ""), words: &[], options: &["--long"],
         what: ("Nur Verwaistes auflisten: Einträge, deren Programm es nicht mehr gibt.",
             "List only orphans: entries whose program no longer exists.") },
+    Command { name: "space", usage: ("[ORDNER]", "[FOLDER]"), words: &[], options: &["--lines", "--files", "--duplicates"],
+        what: ("Was den Platz belegt: die Laufwerke, oder das Größte in einem Laufwerk oder Ordner. Ändert nichts.",
+            "What takes up the space: the drives, or the largest in a drive or folder. Changes nothing.") },
     Command { name: "background", usage: ("[on|off KENNUNG]", "[on|off ID]"), words: &["on", "off"], options: &["--advised", "--long"],
         what: ("Was von selbst startet und was es verbraucht, oder einen Eintrag ein- und ausschalten.",
             "What starts by itself and what it uses, or switch an entry on or off.") },
@@ -141,6 +150,9 @@ const OPTIONS: &[Opt] = &[
             "With --yes the leftovers go to the recycle bin too. Nobody finds them later",
         ),
     ),
+    ("--lines", ("ZAHL", "NUMBER"), ("So viele Zeilen, sonst 20", "So many lines, otherwise 20")),
+    ("--files", ("", ""), ("Die größten Dateien aus allen Ordnern darin", "The largest files of all folders in it")),
+    ("--duplicates", ("", ""), ("Dateien ab 1 MB mit gleichem Inhalt", "Files of 1 MB and more with the same content")),
     ("--advised", ("", ""), ("Nur was von selbst startet und aus kann", "Only what starts by itself and can be off")),
 ];
 
@@ -199,6 +211,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--json" => out.json = true,
             "--demo" => out.demo = true,
             "-y" | "--yes" => (out.yes, _) = (true, given.push("--yes")),
+            // the same letter as in Platzwart, and `space` never deletes anything
+            "--lines" | "-n" if name == "--lines" || words.first().is_some_and(|word| word == "space") => {
+                let text = need(&mut value)?;
+                out.lines = Some(text.parse().ok().filter(|&lines| lines > 0).ok_or_else(|| unknown(&text))?);
+                given.push("--lines");
+            }
+            "--files" => (out.files, _) = (true, given.push("--files")),
+            "--duplicates" => (out.duplicates, _) = (true, given.push("--duplicates")),
             "-n" | "--dry-run" => (out.dry_run, _) = (true, given.push("--dry-run")),
             "-l" | "--long" => (out.long, _) = (true, given.push("--long")),
             "--scheduled" => (out.scheduled, _) = (true, given.push("--scheduled")),
@@ -267,6 +287,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         ("scan", None) => Do::Scan,
         ("clean", None) => Do::Clean,
         ("orphans", None) => Do::Orphans,
+        ("space", folder) => Do::Space(folder.map(str::to_owned)),
         ("background", None) => Do::Background,
         ("background", Some(way @ ("on" | "off"))) => Do::Switch(after(id)?, way == "on"),
         ("programs", None) => Do::Programs,
@@ -297,6 +318,16 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     if let Some(word) = words.next() {
         return Err(stray(&word));
     }
+    if out.what == Do::Space(None) && !given.is_empty() {
+        return Err(t("Dafür fehlt der Ordner.", "The folder for this is missing.").into());
+    }
+    if out.files && out.duplicates {
+        return Err(t(
+            "--files und --duplicates gehen nicht zusammen.",
+            "--files and --duplicates do not go together.",
+        )
+        .into());
+    }
     if out.scheduled && !out.only.is_empty() {
         return Err(
             t("--scheduled und --only gehen nicht zusammen.", "--scheduled and --only do not go together.").into()
@@ -308,7 +339,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
 fn option_line(&(name, value, what): &Opt) -> String {
     let short = match name {
         "--yes" => "-y, ",
-        "--dry-run" => "-n, ",
+        "--dry-run" | "--lines" => "-n, ",
         "--long" => "-l, ",
         "--help" => "-h, ",
         "--version" => "-V, ",
@@ -505,6 +536,12 @@ mod tests {
         assert_eq!(what("programs remove a --yes --leftovers"), Do::Remove("a".into()));
         assert_eq!((what("history undo 42"), what("history clear")), (Do::Undo(42), Do::Clear));
         assert_eq!((what("schedule off"), what("schedule")), (Do::SetSchedule(None), Do::Schedule));
+        let args = ask("space D: -n 5 --files").unwrap();
+        assert_eq!(
+            (args.what, args.lines, args.files, args.dry_run),
+            (Do::Space(Some("D:".into())), Some(5), true, false)
+        );
+        assert_eq!((what("space"), ask("clean -n").unwrap().dry_run), (Do::Space(None), true));
         assert_eq!((what("rules update"), what("update --dry-run")), (Do::RulesUpdate, Do::Update));
         assert_eq!(what("completions fish"), Do::Completions(Shell::Fish));
         assert_eq!(
@@ -557,6 +594,13 @@ mod tests {
             "clean --yes=no",
             "clean --scheduled --only a",
             "speed --long",
+            "space a b",
+            "space a -n",
+            "space a -n 0",
+            "space --files",
+            "space a --files --duplicates",
+            "space a --yes",
+            "scan --files",
             "help putzen",
         ] {
             assert!(ask(wrong).is_err(), "{wrong}");

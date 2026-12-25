@@ -38,7 +38,8 @@ fn settle(rig: &mut Rig) {
             || app.background.loading()
             || app.speed.loading()
             || app.history.loading()
-            || app.options.loading();
+            || app.options.loading()
+            || (app.tab == Tab::Space && app.space.loading());
         let working =
             loading || app.clean.searching() || app.job.is_some() || app.asking.is_some() || app.leftovers.is_some();
         still = if working || rig.ctx.has_requested_repaint() { 0 } else { still + 1 };
@@ -61,7 +62,7 @@ fn click(rig: &mut Rig, role: Role, name: &str) {
     settle(rig);
 }
 
-const ALL: [Tab; 6] = [Tab::Clean, Tab::Programs, Tab::Background, Tab::Speed, Tab::History, Tab::Settings];
+const ALL: [Tab; 7] = [Tab::Clean, Tab::Space, Tab::Programs, Tab::Background, Tab::Speed, Tab::History, Tab::Settings];
 
 /// Whoever cannot see the window hears a name for everything that can be operated.
 #[test]
@@ -82,6 +83,139 @@ fn everything_that_can_be_operated_has_a_name() {
         }
         assert!(seen > 8, "{tab:?}: {seen}");
     }
+}
+
+/// From a finding to its folder. What is chosen there goes after a question, and then the search runs again.
+#[test]
+fn a_folder_is_shown_deleted_and_leads_back_to_its_finding() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    let ctx = rig.ctx.clone();
+    let id = "project:rust:wetterstation";
+    assert_eq!(app(&mut rig).clean.current().unwrap().finding.id, id);
+    click(&mut rig, Role::Button, "Im Speicherplatz zeigen");
+    assert_eq!(app(&mut rig).tab, Tab::Space);
+    let files = |rig: &mut Rig| app(rig).space.session().unwrap().tree().unwrap().node(0).files;
+    let before = files(&mut rig);
+    // the signs were made with the findings, and what goes are the files of that folder
+    let folder = cleaner_core::demo::path("Projekte/wetterstation/target");
+    let session = app(&mut rig).space.session().unwrap();
+    let at = session.tree().unwrap().find(&[folder])[0].unwrap();
+    let mark = session.mark(at).unwrap().clone();
+    let goes = session.tree().unwrap().node(at).files;
+    assert_eq!((mark.text.as_str(), mark.bytes), ("Kann gefahrlos weg", 6_800_000 * 1024));
+    let sign = app(&mut rig).space.sign(mark.id).unwrap().to_owned();
+    assert_eq!(sign, id);
+    app(&mut rig).clean.unfold();
+    app(&mut rig).act(&ctx, Act::ShowFinding(sign));
+    settle(&mut rig);
+    assert!(app(&mut rig).tab == Tab::Clean && app(&mut rig).clean.current().unwrap().finding.id == id);
+
+    app(&mut rig).go(&ctx, Tab::Space);
+    settle(&mut rig);
+    rig.key_press_modifiers(Modifiers::SHIFT, Key::Delete);
+    settle(&mut rig);
+    // Enter closes the question, it does not say yes
+    press(&mut rig, Key::Enter);
+    assert_eq!(files(&mut rig), before);
+    rig.key_press_modifiers(Modifiers::SHIFT, Key::Delete);
+    settle(&mut rig);
+    click(&mut rig, Role::Button, "Endgültig löschen");
+    assert_eq!(files(&mut rig), before - goes);
+    assert!(!app(&mut rig).clean.lines.is_empty(), "searched again");
+
+    // nothing is begun beside other work, and nothing is called gone then
+    let paths = vec![cleaner_core::demo::path("Videos/Sommer 2026")];
+    let session = app(&mut rig).space.session().unwrap();
+    let ids = session.tree().unwrap().find(&paths).into_iter().flatten().collect();
+    session.ask(ids, Way::Bin);
+    settle(&mut rig);
+    let Some(rust_bausteine::space::Action::Delete { paths, way }) =
+        app(&mut rig).space.session().unwrap().answer(true)
+    else {
+        panic!("not asked")
+    };
+    hang(&mut rig, Doing::Clean, &["own:temp"]);
+    app(&mut rig).act(&ctx, Act::DeleteChosen(paths, way));
+    rig.run_steps(4);
+    rig.get_by_label_contains("Erst muss die laufende Arbeit fertig sein");
+    assert_eq!(files(&mut rig), before - goes);
+}
+
+/// The news of an update needs room beside six tabs, also in the smallest window.
+#[test]
+fn the_news_of_an_update_covers_no_tab() {
+    for size in [[760.0, 520.0], [840.0, 600.0], [1060.0, 700.0]] {
+        let mut rig = rig(Tab::Clean, size);
+        app(&mut rig).updater = Updater::new(update::Program { version: "1.0.0", ..PROGRAM });
+        app(&mut rig).look.update.found = "1.10.12".into();
+        settle(&mut rig);
+        let tab = rig.get_by_role_and_label(Role::Tab, "Verlauf").rect();
+        let news = rig.get_by_role_and_label(Role::Button, "Version 1.10.12 ist da").rect();
+        let settings = rig.get_by_label("Einstellungen").rect();
+        assert!(tab.right() <= news.left() && news.right() <= settings.left(), "{tab:?} {news:?} {settings:?}");
+    }
+}
+
+/// The start gets no slower by a tab nobody has opened yet.
+#[test]
+fn nothing_of_the_disk_space_is_made_before_somebody_goes_there() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    assert!(app(&mut rig).space.session().is_none());
+    press(&mut rig, Key::F5);
+    assert!(app(&mut rig).space.session().is_none());
+}
+
+fn focused_rect(rig: &Rig) -> Option<egui::Rect> {
+    rig.ctx.memory(|memory| memory.focused()).and_then(|id| rig.ctx.read_response(id)).map(|r| r.rect)
+}
+
+/// Whatever the Tab key leads to in the settings can be seen.
+#[test]
+fn a_page_scrolls_with_the_keyboard() {
+    let mut rig = rig(Tab::Settings, [760.0, 520.0]);
+    let mut low = 0;
+    for _ in 0..40 {
+        press(&mut rig, Key::Tab);
+        let rect = focused_rect(&rig).expect("something has the keyboard");
+        assert!(rect.top() >= 0.0 && rect.bottom() <= 520.0, "{rect:?}");
+        low += usize::from(rig.query_by_label("Updates").is_some_and(|section| section.rect().top() < 520.0));
+    }
+    assert!(low > 0, "it came to the last section");
+}
+
+/// Everything a question lists can be read and unticked without a mouse.
+#[test]
+fn a_long_question_can_be_read_with_the_keyboard() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    let some = |risk| {
+        let one = cleaner_core::demo::findings().into_iter().find(|finding| finding.risk == risk).unwrap();
+        (0..12).map(move |at| {
+            let mut one = one.clone();
+            (one.id, one.title) = (format!("x:{at}"), Text::same(format!("Fund Nummer {at}")));
+            one
+        })
+    };
+    app(&mut rig).dialog = Some(Dialog::Ask(Ask::leftovers("X", some(Risk::Costs).collect())));
+    settle(&mut rig);
+    let mut reached = std::collections::HashSet::new();
+    for _ in 0..30 {
+        press(&mut rig, Key::Tab);
+        let focused = rig.root().children_recursive().find(|node| node.accesskit_node().is_focused());
+        reached.extend(focused.and_then(|node| node.accesskit_node().label()).filter(|name| name.contains("Nummer")));
+    }
+    assert_eq!(reached.len(), 12, "{reached:?}");
+    press(&mut rig, Key::Escape);
+
+    app(&mut rig).dialog = Some(Dialog::Ask(Ask::clean(some(Risk::Touchy).collect())));
+    settle(&mut rig);
+    assert!(rig.query_by_label("Fund Nummer 11").is_none());
+    rig.get_by_role_and_label(Role::Group, "Erklärung").focus();
+    settle(&mut rig);
+    for _ in 0..3 {
+        press(&mut rig, Key::PageDown);
+    }
+    rig.get_by_label("Fund Nummer 11");
+    assert!(app(&mut rig).dialog.is_some());
 }
 
 /// Also in the smallest window, where German words are the longest.

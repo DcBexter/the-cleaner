@@ -53,12 +53,15 @@ impl Look {
                     "─" => "-",
                     "│" => "|",
                     "┌" | "┐" | "└" | "┘" => "+",
-                    "►" => ">",
-                    "█" => "#",
+                    "►" | "▸" | "→" => ">",
+                    "█" | "▉" | "▊" | "▋" | "▌" | "▍" | "▎" | "▏" => "#",
+                    "╭" | "╮" | "╰" | "╯" => "+",
+                    "×" => "x",
                     "░" => ".",
                     "…" => "~",
                     "·" | "–" => "-",
-                    "↑" => "^",
+                    "↑" | "⇧" => "^",
+                    "←" => "<",
                     "↓" => "v",
                     "„" | "“" | "”" => "\"",
                     "ä" | "Ä" => "a",
@@ -341,6 +344,8 @@ impl Tui {
             self.draw_page(frame, inner);
         } else if self.setup.is_some() {
             self.draw_setup(frame, inner);
+        } else if self.tab == Tab::Space {
+            self.draw_space(frame, inner);
         } else {
             self.draw_list(frame, inner);
         }
@@ -353,6 +358,7 @@ impl Tui {
         for (i, tab) in TABS.into_iter().enumerate() {
             let name = match tab {
                 Tab::Clean => t("Aufräumen", "Clean up"),
+                Tab::Space => t("Speicherplatz", "Disk space"),
                 Tab::Programs => t("Programme", "Programs"),
                 Tab::Background => t("Hintergrund", "Background"),
                 Tab::Speed => t("Tempo", "Speed"),
@@ -363,6 +369,10 @@ impl Tui {
             } else {
                 line.push_span(format!(" {} {name} ", i + 1).not_dim());
             }
+        }
+        if line.width() > room {
+            // The parts need the room more than the name does.
+            line.spans.drain(..3);
         }
         if line.width() > room {
             // Only the part that is on the screen
@@ -416,7 +426,10 @@ impl Tui {
                     ("d", t("mehr", "more"), 4),
                     ("f", t("Bereich", "area"), 3),
                     ("/", t("suchen", "search"), 5),
+                    ("o", t("Ordner", "folder"), 7),
                 ],
+                // the view shows its own below its list
+                Tab::Space => Vec::new(),
                 Tab::Programs => vec![
                     ("Enter", t("entfernen", "remove"), 0),
                     ("o", t("sortieren", "sort"), 3),
@@ -437,9 +450,11 @@ impl Tui {
                     ("x", t("leeren", "empty"), 4),
                 ],
             };
-            keys.push(("r", t("neu", "again"), 8));
+            if self.tab != Tab::Space {
+                keys.push(("r", t("neu", "again"), 8));
+            }
             keys.push(("s", t("Einstellungen", "settings"), 6));
-            keys.push(("?", t("Hilfe", "help"), 0));
+            keys.push((if self.tab == Tab::Space { "F1" } else { "?" }, t("Hilfe", "help"), 0));
             keys.push(("q", t("Ende", "quit"), 0));
             if self.job.is_some() {
                 keys = vec![("Esc", t("abbrechen", "stop"), 0)];
@@ -462,11 +477,12 @@ impl Tui {
     }
 
     /// The line above the list: the work, a message, the search words, or how much there is.
-    fn info(&self, width: usize) -> Line<'static> {
+    pub(super) fn info(&self, width: usize) -> Line<'static> {
         if let Some(job) = &self.job {
             let (size, done) = job.stream.progress.done();
             let what = match job.then {
                 Then::Clean(_) | Then::Leftovers(_) => t("Räumt auf …", "Cleaning up …"),
+                Then::Chosen(..) => t("Löscht …", "Deleting …"),
                 Then::Remove(..) => t("Entfernt …", "Removing …"),
                 Then::Switch(..) => t("Schaltet um …", "Switching …"),
                 Then::Undo(_) => t("Holt zurück …", "Undoing …"),
@@ -491,6 +507,7 @@ impl Tui {
         let mut parts: Vec<Span> = Vec::new();
         let busy = match self.tab {
             Tab::Clean => self.search.is_some(),
+            Tab::Space => false,
             Tab::Programs => self.programs_in.is_some(),
             Tab::Background => self.items_in.is_some(),
             Tab::Speed => self.cards_in.is_some(),
@@ -519,6 +536,7 @@ impl Tui {
                     .push(format!("{} {} {found}, {}", number(chosen.len() as u64), t("von", "of"), bytes(all)).into());
                 parts.extend(self.area.map(|area| area_name(area).cyan()));
             }
+            Tab::Space => {}
             Tab::Programs => {
                 let sum = self.programs.iter().filter_map(|program| program.bytes).sum();
                 let count = many(self.programs.len() as u64, t("Programm", "program"), t("Programme", "programs"));
@@ -629,6 +647,7 @@ impl Tui {
         let mut widths = vec![Constraint::Length(1)];
         widths.extend(match self.tab {
             Tab::Clean => vec![length(false, 3), Constraint::Fill(1), length(true, 11), length(false, 16)],
+            Tab::Space => Vec::new(),
             Tab::Programs => vec![Constraint::Fill(1), length(false, 14), length(true, 18), length(false, 9)],
             Tab::Background => vec![
                 length(false, 3),
@@ -685,6 +704,7 @@ impl Tui {
                     right(amount(finding.bytes, finding.count)),
                 ]
             }
+            Tab::Space => Vec::new(),
             Tab::Programs => {
                 let program = &self.programs[i];
                 let mut name = vec![Span::from(harmless(&program.title))];
@@ -790,6 +810,7 @@ impl Tui {
                     finding.parts.iter().map(|part| plain(&format!("{:>9}  {}", bytes(part.bytes), part.name))),
                 );
             }
+            Tab::Space => {}
             Tab::Programs => {
                 let program = &self.programs[i];
                 lines.push(bold(&program.title));
@@ -930,7 +951,7 @@ impl Tui {
             )),
             Line::default(),
             head(t("Überall", "Everywhere")),
-            key("1 – 5, Tab", t("den Teil wechseln", "change the part")),
+            key("1 – 6, Tab", t("den Teil wechseln", "change the part")),
             key("↑ ↓ PgUp PgDn", t("bewegen, auch mit j und k", "move, also with j and k")),
             key("/", t("suchen, Esc verwirft die Suche", "search, Esc drops it")),
             key("d", t("Einzelheiten zum gewählten Eintrag", "details of the chosen entry")),
@@ -949,7 +970,12 @@ impl Tui {
             ),
             key("f", t("nur ein Bereich", "only one area")),
             key("n", t("nicht mehr vorschlagen", "do not suggest again")),
+            key("o", t("den Ordner im Speicherplatz zeigen", "show the folder in disk space")),
             key("Enter", t("alles Angehakte aufräumen", "clean up everything ticked")),
+            Line::default(),
+            head(t("Speicherplatz", "Disk space")),
+            key("Enter, Esc", t("Laufwerk oder Ordner öffnen, zurück", "open a drive or folder, go back")),
+            key("?", t("alle Tasten dieses Teils", "all keys of this part")),
             Line::default(),
             head(t("Programme, Hintergrund, Verlauf", "Programs, background, history")),
             key("Enter", t("entfernen, umschalten oder zurückholen", "remove, switch or undo")),

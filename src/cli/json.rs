@@ -3,6 +3,7 @@
 //!
 //! The form is written down here once more instead of taking that of the core: there names may change.
 
+use super::space::List;
 use super::world::Found;
 use cleaner_core::background::Item;
 use cleaner_core::finding::{Finding, Part, Report, Risk, WayBack};
@@ -10,6 +11,9 @@ use cleaner_core::journal::Run;
 use cleaner_core::programs::Program;
 use cleaner_core::schedule::Every;
 use cleaner_core::speed::{Card, Help};
+use rust_bausteine::space::dups::Group;
+use rust_bausteine::space::scan::Drive;
+use rust_bausteine::space::tree::{JUNCTION, Tree};
 use serde_json::{Value, json};
 use std::fmt::Debug;
 
@@ -169,6 +173,67 @@ pub fn history(all: &[Run]) -> Value {
         })
     };
     json!({ "runs": all.iter().map(one).collect::<Vec<_>>() })
+}
+
+fn path_of(tree: &Tree, id: u32) -> String {
+    tree.path_of(id).display().to_string()
+}
+
+/// The folder that was looked at, for both lists.
+fn whole(tree: &Tree, root: u32, (count, bytes): (usize, u64)) -> Value {
+    let node = tree.node(root);
+    json!({
+        "path": path_of(tree, root),
+        "bytes": node.alloc,
+        "files": node.files,
+        "folders": node.dirs,
+        "more": { "count": count, "bytes": bytes },
+    })
+}
+
+pub fn drives(all: &[Drive]) -> Value {
+    let one = |drive: &Drive| {
+        json!({
+            "path": drive.path.display().to_string(),
+            "label": drive.label,
+            "system": drive.system,
+            "total": drive.total,
+            "free": drive.free,
+            "local": drive.local,
+        })
+    };
+    json!({ "drives": all.iter().map(one).collect::<Vec<_>>() })
+}
+
+pub fn space(list: &List) -> Value {
+    let one = |&id: &u32| {
+        let node = list.tree.node(id);
+        let kind = match (node.is(JUNCTION), node.is_dir()) {
+            (true, _) => "link",
+            (_, true) => "folder",
+            _ => "file",
+        };
+        json!({
+            "path": path_of(list.tree, id),
+            "kind": kind,
+            "bytes": node.alloc,
+            "files": node.files,
+            "modified": (node.mtime > 0).then_some(node.mtime),
+        })
+    };
+    let mut value = whole(list.tree, list.root, list.more);
+    value["entries"] = list.ids.iter().map(one).collect();
+    value
+}
+
+pub fn duplicates(tree: &Tree, root: u32, groups: &[Group], more: (usize, u64)) -> Value {
+    let one = |group: &Group| {
+        let paths: Vec<_> = group.ids.iter().map(|&id| path_of(tree, id)).collect();
+        json!({ "bytes": group.size, "spare": group.spare(), "paths": paths })
+    };
+    let mut value = whole(tree, root, more);
+    value["groups"] = groups.iter().map(one).collect();
+    value
 }
 
 pub fn schedule(every: Option<Every>) -> Value {
