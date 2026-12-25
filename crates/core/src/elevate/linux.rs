@@ -1,0 +1,183 @@
+//! The way on Linux: pkexec with its own window, in a terminal sudo. Both start the helper with input and output of
+//! this side, empty the environment and say who asked.
+
+use super::{CLI, Link};
+use crate::context;
+use crate::run;
+use crate::text::{Text, t};
+use std::ffi::{CStr, OsStr};
+use std::io::{self, BufReader, IsTerminal};
+use std::path::{Path, PathBuf};
+
+const PKEXEC: &str = "/usr/bin/pkexec";
+const SUDO: &str = "/usr/bin/sudo";
+/// For the helper and what it starts
+const PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// Who asked: the user ID that pkexec or sudo names
+pub(super) struct Caller {
+    uid: Result<libc::uid_t, Text>,
+}
+
+pub(super) fn own_path() -> io::Result<PathBuf> {
+    std::env::current_exe()
+}
+
+fn has(program: &str) -> bool {
+    Path::new(program).is_file()
+}
+
+/// The window may have been started from a terminal too, but nobody would look there.
+fn in_terminal() -> bool {
+    own_path().is_ok_and(|own| own.file_name() == Some(OsStr::new(CLI))) && io::stdin().is_terminal()
+}
+
+/// Without sudo pkexec asks in the terminal, unless there is a desktop.
+pub(super) fn asks_in_terminal() -> bool {
+    in_terminal() && (has(SUDO) || !desktop())
+}
+
+fn desktop() -> bool {
+    ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
+/// The program that asks, and its arguments before ours. `terminal`: somebody can type there. Without a terminal and
+/// without a desktop nobody can answer; then sudo only works where it needs no password.
+fn asker(terminal: bool, desktop: bool, has: impl Fn(&str) -> bool) -> Option<(&'static str, &'static [&'static str])> {
+    let sudo: (_, &[&str]) = if terminal { (SUDO, &["--"]) } else { (SUDO, &["-n", "--"]) };
+    let pkexec: (_, &[&str]) = (PKEXEC, &[]);
+    let order = if !terminal && desktop { [pkexec, sudo] } else { [sudo, pkexec] };
+    order.into_iter().find(|(program, _)| has(program))
+}
+
+pub(super) fn call(program: &Path) -> Result<Option<Link>, Text> {
+    let terminal = in_terminal();
+    let Some((by, before)) = asker(terminal, desktop(), has) else {
+        return Err(t(
+            "Für Adminrechte braucht es pkexec (Paket polkit oder pkexec) oder sudo",
+            "Administrator rights need pkexec (package polkit or pkexec) or sudo",
+        ));
+    };
+    let args: Vec<&OsStr> = before.iter().map(OsStr::new).chain([program.as_os_str(), OsStr::new("helper")]).collect();
+    let mut child = run::helper(Path::new(by), &args, terminal).map_err(|e| Text::same(e.to_string()))?;
+    let (Some(writer), Some(reader)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err(super::lost());
+    };
+    let end = move || _ = child.wait();
+    Ok(Some(Link { reader: Box::new(BufReader::new(reader)), writer: Box::new(writer), end: Box::new(end) }))
+}
+
+pub(super) fn accept(_args: &[String]) -> Result<(Link, Caller), Text> {
+    let link =
+        Link { reader: Box::new(BufReader::new(io::stdin())), writer: Box::new(io::stdout()), end: Box::new(|| ()) };
+    let var = |name: &str| std::env::var(name).ok();
+    let uid = match context::is_elevated() {
+        true => uid_of(var("PKEXEC_UID").as_deref(), var("SUDO_UID").as_deref(), input_owner()),
+        false => Err(t("Der Helfer braucht Adminrechte", "The helper needs administrator rights")),
+    };
+    Ok((link, Caller { uid }))
+}
+
+/// Exactly one of the two may be there: both programs empty the environment and set their own. And the pipe we read
+/// from was made by that user, or by sudo in between; the kernel knows its owner, no variable can change that.
+fn uid_of(pkexec: Option<&str>, sudo: Option<&str>, owner: Option<libc::uid_t>) -> Result<libc::uid_t, Text> {
+    let uid = match (pkexec, sudo) {
+        (Some(uid), None) | (None, Some(uid)) => uid.parse().ok(),
+        _ => None,
+    };
+    uid.filter(|uid| owner == Some(*uid) || owner == Some(0)).ok_or_else(|| {
+        t(
+            "Unklar, wer den Helfer gestartet hat. Er läuft nur über The Cleaner.",
+            "Unclear who started the helper. It only runs through The Cleaner.",
+        )
+    })
+}
+
+/// Who made the pipe that is our input. `None` when it is no pipe.
+fn input_owner() -> Option<libc::uid_t> {
+    // SAFETY: a stat of zeros is valid, the call fills it.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: 0 is our input, `stat` is valid memory for the result.
+    let done = unsafe { libc::fstat(0, &mut stat) } == 0;
+    (done && stat.st_mode & libc::S_IFMT == libc::S_IFIFO).then_some(stat.st_uid)
+}
+
+/// Searches with the folders of the caller. The process itself keeps nothing of its environment: what we start gets the
+/// folder of root, so it leaves no files of root in the profile.
+pub(super) fn act_for(caller: Caller) -> Result<(), Text> {
+    let uid = caller.uid?;
+    let Some((name, home)) = account(uid) else {
+        return Err(t(&format!("Den Benutzer {uid} gibt es nicht"), &format!("There is no user {uid}")));
+    };
+    let (root, root_home) = account(0).unwrap_or_else(|| ("root".into(), "/root".into()));
+    let environment = |name: String, home: String| {
+        [("HOME", home), ("USER", name.clone()), ("LOGNAME", name), ("PATH", PATH.into()), ("LANG", "C.UTF-8".into())]
+    };
+    let own: Vec<_> = std::env::vars_os().map(|(name, _)| name).collect();
+    // SAFETY: the helper calls this at its start and has no other thread yet that could read the environment.
+    unsafe {
+        own.iter().for_each(|name| std::env::remove_var(name));
+        environment(root, root_home).iter().for_each(|(name, value)| std::env::set_var(name, value));
+    }
+    context::act_for(environment(name, home).map(|(name, value)| (name.to_owned(), value)).into());
+    // Nothing that is made here may be open for others, and we stand in nobody's folder.
+    // SAFETY: umask only sets a number of this process and cannot fail.
+    unsafe { libc::umask(0o022) };
+    std::env::set_current_dir("/").map_err(|e| Text::same(e.to_string()))
+}
+
+/// Name and folder of an account, as the system has them.
+fn account(uid: libc::uid_t) -> Option<(String, String)> {
+    // SAFETY: a passwd of zeros is valid, the call fills it.
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found = std::ptr::null_mut();
+    // No account needs more, and larger ones are answered with an error.
+    let mut texts = vec![0; 64 * 1024];
+    // SAFETY: all pointers are valid memory, `texts` is passed with its length.
+    let rc = unsafe { libc::getpwuid_r(uid, &mut entry, texts.as_mut_ptr(), texts.len(), &mut found) };
+    // SAFETY: null when there is no such account, otherwise it points to `entry`.
+    let entry = unsafe { found.as_ref() }.filter(|_| rc == 0)?;
+    let text = |start: *const libc::c_char| {
+        // SAFETY: the system points into `texts`, which still lives, and every text there ends with zero.
+        (!start.is_null()).then(|| unsafe { CStr::from_ptr(start) }.to_str().ok().map(str::to_owned)).flatten()
+    };
+    let (name, home) = (text(entry.pw_name)?, text(entry.pw_dir)?);
+    Path::new(&home).is_absolute().then_some((name, home))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_right_program_asks() {
+        let both = |_: &str| true;
+        assert_eq!(asker(true, true, both), Some((SUDO, &["--"][..])), "in the terminal");
+        assert_eq!(asker(false, true, both), Some((PKEXEC, &[][..])), "with a window");
+        assert_eq!(asker(false, false, both), Some((SUDO, &["-n", "--"][..])), "nobody can answer");
+        assert_eq!(asker(true, false, |p| p == PKEXEC), Some((PKEXEC, &[][..])));
+        assert_eq!(asker(true, true, |_| false), None);
+    }
+
+    #[test]
+    fn only_a_clear_caller_is_accepted() {
+        assert_eq!(uid_of(Some("1000"), None, Some(1000)), Ok(1000));
+        assert_eq!(uid_of(None, Some("1000"), Some(0)), Ok(1000), "sudo may put its own pipe in between");
+        for (pkexec, sudo, owner) in [
+            (None, None, Some(1000)),
+            (Some("1000"), Some("1000"), Some(1000)),
+            (Some("-1"), None, Some(1000)),
+            (Some("1000 "), None, Some(1000)),
+            (Some("1000"), None, Some(1001)),
+            (Some("1000"), None, None),
+        ] {
+            assert!(uid_of(pkexec, sudo, owner).is_err());
+        }
+    }
+
+    #[test]
+    fn accounts_come_from_the_system() {
+        assert_eq!(account(0).map(|(name, _)| name).as_deref(), Some("root"));
+        assert!(account(4_000_000_000).is_none());
+    }
+}

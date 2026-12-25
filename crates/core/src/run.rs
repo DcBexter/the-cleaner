@@ -195,6 +195,82 @@ pub fn run(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> 
     Ok(Output { code, stdout: String::from_utf8_lossy(&kept).into_owned(), timed_out, stopped })
 }
 
+/// Starts our own helper through `by`, that is pkexec or sudo, which ask for the password. We talk through its input
+/// and output, see `elevate`.
+#[cfg(unix)]
+pub(crate) fn helper(by: &Path, args: &[&std::ffi::OsStr], errors: bool) -> Result<std::process::Child, RunError> {
+    if !by.is_absolute() {
+        return Err(RunError::NotAbsolute);
+    }
+    // In the same process group as we are: only then may sudo read the password from the terminal.
+    let mut command = Command::new(by);
+    command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped());
+    command.stderr(if errors { Stdio::inherit() } else { Stdio::null() });
+    command.spawn().map_err(RunError::Spawn)
+}
+
+/// Starts our own helper without a window. With the verb `runas` Windows asks the user first and gives it administrator
+/// rights; a no is the error 1223. `args` goes to the helper as it is, so it must not need any quotes.
+#[cfg(windows)]
+pub(crate) fn helper(program: &Path, args: &str, verb: &str) -> Result<std::os::windows::io::OwnedHandle, RunError> {
+    if !program.is_absolute() {
+        return Err(RunError::NotAbsolute);
+    }
+    // A thread of its own, because the call wants COM in the way of windows, which may not fit the caller.
+    thread::scope(|scope| scope.spawn(|| shell_start(program, args, verb)).join())
+        .unwrap_or_else(|_| Err(std::io::Error::other("the start crashed")))
+        .map_err(RunError::Spawn)
+}
+
+#[cfg(windows)]
+fn shell_start(program: &Path, args: &str, verb: &str) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::{
+        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, SW_HIDE};
+    use windows::core::{HSTRING, PCWSTR};
+    // The question comes to the front only when it belongs to the window in front, so name ours.
+    let mut owner = 0;
+    // SAFETY: no pointers but `owner`, which is valid memory for the result.
+    let mut window = unsafe { GetForegroundWindow() };
+    // SAFETY: as above. A window that is gone meanwhile leaves `owner` at 0.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
+    if owner != std::process::id() {
+        window = Default::default();
+    }
+    let folder = HSTRING::from(program.parent().unwrap_or(program));
+    let (file, args, verb) = (HSTRING::from(program), HSTRING::from(args), HSTRING::from(verb));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        hwnd: window,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(args.as_ptr()),
+        lpDirectory: PCWSTR(folder.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    // SAFETY: this thread is ours and has not set up COM yet. Every success is matched by CoUninitialize below.
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    // SAFETY: `info` has its size and its texts live until the call returns.
+    let started = unsafe { ShellExecuteExW(&mut info) }.map_err(|_| std::io::Error::last_os_error());
+    if com.is_ok() {
+        // SAFETY: see above.
+        unsafe { CoUninitialize() };
+    }
+    started?;
+    if info.hProcess.is_invalid() {
+        return Err(std::io::Error::other("Windows did not say which process it started"));
+    }
+    // SAFETY: SEE_MASK_NOCLOSEPROCESS gives us this handle, and nobody else closes it.
+    Ok(unsafe { OwnedHandle::from_raw_handle(info.hProcess.0) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

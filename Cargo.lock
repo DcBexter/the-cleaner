@@ -3896,6 +3896,7 @@ dependencies = [
  "rust-bausteine",
  "serde",
  "serde_json",
+ "tempfile",
  "winresource",
 ]
 

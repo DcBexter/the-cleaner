@@ -26,6 +26,16 @@ pub struct Context {
     running: OnceLock<HashSet<String>>,
 }
 
+/// Only in the helper with administrator rights, see [`act_for`].
+static OF_THE_USER: OnceLock<HashMap<String, String>> = OnceLock::new();
+
+/// From now on every context knows these variables instead of the environment, and no others. The helper with
+/// administrator rights says here whose folders count; what it starts gets the environment of the helper itself.
+/// Once, before the first context. On Windows with names in upper case.
+pub(crate) fn act_for(vars: HashMap<String, String>) {
+    let _ = OF_THE_USER.set(vars);
+}
+
 impl Context {
     pub fn new() -> Self {
         Self::default()
@@ -50,7 +60,17 @@ impl Context {
     /// An environment variable, from memory the second time. An empty one counts as missing.
     pub fn var(&self, name: &str) -> Option<String> {
         let mut vars = self.vars.lock().unwrap_or_else(|e| e.into_inner());
-        vars.entry(name.to_owned()).or_insert_with(|| std::env::var(name).ok().filter(|v| !v.is_empty())).clone()
+        vars.entry(name.to_owned())
+            .or_insert_with(|| {
+                let value = match OF_THE_USER.get() {
+                    // Windows does not care about the case, the names there are kept in upper case.
+                    Some(known) if cfg!(windows) => known.get(&name.to_uppercase()).cloned(),
+                    Some(known) => known.get(name).cloned(),
+                    None => std::env::var(name).ok(),
+                };
+                value.filter(|v| !v.is_empty())
+            })
+            .clone()
     }
 
     /// The content of a folder, read once. A folder that is missing or may not be read is empty.

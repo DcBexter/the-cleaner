@@ -14,6 +14,13 @@ impl Progress {
         Self::default()
     }
 
+    /// The helper with administrator rights got from one state to the next. Only the difference counts, because the
+    /// window may clean without these rights at the same time. Below zero wraps around and comes out right.
+    pub(crate) fn follow(&self, last: (u64, u64), now: (u64, u64)) {
+        self.bytes.fetch_add(now.0.wrapping_sub(last.0), std::sync::atomic::Ordering::Relaxed);
+        self.findings.fetch_add(now.1.wrapping_sub(last.1), std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn cancel(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
