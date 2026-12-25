@@ -4,7 +4,7 @@ use super::{Computer, Hit, System};
 use crate::finding::Change;
 use crate::orphans::command::missing_file;
 use crate::sweep::rights;
-use crate::sweep::tasks::{Com, connect};
+use crate::sweep::tasks::connect;
 use windows::Win32::System::TaskScheduler::{
     IExecAction, IRegisteredTask, ITaskFolder, TASK_ACTION_EXEC, TASK_ACTION_TYPE, TASK_ENUM_HIDDEN,
     TASK_LOGON_INTERACTIVE_TOKEN_OR_PASSWORD, TASK_LOGON_PASSWORD, TASK_LOGON_TYPE,
@@ -14,7 +14,6 @@ use windows::core::{BSTR, Interface, Result};
 
 /// Without administrator rights Windows only shows the tasks this user may see. That is fine, they are just fewer.
 pub fn find(computer: &Computer) -> Vec<Hit> {
-    let _com = Com::start();
     let mut hits = Vec::new();
     let _ = tasks(&mut |task| {
         if let Ok(Some(hit)) = check(task, computer) {
@@ -108,7 +107,6 @@ mod tests {
     /// Only reads. Every Windows has tasks, but those below \Microsoft are never asked about.
     #[test]
     fn the_tasks_of_windows_are_left_out() {
-        let _com = Com::start();
         let mut paths = Vec::new();
         // SAFETY: `task` is a task of the scheduler.
         tasks(&mut |task| paths.extend(unsafe { task.Path() }.map(|path| path.to_string()))).unwrap();

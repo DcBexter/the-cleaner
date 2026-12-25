@@ -5,9 +5,9 @@ pub(super) use none::{definition, is_on, may_switch, remove, restore, switch};
 #[cfg(windows)]
 pub(super) use win::{definition, is_on, may_switch, remove, restore, switch};
 
-/// COM for a thread, for everybody who needs it.
+/// COM, for everybody who needs it.
 #[cfg(windows)]
-pub(crate) use win::{Com, connect};
+pub(crate) use win::{Com, com, connect};
 
 /// Puts a task there, for the system tests of others. `definition` as [`definition`] gives it out.
 #[cfg(all(test, windows))]
@@ -90,9 +90,10 @@ mod win {
     use crate::sweep::{failed, rights};
     use crate::text::{Text, t};
     use serde::{Deserialize, Serialize};
+    use std::sync::Once;
     use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
     use windows::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+        CLSCTX_INPROC_SERVER, COINIT, CoCreateInstance, CoIncrementMTAUsage, CoInitializeEx, CoUninitialize,
     };
     use windows::Win32::System::TaskScheduler::{
         IExecAction, IRegisteredTask, ITaskService, TASK_ACTION_EXEC, TASK_ACTION_TYPE, TASK_CREATE,
@@ -105,15 +106,22 @@ mod win {
     /// Owner, group and access list, for `GetSecurityDescriptor`
     const RIGHTS: i32 = 1 | 2 | 4;
 
-    /// COM for this thread. Goes last, after everything that was created with it.
+    /// Whoever asks for tasks, WMI or the apps of the Store calls this first. From then on COM is there for every thread
+    /// that says nothing else, and it stays until the program ends.
+    ///
+    /// It is never given back: the end of the last thread that uses COM unloads the libraries, also under threads that
+    /// never asked for it and are still at work in them. That ended the whole program while it read the apps.
+    pub(crate) fn com() {
+        static ONCE: Once = Once::new();
+        // SAFETY: nothing is passed. Should it fail, the first question to COM says so.
+        ONCE.call_once(|| _ = unsafe { CoIncrementMTAUsage() });
+    }
+
+    /// COM for a thread that works with the shell, which wants one of its own kind. Goes last, after everything that was
+    /// created with it.
     pub(crate) struct Com(bool);
 
     impl Com {
-        pub(crate) fn start() -> Self {
-            Self::of(COINIT_MULTITHREADED)
-        }
-
-        /// The shell wants a thread of its own kind.
         pub(crate) fn of(kind: COINIT) -> Self {
             // SAFETY: nothing is passed. If the thread already runs COM another way that is fine too, then it is not
             // ours to end.
@@ -131,7 +139,8 @@ mod win {
     }
 
     pub(crate) fn connect() -> windows::core::Result<ITaskService> {
-        // SAFETY: COM runs on this thread. Empty values mean this computer and this user.
+        com();
+        // SAFETY: COM runs. Empty values mean this computer and this user.
         unsafe {
             let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
             let none = VARIANT::default();
@@ -142,7 +151,6 @@ mod win {
 
     /// Finds the task and does something with it. `None` when there is no such task.
     fn with<T>(path: &str, work: impl FnOnce(&IRegisteredTask) -> Result<T, Text>) -> Result<Option<T>, Text> {
-        let _com = Com::start();
         let service = connect().map_err(|e| failed(&e))?;
         // SAFETY: `service` is connected.
         let task = unsafe { service.GetFolder(&BSTR::from("\\")).and_then(|root| root.GetTask(&BSTR::from(path))) };
@@ -263,7 +271,6 @@ mod win {
 
     pub(crate) fn remove(path: &str) -> Result<(), Text> {
         check(path, true)?;
-        let _com = Com::start();
         let service = connect().map_err(|e| failed(&e))?;
         let (folder, name) = path.rsplit_once('\\').unwrap_or_default();
         let folder = if folder.is_empty() { "\\" } else { folder };
@@ -283,7 +290,6 @@ mod win {
     pub(crate) fn restore(path: &str, definition: &str) -> Result<(), Text> {
         check(path, true)?;
         let old: Saved = serde_json::from_str(definition).map_err(|e| failed(&e))?;
-        let _com = Com::start();
         let service = connect().map_err(|e| failed(&e))?;
         let none = VARIANT::default();
         // SAFETY: `service` is connected, all values live during the call. The XML says who it runs as.

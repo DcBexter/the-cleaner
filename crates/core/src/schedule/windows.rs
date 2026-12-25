@@ -4,7 +4,7 @@
 use super::{ARGS, Every};
 use crate::elevate;
 use crate::sweep::rights;
-use crate::sweep::tasks::{Com, connect};
+use crate::sweep::tasks::connect;
 use crate::text::{Text, t};
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{E_UNEXPECTED, ERROR_FILE_NOT_FOUND};
@@ -24,9 +24,7 @@ fn failed(error: windows::core::Error) -> Text {
 /// COM on a thread of its own, so it does not matter how the caller uses it.
 fn with_folder<T: Send>(work: impl FnOnce(&ITaskFolder) -> windows::core::Result<T> + Send) -> Result<T, Text> {
     let on_thread = || {
-        // Goes last. An error can hold something of the scheduler too, so it becomes a text while COM still runs.
-        let _com = Com::start();
-        // SAFETY: COM runs on this thread, and the service is connected.
+        // SAFETY: the service is connected.
         let folder = connect().and_then(|service| unsafe { service.GetFolder(&BSTR::from("\\")) });
         folder.and_then(|folder| work(&folder)).map_err(failed)
     };

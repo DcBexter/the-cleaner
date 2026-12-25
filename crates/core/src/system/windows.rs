@@ -4,7 +4,7 @@ use super::{Words, command, large};
 use crate::context::Context;
 use crate::finding::{Area, FileSet, Finding, Part, Plan, Risk, Way};
 use crate::key::Key;
-use crate::sweep::tasks::Com;
+use crate::sweep::tasks::com;
 use crate::text::{Text, t};
 use rust_bausteine::files;
 use std::fs;
@@ -322,9 +322,6 @@ pub(crate) fn in_time<T: Send + 'static>(ask: impl FnOnce() -> Option<T> + Send 
 const PATIENCE_MS: i32 = 1500;
 
 pub(crate) fn ask_wmi(namespace: &str, class: &str, property: &str) -> Option<u64> {
-    let _com = Com::start();
-    // An error holds an object of WMI too. It has to go right here: the end of COM unloads the library it lives in, and
-    // letting go of it afterwards crashes the whole program.
     query_wmi(namespace, class, property).ok()?
 }
 
@@ -332,8 +329,8 @@ fn query_wmi(namespace: &str, class: &str, property: &str) -> windows::core::Res
     const WIN_NT: u32 = 10;
     let query = BSTR::from(format!("SELECT {property} FROM {class}"));
     let property: Vec<u16> = property.encode_utf16().chain([0]).collect();
-    // SAFETY: COM runs on this thread until the caller has let go of everything from here. All texts live during their
-    // call, `rows`, `got` and `value` are valid memory for the results.
+    com();
+    // SAFETY: COM runs. All texts live during their call, `rows`, `got` and `value` are valid memory for the results.
     unsafe {
         let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)?;
         let nothing = BSTR::new();
@@ -438,35 +435,12 @@ mod tests {
         assert_eq!(kb, Some(memory.ullTotalPhys / 1024));
     }
 
-    /// Each of these once ended the whole program. It only shows when no other thread uses COM at that moment, so a
-    /// process of its own asks.
     #[test]
-    fn an_error_of_wmi_is_no_answer_and_no_crash() {
-        let limits = crate::run::Limits { timeout: Duration::from_secs(60), max_output: 1 << 16 };
-        for name in ["no_class", "no_property", "no_namespace"] {
-            let args = ["--ignored", "--exact", &format!("system::os::tests::wmi_alone_{name}")];
-            let out = crate::run::run(&std::env::current_exe().unwrap(), &args, limits, &AtomicBool::new(false));
-            let out = out.unwrap();
-            assert!(out.success() && out.stdout.contains("1 passed"), "{name}: {:?}", out.code);
-        }
-    }
-
-    #[test]
-    #[ignore = "started by the test above, alone"]
-    fn wmi_alone_no_class() {
-        assert_eq!(in_time(|| ask_wmi(r"ROOT\CIMV2", "Win32_SurelyNotHere", "X")), None);
-    }
-
-    #[test]
-    #[ignore = "started by the test above, alone"]
-    fn wmi_alone_no_property() {
-        assert_eq!(in_time(|| ask_wmi(r"ROOT\CIMV2", "Win32_OperatingSystem", "SurelyNotHere")), None);
-    }
-
-    #[test]
-    #[ignore = "started by the test above, alone"]
-    fn wmi_alone_no_namespace() {
-        assert_eq!(in_time(|| ask_wmi(r"ROOT\SurelyNotHere", "Win32_OperatingSystem", "X")), None);
+    fn an_error_of_wmi_is_no_answer() {
+        let ask = |namespace, class, property| in_time(move || ask_wmi(namespace, class, property));
+        assert_eq!(ask(r"ROOT\CIMV2", "Win32_SurelyNotHere", "X"), None);
+        assert_eq!(ask(r"ROOT\CIMV2", "Win32_OperatingSystem", "SurelyNotHere"), None);
+        assert_eq!(ask(r"ROOT\SurelyNotHere", "Win32_OperatingSystem", "X"), None);
     }
 
     #[test]
