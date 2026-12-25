@@ -1,22 +1,27 @@
 //! Finds the profiles of every installation. Reads folder names and a few small files, nothing more.
 
 use super::list::{BROWSERS, Browser, Engine, Spot};
+use super::moved;
 use crate::context::Context;
+use crate::rules::par_map;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread;
 
 /// One place of a browser that really exists on this computer, with at least one profile in it.
-pub(super) struct Install {
+pub(crate) struct Install {
     pub browser: &'static Browser,
-    /// Part of the ID: "windows", "native", "flatpak" …
-    pub tag: &'static str,
+    /// Part of the ID, unique among the places of this browser: "windows", "scoop-firefox-esr" …
+    pub tag: String,
+    /// How the user tells this installation from another one of the same browser
+    pub variant: Option<String>,
     /// The folder above all profiles
     pub data: PathBuf,
     pub profiles: Vec<Profile>,
 }
 
-pub(super) struct Profile {
+pub(crate) struct Profile {
     /// Part of the ID: the folder below `Install::data`
     pub key: String,
     /// What the user calls it. Only needed when there are several.
@@ -26,102 +31,198 @@ pub(super) struct Profile {
 }
 
 impl Install {
-    /// How the user tells this installation from another one of the same browser
-    pub(super) fn variant(&self) -> Option<&'static str> {
-        match self.tag {
-            "flatpak" => Some("Flatpak"),
-            "snap" => Some("Snap"),
-            "store" => Some("Microsoft Store"),
-            "scoop" => Some("Scoop"),
-            "portable" => Some("PortableApps"),
-            _ => None,
+    /// The files the browser holds while it runs, see `sweep::lock`. Chromium has one for all profiles, Firefox one each.
+    pub(super) fn locks(&self, profile: Option<&Profile>) -> Vec<PathBuf> {
+        match self.browser.engine {
+            // The number in the link is one from inside of the Flatpak, out here another process has it
+            Engine::Chromium if self.tag.starts_with("flatpak") => Vec::new(),
+            Engine::Chromium => vec![self.data.join(if cfg!(windows) { "lockfile" } else { "SingletonLock" })],
+            Engine::Firefox => {
+                let name = if cfg!(windows) { "parent.lock" } else { ".parentlock" };
+                let all = self.profiles.iter().filter(|p| profile.is_none_or(|one| one.data == p.data));
+                all.map(|p| p.data.join(name)).collect()
+            }
         }
     }
+}
+
+/// A place where a browser would keep its profiles
+struct Place {
+    tag: String,
+    /// "Flatpak" and the like
+    kind: Option<&'static str>,
+    /// Tells two places of the same kind apart
+    name: String,
+    data: PathBuf,
+    cache: PathBuf,
 }
 
 /// All installations with their profiles. A profile that is reachable on two ways (Scoop keeps it, `profiles.ini` names
 /// it as well) belongs to the first one.
 pub(super) fn installs(cx: &Context) -> Vec<Install> {
-    let mut seen = HashSet::new();
-    let mut found = Vec::new();
+    let mut places: Vec<(&'static Browser, Place)> = Vec::new();
     for browser in BROWSERS {
         for spot in browser.spots {
-            for (tag, data, cache) in resolve(cx, *spot) {
-                if !data.is_dir() {
-                    continue;
-                }
-                let mut profiles = match browser.engine {
-                    Engine::Chromium => chromium(cx, &data, &cache),
-                    Engine::Firefox => firefox(cx, &data, &cache),
-                };
-                profiles.retain(|p| seen.insert(fs::canonicalize(&p.data).unwrap_or_else(|_| p.data.clone())));
-                if !profiles.is_empty() {
-                    found.push(Install { browser, tag, data, profiles });
-                }
-            }
+            places.extend(resolve(cx, browser, *spot).into_iter().map(|place| (browser, place)));
         }
     }
-    found
+    // Looking for shortcuts takes about as long as looking for the usual places, so both at the same time
+    let (usual, moved) = thread::scope(|scope| {
+        let moved = scope.spawn(|| moved::find(cx));
+        (par_map(&places, |(browser, place)| found(cx, browser, place)), moved.join().unwrap_or_default())
+    });
+    // Moved ones, and usual places whose cache alone is somewhere else
+    let places: Vec<(&'static Browser, Place)> = moved
+        .into_iter()
+        .map(|moved| {
+            let usual = places.iter().find(|(_, place)| place.data == moved.data);
+            let name = moved.data.display().to_string();
+            let place = Place {
+                tag: usual.map_or_else(|| format!("moved-{name}"), |(_, place)| place.tag.clone()),
+                kind: usual.map_or(Some(""), |(_, place)| place.kind),
+                name: usual.map_or(name, |(_, place)| place.name.clone()),
+                cache: moved.cache.unwrap_or_else(|| cache_of(cx, &moved.data)),
+                data: moved.data,
+            };
+            (usual.map_or(moved.browser, |(browser, _)| *browser), place)
+        })
+        .collect();
+    let moved = par_map(&places, |(browser, place)| found(cx, browser, place));
+
+    let mut seen = HashSet::new();
+    let (first, last): (Vec<_>, Vec<_>) =
+        moved.into_iter().partition(|(_, _, install)| !install.tag.starts_with("moved-"));
+    let mut found: Vec<Found> = first.into_iter().chain(usual).chain(last).collect();
+    for (_, _, install) in &mut found {
+        install.profiles.retain(|p| seen.insert(fs::canonicalize(&p.data).unwrap_or_else(|_| p.data.clone())));
+    }
+    found.retain(|(_, _, install)| !install.profiles.is_empty());
+    // The kind alone, as long as that is clear
+    let kinds: Vec<_> = found.iter().map(|(kind, _, install)| (install.browser.id, *kind)).collect();
+    let tell = |(kind, name, mut install): Found| {
+        let twins = kinds.iter().filter(|other| **other == (install.browser.id, kind)).count();
+        install.variant = match kind {
+            Some("") => Some(name),
+            _ if twins > 1 => Some(format!("{} {name}", kind.unwrap_or_default()).trim().to_owned()),
+            kind => kind.map(str::to_owned),
+        };
+        install
+    };
+    found.into_iter().map(tell).collect()
+}
+
+/// An installation that is there, with what tells it from others of the same browser
+type Found = (Option<&'static str>, String, Install);
+
+fn found(cx: &Context, browser: &'static Browser, place: &Place) -> Option<Found> {
+    if !place.data.is_dir() {
+        return None;
+    }
+    let profiles = match browser.engine {
+        Engine::Chromium => chromium(cx, &place.data, &place.cache),
+        Engine::Firefox => firefox(cx, &place.data, &place.cache),
+    };
+    let install = Install { browser, tag: place.tag.clone(), variant: None, data: place.data.clone(), profiles };
+    Some((place.kind, place.name.clone(), install))
+}
+
+/// Where Linux keeps the cache of a folder below `~/.config`: at the same place in `~/.cache`. Otherwise in the profile.
+fn cache_of(cx: &Context, data: &Path) -> PathBuf {
+    let home = |var: &str, usual: &str| {
+        cx.var(var).map(PathBuf::from).or_else(|| cx.var("HOME").map(|home| Path::new(&home).join(usual)))
+    };
+    let below =
+        home("XDG_CONFIG_HOME", ".config").and_then(|config| data.strip_prefix(config).ok().map(Path::to_path_buf));
+    match (below, home("XDG_CACHE_HOME", ".cache")) {
+        (Some(below), Some(caches)) if cfg!(unix) => caches.join(below),
+        _ => data.to_path_buf(),
+    }
 }
 
 /// The folders for data and cache on this computer. Empty when the place belongs to the other system.
-fn resolve(cx: &Context, spot: Spot) -> Vec<(&'static str, PathBuf, PathBuf)> {
+fn resolve(cx: &Context, browser: &Browser, spot: Spot) -> Vec<Place> {
     let var = |name: &str| cx.var(name).map(PathBuf::from);
-    let one = |tag, data: Option<PathBuf>, cache: Option<PathBuf>| {
-        data.zip(cache).map(|(data, cache)| (tag, data, cache)).into_iter().collect()
-    };
     if cfg!(windows) {
+        let one = |tag: String, kind, name: &str, data: Option<PathBuf>, cache: Option<PathBuf>| {
+            let place = |(data, cache)| Place { tag, kind, name: name.to_owned(), data, cache };
+            data.zip(cache).map(place).into_iter().collect()
+        };
         let local = var("LOCALAPPDATA");
         let package = |name: &str| local.as_ref().map(|dir| dir.join("Packages").join(name).join("LocalCache"));
+        let short = |name: &'static str| name.split('_').next().unwrap_or(name);
         match spot {
             Spot::Local(path) => {
                 let data = local.map(|dir| below(&dir, path));
-                one("windows", data.clone(), data)
+                one("windows".into(), None, path, data.clone(), data)
             }
             Spot::Roaming(path) => {
-                one("windows", var("APPDATA").map(|dir| below(&dir, path)), local.map(|dir| below(&dir, path)))
+                let data = var("APPDATA").map(|dir| below(&dir, path));
+                one("windows".into(), None, path, data, local.map(|dir| below(&dir, path)))
             }
             Spot::StoreLocal(name, path) => {
                 let data = package(name).map(|dir| below(&dir.join("Local"), path));
-                one("store", data.clone(), data)
+                one(format!("store-{}", short(name)), Some("Microsoft Store"), short(name), data.clone(), data)
             }
             Spot::StoreRoaming(name, path) => {
                 let dir = package(name);
                 let data = dir.as_ref().map(|dir| below(&dir.join("Roaming"), path));
-                one("store", data, dir.map(|dir| below(&dir.join("Local"), path)))
+                let cache = dir.map(|dir| below(&dir.join("Local"), path));
+                one(format!("store-{}", short(name)), Some("Microsoft Store"), short(name), data, cache)
             }
             Spot::Scoop(path) => {
                 let dir = var("SCOOP").or_else(|| var("USERPROFILE").map(|home| home.join("scoop")));
                 let data = dir.map(|dir| below(&dir.join("persist"), path));
-                one("scoop", data.clone(), data)
+                let name = path.split('/').next().unwrap_or(path);
+                one(format!("scoop-{name}"), Some("Scoop"), name, data.clone(), data)
             }
             Spot::Portable(path) => {
                 let drive = cx.var("SYSTEMDRIVE").map(|drive| PathBuf::from(drive + "\\"));
-                let roots = [var("USERPROFILE"), drive];
-                let folders = roots.into_iter().flatten().map(|dir| below(&dir.join("PortableApps"), path));
-                folders.map(|data| ("portable", data.clone(), data)).collect()
+                let roots = [("portable", var("USERPROFILE")), ("portable-drive", drive)];
+                let place = |(tag, root): (&str, Option<PathBuf>)| {
+                    let root = root?.join("PortableApps");
+                    let (name, data) = (root.display().to_string(), below(&root, path));
+                    Some(Place { tag: tag.into(), kind: Some("PortableApps"), name, cache: data.clone(), data })
+                };
+                roots.into_iter().filter_map(place).collect()
             }
             _ => Vec::new(),
         }
     } else {
         let Some(home) = var("HOME") else { return Vec::new() };
         let config = var("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
+        // Only Chromium itself asks for this one, and then looks for its cache beside the data
+        let own = var("CHROME_CONFIG_HOME").filter(|_| browser.engine == Engine::Chromium);
         let caches = var("XDG_CACHE_HOME").unwrap_or_else(|| home.join(".cache"));
         let app = |id: &str| home.join(".var/app").join(id);
-        let (tag, data, cache) = match spot {
-            Spot::Config(path) => ("native", config.join(path), caches.join(path)),
-            Spot::Home(data, cache) => ("native", home.join(data), caches.join(cache)),
-            Spot::Flatpak(id, path) => ("flatpak", app(id).join("config").join(path), app(id).join("cache").join(path)),
-            Spot::FlatpakHome(id, data, cache) => ("flatpak", app(id).join(data), app(id).join("cache").join(cache)),
-            Spot::Snap(data, cache) => ("snap", home.join("snap").join(data), home.join("snap").join(cache)),
+        let (tag, kind, name, data, cache) = match (spot, own) {
+            (Spot::Config(path), Some(own)) => ("config".into(), None, path, own.join(path), own.join(path)),
+            (Spot::Config(path), None) => ("config".into(), None, path, config.join(path), caches.join(path)),
+            (Spot::Home(data, cache), _) => ("home".into(), None, data, home.join(data), caches.join(cache)),
+            (Spot::Flatpak(id, path), _) => (
+                format!("flatpak-{id}/{path}"),
+                Some("Flatpak"),
+                id,
+                app(id).join("config").join(path),
+                app(id).join("cache").join(path),
+            ),
+            (Spot::FlatpakHome(id, data, cache), _) => (
+                format!("flatpak-{id}/{data}"),
+                Some("Flatpak"),
+                id,
+                app(id).join(data),
+                app(id).join("cache").join(cache),
+            ),
+            (Spot::Snap(data, cache), _) => {
+                ("snap".into(), Some("Snap"), data, home.join("snap").join(data), home.join("snap").join(cache))
+            }
             _ => return Vec::new(),
         };
-        vec![(tag, data, cache)]
+        vec![Place { tag, kind, name: name.to_owned(), data, cache }]
     }
 }
 
 /// `path` is written with `/`, on Windows the result has only `\`.
-fn below(folder: &Path, path: &str) -> PathBuf {
+pub(super) fn below(folder: &Path, path: &str) -> PathBuf {
     path.split('/').fold(folder.to_path_buf(), |folder, name| folder.join(name))
 }
 
@@ -230,6 +331,58 @@ mod tests {
             assert!(ids.insert(browser.id), "{} twice", browser.id);
             assert!(!browser.sources.is_empty() && !browser.programs.is_empty(), "{}", browser.id);
             assert!(browser.programs.iter().all(|p| *p == p.to_lowercase()), "{}", browser.id);
+        }
+    }
+
+    /// Every place of every browser at once, a profile in each. Two of them must never answer to the same ID, otherwise
+    /// one hides the other, or "delete this one" takes the wrong one.
+    #[test]
+    fn every_place_of_a_browser_has_an_id_and_a_name_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_str().unwrap();
+        let vars: Vec<(&str, String)> = [
+            ("HOME", ""),
+            ("USERPROFILE", ""),
+            ("LOCALAPPDATA", "Local"),
+            ("APPDATA", "Roaming"),
+            ("SCOOP", "scoop"),
+            ("PROGRAMDATA", "ProgramData"),
+        ]
+        .map(|(name, below)| (name, dir.path().join(below).to_str().unwrap().to_owned()))
+        .into();
+        let mut vars: Vec<(&str, &str)> = vars.iter().map(|(name, value)| (*name, value.as_str())).collect();
+        // The drive "x\\" below the test folder, not the real one
+        let drive = format!("{home}/drive");
+        vars.push(("SYSTEMDRIVE", &drive));
+        let empty =
+            ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "CHROME_CONFIG_HOME", "CHROME_USER_DATA_DIR"];
+        vars.extend(empty.map(|name| (name, "")));
+        let cx = Context::fake(&vars, &[]);
+        let mut places = 0;
+        for browser in BROWSERS {
+            for spot in browser.spots {
+                for place in resolve(&cx, browser, *spot) {
+                    let (folder, proof) = match browser.engine {
+                        Engine::Chromium => (place.data.join("Default"), "Preferences"),
+                        Engine::Firefox => (place.data.join("ab.default"), "prefs.js"),
+                    };
+                    fs::create_dir_all(&folder).unwrap();
+                    crate::journal::write_fixture(&folder.join(proof), "{}");
+                    places += 1;
+                }
+            }
+        }
+        let found = installs(&cx);
+        assert_eq!(found.iter().filter(|install| !install.tag.starts_with("moved-")).count(), places);
+        let (mut ids, mut names) = (HashSet::new(), HashSet::new());
+        for install in &found {
+            assert!(ids.insert((install.browser.id, &install.tag)), "{} {}", install.browser.id, install.tag);
+            assert!(
+                names.insert((install.browser.id, &install.variant)),
+                "{} {:?}",
+                install.browser.id,
+                install.variant
+            );
         }
     }
 

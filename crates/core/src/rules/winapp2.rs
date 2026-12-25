@@ -460,7 +460,10 @@ pub fn matching(cx: &Context) -> Vec<String> {
 
 /// Erkennen zuerst: nur Einträge, die passen und nicht übersprungen werden.
 fn matching_entries<'a>(cx: &Context, rules: &Rules, list: &'a List) -> Vec<&'a Entry> {
-    par_map(&list.entries, |entry| (!rules.skip.contains(&entry.name) && applies(cx, entry)).then_some(entry))
+    par_map(&list.entries, |entry| {
+        let ours = rules.skip.contains(&entry.name) || crate::browsers::answers_for(&entry.name);
+        (!ours && applies(cx, entry)).then_some(entry)
+    })
 }
 
 #[cfg(windows)]

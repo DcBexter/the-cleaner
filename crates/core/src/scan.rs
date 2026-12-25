@@ -1,6 +1,7 @@
-//! Calls all sources, a group at the same time. Every finding goes to `found` as soon as it is there, the window never
-//! waits. Nothing is counted twice: our own rules come before winapp2, and a folder belongs to the first finding.
+//! Calls all sources at the same time. Every finding goes to `found` as soon as it is there, the window never waits.
+//! Nothing is counted twice: a folder belongs to one finding, and who gets it depends on the source, never on the time.
 
+use crate::browsers::Browsers;
 use crate::context::Context;
 use crate::finding::{Area, Finding};
 use crate::progress::Progress;
@@ -9,15 +10,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::thread;
 
 /// A source reports its findings through `found`. It asks `cx` and never reads the whole drive itself.
 pub type Source = fn(&Context, &(dyn Fn(Finding) + Sync));
 
-/// The groups run one after the other, everything in a group at the same time. Rules come first and win. Browsers need
-/// the list of kept sites, so they are not here but run with the last group.
-const GROUPS: &[&[Source]] = &[&[rules::find], &[system::find, orphans::find, dev::find]];
+/// Who comes first gets a folder that two of them want. The rules sort this out among themselves. Before all of them come
+/// the browsers: they say at once which folders are theirs. They need the list of kept sites, so they are not here.
+const SOURCES: &[Source] = &[rules::find, system::find, orphans::find, dev::find];
 
 /// What to search for. Also what the helper with administrator rights gets, so it finds the same again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,14 +47,31 @@ impl Wanted {
 #[derive(Default)]
 struct Claims {
     ids: HashSet<String>,
-    folders: Vec<PathBuf>,
+    folders: Vec<Claim>,
     /// Folders of the browsers. Only the browser module may report them, it knows which program has to be closed.
-    browsers: Vec<PathBuf>,
+    browsers: Vec<Claim>,
 }
 
-/// A folder for comparing: on Windows case does not matter.
-fn key(folder: &Path) -> PathBuf {
-    if cfg!(windows) { PathBuf::from(folder.to_string_lossy().to_lowercase()) } else { folder.to_path_buf() }
+#[derive(Clone)]
+struct Claim {
+    folder: PathBuf,
+    /// With everything below it
+    deep: bool,
+}
+
+impl Claim {
+    fn new(folder: &Path, deep: bool) -> Self {
+        // On Windows case does not matter
+        let folder =
+            if cfg!(windows) { PathBuf::from(folder.to_string_lossy().to_lowercase()) } else { folder.to_path_buf() };
+        Self { folder, deep }
+    }
+
+    fn meets(&self, other: &Self) -> bool {
+        self.folder == other.folder
+            || self.deep && other.folder.starts_with(&self.folder)
+            || other.deep && self.folder.starts_with(&other.folder)
+    }
 }
 
 impl Claims {
@@ -62,47 +80,91 @@ impl Claims {
         if self.ids.contains(&finding.id) {
             return false;
         }
-        let folders: Vec<PathBuf> = finding.plan_files().into_iter().flatten().map(|set| key(&set.folder)).collect();
-        let reserved: &[PathBuf] = if finding.id.starts_with("browser:") { &[] } else { &self.browsers };
-        let mut others = self.folders.iter().chain(reserved);
-        let taken = others.any(|c| folders.iter().any(|f| f.starts_with(c) || c.starts_with(f)));
-        if taken {
+        let sets = finding.plan_files().into_iter().flatten();
+        let folders: Vec<Claim> = sets.map(|set| Claim::new(&set.folder, set.deep)).collect();
+        // The browsers share out their folders among themselves, single files in one folder can belong to several findings
+        let is_browser = finding.id.starts_with("browser:");
+        let reserved: &[Claim] = if is_browser { &[] } else { &self.browsers };
+        if self.folders.iter().chain(reserved).any(|claim| folders.iter().any(|folder| folder.meets(claim))) {
             return false;
         }
         self.ids.insert(finding.id.clone());
-        self.folders.extend(folders);
+        if is_browser { &mut self.browsers } else { &mut self.folders }.extend(folders);
         true
+    }
+}
+
+/// Findings with folders wait here until every source before theirs is done. All others go out at once.
+struct Queue {
+    done: Vec<bool>,
+    waiting: Vec<(usize, Finding)>,
+}
+
+impl Queue {
+    /// The finding, unless it has to wait
+    fn pass(&mut self, source: usize, finding: Finding) -> Option<Finding> {
+        if finding.plan_files().is_none() || self.done[..source].iter().all(|done| *done) {
+            return Some(finding);
+        }
+        self.waiting.push((source, finding));
+        None
+    }
+
+    /// A source is done: what nobody has to wait for any more, in the order of the sources
+    fn finish(&mut self, source: usize) -> Vec<Finding> {
+        self.done[source] = true;
+        let first_open = self.done.iter().position(|done| !done).unwrap_or(self.done.len());
+        let (mut free, waiting) =
+            std::mem::take(&mut self.waiting).into_iter().partition::<Vec<_>, _>(|w| w.0 <= first_open);
+        self.waiting = waiting;
+        free.sort_by_key(|(source, _)| *source);
+        free.into_iter().map(|(_, finding)| finding).collect()
     }
 }
 
 /// Searches for everything that is wanted. Returns when all sources are done or cancelled. A source that crashes keeps
 /// what it has reported, and the others go on.
 pub fn scan(cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(Finding) + Sync)) {
-    let browsers = browsers::folders(cx).iter().map(|folder| key(folder)).collect();
-    let claims = Mutex::new(Claims { browsers, ..Claims::default() });
+    scan_with(SOURCES, cx, wanted, progress, found);
+}
+
+fn scan_with(sources: &[Source], cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(Finding) + Sync)) {
+    if progress.cancelled() {
+        return;
+    }
+    // Looked for once, by whoever needs them first. The others go on searching in the meantime.
+    let browsers = LazyLock::new(|| Browsers::new(cx));
+    let claims = LazyLock::new(|| {
+        let browsers = browsers.folders().map(|folder| Claim::new(folder, true)).collect();
+        Mutex::new(Claims { browsers, ..Claims::default() })
+    });
     let emit = |finding: Finding| {
         if !wanted.has(finding.area) || wanted.ignored.contains(&finding.id) || progress.cancelled() {
             return;
         }
-        let fresh = claims.lock().unwrap_or_else(|e| e.into_inner()).take(&finding);
+        let fresh = claims.lock().unwrap_or_else(PoisonError::into_inner).take(&finding);
         if fresh {
             found(finding);
         }
     };
-    let emit: &(dyn Fn(Finding) + Sync) = &emit;
-    for (index, group) in GROUPS.iter().enumerate() {
-        if progress.cancelled() {
-            return;
+    let queue = Mutex::new(Queue { done: vec![false; sources.len()], waiting: Vec::new() });
+    let lock = || queue.lock().unwrap_or_else(PoisonError::into_inner);
+    let (emit, lock, browsers) = (&emit, &lock, &browsers);
+    thread::scope(|scope| {
+        scope.spawn(move || catch_unwind(AssertUnwindSafe(|| browsers.find(cx, &wanted.keep, emit))));
+        for (index, source) in sources.iter().enumerate() {
+            scope.spawn(move || {
+                // Handed on while the queue is locked, otherwise a later source could overtake what was just let go
+                let report = |finding| {
+                    let mut queue = lock();
+                    queue.pass(index, finding).into_iter().for_each(emit);
+                };
+                let _ = catch_unwind(AssertUnwindSafe(|| source(cx, &report)));
+                let mut queue = lock();
+                queue.finish(index).into_iter().for_each(emit);
+            });
         }
-        thread::scope(|scope| {
-            for source in group.iter() {
-                scope.spawn(move || catch_unwind(AssertUnwindSafe(|| source(cx, emit))));
-            }
-            if index == GROUPS.len() - 1 {
-                scope.spawn(move || catch_unwind(AssertUnwindSafe(|| browsers::find(cx, &wanted.keep, emit))));
-            }
-        });
-    }
+    });
 }
 
 #[cfg(test)]
@@ -147,11 +209,67 @@ mod tests {
 
     #[test]
     fn folders_of_browsers_are_left_to_their_own_module() {
-        let mut claims = Claims { browsers: vec!["/x/chrome/cache".into()], ..Claims::default() };
+        let ours = Claim::new(Path::new("/x/chrome/cache"), true);
+        let mut claims = Claims { browsers: vec![ours], ..Claims::default() };
         assert!(!claims.take(&files_at("generic:chromium:chrome", "/x/chrome/cache")));
         assert!(!claims.take(&files_at("generic:cache:chrome", "/x/chrome")), "also a folder above");
         assert!(claims.take(&files_at("winapp2:Chrome Logs", "/x/chrome/logs")), "the rest is free");
-        assert!(claims.take(&files_at("browser:chrome:native:Default:cache", "/x/chrome/cache")));
+        assert!(claims.take(&files_at("browser:chrome:config:Default:cache", "/x/chrome/cache")));
+    }
+
+    /// `first` is slow and `second` quick. Both want the same folder.
+    #[test]
+    fn who_gets_a_folder_depends_on_the_source_and_not_on_the_time() {
+        fn first(_: &Context, found: &(dyn Fn(Finding) + Sync)) {
+            thread::sleep(std::time::Duration::from_millis(100));
+            found(files_at("first", "/x/cache"));
+        }
+        fn second(_: &Context, found: &(dyn Fn(Finding) + Sync)) {
+            found(files_at("second:same", "/x/cache"));
+            found(files_at("second:other", "/y"));
+            let command = crate::finding::Plan::Command(Vec::new());
+            found(Finding { plan: command, ..files_at("second:command", "/x/cache") });
+        }
+        let cx =
+            Context::fake(&["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SYSTEMDRIVE"].map(|n| (n, "")), &[]);
+        let found = Mutex::new(Vec::new());
+        let report = |finding: Finding| found.lock().unwrap().push(finding.id);
+        scan_with(&[first, second], &cx, &Wanted::all(), &Progress::new(), &report);
+        assert_eq!(found.into_inner().unwrap(), ["second:command", "first", "second:other"]);
+    }
+
+    /// Through the whole search, as a person sees it: another source that wants a folder of a browser does not get it,
+    /// however early it comes.
+    #[test]
+    fn a_browser_reports_its_own_folders_and_nobody_else_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
+        let data = home.join(if cfg!(windows) { "Google/Chrome/User Data" } else { "google-chrome" });
+        crate::sweep::old_fixture(&data.join("Default").join("Preferences"), b"{}");
+        crate::sweep::old_fixture(&data.join("Crashpad").join("reports").join("1.dmp"), b"1");
+        crate::sweep::old_fixture(&data.join("component_crx_cache").join("1"), b"1");
+        crate::sweep::old_fixture(&data.join("BrowserMetrics-spare.pma"), b"1");
+        fn rules(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
+            let data = PathBuf::from(cx.var("TEST_DATA").unwrap());
+            for name in ["Crashpad", "component_crx_cache", "Dictionaries"] {
+                found(files_at(&format!("winapp2:{name}"), data.join(name).to_str().unwrap()));
+            }
+        }
+        let path = home.to_str().unwrap();
+        let mut vars = vec![("LOCALAPPDATA", path), ("XDG_CONFIG_HOME", path), ("TEST_DATA", data.to_str().unwrap())];
+        vars.push(("HOME", path));
+        let without = ["USERPROFILE", "APPDATA", "SYSTEMDRIVE", "SCOOP", "PROGRAMDATA", "PUBLIC", "ONEDRIVE"];
+        vars.extend(without.map(|name| (name, "")));
+        vars.extend(["CHROME_CONFIG_HOME", "CHROME_USER_DATA_DIR", "XDG_CACHE_HOME", "XDG_DATA_HOME"].map(|n| (n, "")));
+        let found = Mutex::new(Vec::new());
+        let report = |finding: Finding| found.lock().unwrap().push(finding.id);
+        scan_with(&[rules], &Context::fake(&vars, &[]), &Wanted::all(), &Progress::new(), &report);
+        let mut found = found.into_inner().unwrap();
+        found.sort();
+        let tag = if cfg!(windows) { "windows" } else { "config" };
+        let ours = ["crashes", "metrics", "updates"].map(|end| format!("browser:chrome:{tag}:{end}"));
+        assert_eq!(found[..3], ours);
+        assert_eq!(found[3..], ["winapp2:Dictionaries"]);
     }
 
     #[test]

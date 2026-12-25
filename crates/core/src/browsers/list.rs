@@ -1,6 +1,6 @@
 //! Which browsers there are and where they keep their data. Every place has a source; the shared ones are the constants
-//! below. A place that does not exist costs one question to the system, so rare browsers are in here as well: the
-//! winapp2 rules for all of them are switched off (`rules/winapp2/overrides.toml`).
+//! below. A place that does not exist costs one question to the system, so rare browsers are in here as well. The winapp2
+//! rules for all of them are switched off, see [`answers_for`].
 
 use Engine::{Chromium, Firefox};
 use Spot::*;
@@ -22,9 +22,9 @@ const FLATHUB: &str = "https://github.com/flathub";
 const SCOOP: &str = "https://github.com/ScoopInstaller/Extras/tree/master/bucket";
 /// Channels and `Brave-Origin`, for Linux; under Windows the names are the same
 const BRAVE: &str = "https://github.com/brave/brave-core/blob/master/chromium_src/chrome/common/chrome_paths_linux.cc";
-/// The folder in `~/.config` follows the usual pattern, but nobody documents it. Harmless if wrong: only a folder with a
-/// real profile inside counts.
-const UNCONFIRMED: &str = "Linux: assumed";
+/// Folders of the Linux versions without public source, as security programs look for them. Also
+/// <https://github.com/netblue30/firejail/tree/master/etc>
+const BEATS: &str = "https://github.com/elastic/beats/blob/main/x-pack/osquerybeat/ext/osquery-extension/pkg/browserhistory/browsers.go";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Engine {
@@ -67,7 +67,8 @@ pub(super) struct Browser {
     pub engine: Engine,
     /// Mail programs: their databases are not traces of surfing, only the cache goes
     pub cache_only: bool,
-    /// Process names without `.exe`. Should one be wrong, the browser's own locks still protect its databases.
+    /// Process names without `.exe`. Should one be wrong, the file every browser holds while it runs still protects it,
+    /// see `sweep::lock`.
     pub programs: &'static [&'static str],
     pub spots: &'static [Spot],
     #[allow(dead_code, reason = "the evidence, a test sees to it that nobody forgets it")]
@@ -87,6 +88,55 @@ const fn browser(
 
 const fn mail(browser: Browser) -> Browser {
     Browser { cache_only: true, ..browser }
+}
+
+/// What the winapp2 list calls some of them
+const ALSO: &[&str] =
+    &["Mozilla Firefox", "Yandex", "Coc Coc", "FlashPeak SlimJet", "Mullvad", "IceCat", "QQBrowser", "UC"];
+
+/// The rules winapp2 has for every browser: the same names each time, behind the name of the browser. Not offered here, on
+/// purpose: passwords, bookmarks and their backups, saved addresses, extensions and their cookies, apps, synchronisation,
+/// permissions, protection (certificates, Safe Browsing, HSTS), licences for videos, and lists the browser fetches again
+/// right away (autoplay, privacy sandbox). The counters in the registry hold a few bytes and no trace.
+const TOPICS: &[&str] = &[
+    "Autocomplete History",
+    "Autofill Data",
+    "Autofill Data & Search Engine Preferences",
+    "Autoplay Preferences",
+    "Bookmark Backups",
+    "Bookmark Favicons",
+    "Caches",
+    "Default App Handlers",
+    "Download History",
+    "DRM Data",
+    "Extension Cookies",
+    "Pinned Tabs",
+    "Privacy Sandbox",
+    "Progressive Web Apps",
+    "Saved Usernames & Passwords",
+    "Security & Threat Detection",
+    "Shopping Insights",
+    "Storage Quota Manager",
+    "Sync Data",
+    "Synced Tabs",
+    "Telemetry",
+    "Web Browsing Cookies",
+    "Web Browsing History",
+    "Web Browsing Session",
+    "Web Browsing Session Backups",
+    "Web Storage",
+    "Website Permissions",
+];
+
+/// Is this winapp2 entry about a browser of ours? Then it is left out: it would take whole files by pattern, without the
+/// list of kept sites and without asking whether the browser runs.
+pub(crate) fn answers_for(entry: &str) -> bool {
+    let entry = entry.trim_end_matches('*').trim_end();
+    TOPICS.iter().any(|topic| {
+        entry.strip_suffix(topic).and_then(|name| name.strip_suffix(' ')).is_some_and(|name| {
+            ALSO.contains(&name) || BROWSERS.iter().any(|browser| browser.name.eq_ignore_ascii_case(name))
+        })
+    })
 }
 
 pub(super) const BROWSERS: &[Browser] = &[
@@ -191,7 +241,7 @@ pub(super) const BROWSERS: &[Browser] = &[
             Config("microsoft-edge-dev"),
             Flatpak("com.microsoft.EdgeDev", "microsoft-edge-dev"),
         ],
-        &[WINAPP2, FLATHUB, UNCONFIRMED],
+        &[WINAPP2, FLATHUB, BEATS],
     ),
     browser(
         "edge-canary",
@@ -199,7 +249,7 @@ pub(super) const BROWSERS: &[Browser] = &[
         Chromium,
         &["msedge"],
         &[Local("Microsoft/Edge SxS/User Data"), Config("microsoft-edge-canary")],
-        &[WINAPP2, UNCONFIRMED],
+        &[WINAPP2, BEATS],
     ),
     browser(
         "brave",
@@ -277,7 +327,11 @@ pub(super) const BROWSERS: &[Browser] = &[
         Chromium,
         &["opera"],
         &[Roaming("Opera Software/Opera GX Stable"), Config("opera-gx"), Flatpak("com.opera.opera-gx", "opera-gx")],
-        &["https://forums.opera.com/post/365934", WINAPP2, FLATHUB, UNCONFIRMED],
+        &[
+            "https://forums.opera.com/post/365934",
+            WINAPP2,
+            "https://github.com/flathub/com.opera.opera-gx/blob/master/cobalt.ini",
+        ],
     ),
     browser("opera-air", "Opera Air", Chromium, &["opera"], &[Roaming("Opera Software/Opera Air Stable")], &[WINAPP2]),
     browser(
@@ -306,7 +360,20 @@ pub(super) const BROWSERS: &[Browser] = &[
             Config("yandex-browser"),
             Flatpak("ru.yandex.Browser", "yandex-browser"),
         ],
-        &[WINAPP2, FLATHUB, UNCONFIRMED],
+        &[
+            WINAPP2,
+            FLATHUB,
+            BEATS,
+            "https://github.com/netblue30/firejail/blob/master/etc/profile-m-z/yandex-browser.profile",
+        ],
+    ),
+    browser(
+        "yandex-beta",
+        "Yandex Browser Beta",
+        Chromium,
+        &["browser", "yandex_browser"],
+        &[Config("yandex-browser-beta")],
+        &["https://github.com/netblue30/firejail/blob/master/etc/profile-m-z/yandex-browser.profile"],
     ),
     browser(
         "thorium",
@@ -314,7 +381,7 @@ pub(super) const BROWSERS: &[Browser] = &[
         Chromium,
         &["thorium"],
         &[Local("Thorium/User Data"), Scoop("thorium/USER_DATA"), Config("thorium")],
-        &[WINAPP2, SCOOP, UNCONFIRMED],
+        &[WINAPP2, SCOOP, "https://github.com/Alex313031/thorium/blob/main/other/thor_ver_linux/wrapper-avx2"],
     ),
     browser(
         "helium",
@@ -322,7 +389,11 @@ pub(super) const BROWSERS: &[Browser] = &[
         Chromium,
         &["helium", "chrome"],
         &[Local("imput/Helium/User Data"), Scoop("helium/User Data"), Config("net.imput.helium")],
-        &[WINAPP2, SCOOP, UNCONFIRMED],
+        &[
+            WINAPP2,
+            SCOOP,
+            "https://github.com/imputnet/helium/blob/main/patches/helium/linux/change-chromium-branding.patch",
+        ],
     ),
     browser(
         "arc",
@@ -339,7 +410,7 @@ pub(super) const BROWSERS: &[Browser] = &[
         Chromium,
         &["iridium"],
         &[Local("Iridium/User Data"), Config("iridium")],
-        &[WINAPP2, UNCONFIRMED],
+        &[WINAPP2, "https://github.com/iridium-browser/iridium-browser/blob/HEAD/chrome/common/chrome_paths_linux.cc"],
     ),
     browser(
         "cromite",
@@ -621,3 +692,28 @@ pub(super) const BROWSERS: &[Browser] = &[
         &[MOZILLA, WINAPP2, FLATHUB, SCOOP, "https://github.com/ubuntu/thunderbird/blob/stable/snapcraft.yaml"],
     )),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn winapp2_leaves_our_browsers_to_us_and_nothing_else() {
+        let list = include_str!("../../../../rules/winapp2/winapp2.ini");
+        let names = list.lines().filter_map(|line| line.trim().strip_prefix('[')?.strip_suffix(']'));
+        // Browsers that are not in here stay with winapp2
+        let others = ["BriskBard", "DuckDuckGo", "Lunascape Phoebe"];
+        let mut ours = 0;
+        for name in names {
+            let of_a_browser = TOPICS.iter().any(|topic| name.ends_with(&format!(" {topic} *")));
+            let expected = of_a_browser && !others.iter().any(|other| name.starts_with(other));
+            assert_eq!(answers_for(name), expected, "{name}");
+            ours += usize::from(expected);
+        }
+        assert!(ours > 1000, "only {ours}");
+        for other in ["Mullvad VPN *", "Dragon Age: Origins *", "Chromium Embedded Framework *", "Opera *", "Caches *"]
+        {
+            assert!(!answers_for(other), "{other}");
+        }
+    }
+}

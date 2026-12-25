@@ -1,12 +1,12 @@
 //! The Cleaner im Terminal, für Server und Skripte: `scan`, `clean [--dry-run] [--yes] [--only ID]`, `history [undo LAUF]`.
 //! Mit `--json` kommt die Ausgabe als JSON. Ohne `--yes` zeigt `clean` nur die Vorschau.
 
-use cleaner_core::context::Context;
+use cleaner_core::context::{self, Context};
 use cleaner_core::finding::{Area, Finding, Report, Risk};
 use cleaner_core::journal::{Journal, Run};
 use cleaner_core::settings::Settings;
 use cleaner_core::text::{Text, t};
-use cleaner_core::{Progress, elevate, scan, sweep};
+use cleaner_core::{Progress, browsers, elevate, scan, sweep};
 use serde::Serialize;
 use std::process::ExitCode;
 use std::sync::Mutex;
@@ -87,6 +87,22 @@ struct View<'a> {
     count: u64,
     ticked: bool,
     admin: bool,
+    /// Programs that run right now and have to be closed first
+    busy: Vec<&'a str>,
+}
+
+/// The programs in `busy` that really run
+fn running<'a>(cx: &Context, finding: &'a Finding) -> Vec<&'a str> {
+    finding.busy.iter().map(String::as_str).filter(|program| context::is_running(cx.running(), program)).collect()
+}
+
+/// The size, or for lists such as the history the number of entries
+fn amount(finding: &Finding, german: bool) -> String {
+    match (finding.bytes, finding.count) {
+        (0, 0) => "?".to_owned(),
+        (0, count) => format!("{count} {}", t("Einträge", "entries").get(german)),
+        (bytes, _) => human(bytes),
+    }
 }
 
 fn german(cx: &Context) -> bool {
@@ -116,7 +132,7 @@ fn find_all(cx: &Context, settings: &Settings) -> Vec<Finding> {
     all
 }
 
-fn print_scan(findings: &[Finding], json: bool, german: bool) -> Result<(), String> {
+fn print_scan(cx: &Context, findings: &[Finding], json: bool, german: bool) -> Result<(), String> {
     if json {
         let views: Vec<View> = findings
             .iter()
@@ -129,6 +145,7 @@ fn print_scan(findings: &[Finding], json: bool, german: bool) -> Result<(), Stri
                 count: f.count,
                 ticked: f.ticked,
                 admin: f.admin,
+                busy: running(cx, f),
             })
             .collect();
         println!("{}", serde_json::to_string(&views).map_err(|e| e.to_string())?);
@@ -137,7 +154,10 @@ fn print_scan(findings: &[Finding], json: bool, german: bool) -> Result<(), Stri
     for f in findings {
         let mark = if f.ticked { "[x]" } else { "[ ]" };
         let what = f.what.get(german);
-        println!("{mark} {:>10}  {}  {}  {what}", human(f.bytes), f.id, f.title.get(german));
+        let busy = running(cx, f).join(", ");
+        let first = t(&format!("  Erst schließen: {busy}"), &format!("  Close first: {busy}"));
+        let first = if busy.is_empty() { "" } else { first.get(german) };
+        println!("{mark} {:>10}  {}  {}  {what}{first}", amount(f, german), f.id, f.title.get(german));
     }
     let total: u64 = findings.iter().map(|f| f.bytes).sum();
     println!("{} Funde, {} insgesamt", findings.len(), human(total));
@@ -162,15 +182,27 @@ fn run(args: Args) -> Result<(), String> {
     let cx = Context::new();
     let german = german(&cx);
     // Kaputte oder fehlende Einstellungen halten nichts auf, es gelten die Vorgaben.
-    let settings = Settings::file().and_then(|file| Settings::load(&file).ok()).unwrap_or_default();
+    let (settings, unread) = match Settings::file().map(|file| Settings::load(&file)) {
+        Some(Err(_)) => (Settings::default(), true),
+        loaded => (loaded.and_then(Result::ok).unwrap_or_default(), false),
+    };
     match args.command {
         Command::Help => println!("{HELP}"),
         Command::Scan => {
             let findings = find_all(&cx, &settings);
-            print_scan(&findings, args.json, german)?;
+            print_scan(&cx, &findings, args.json, german)?;
         }
         Command::Clean { dry_run, yes, only } => {
-            let all = find_all(&cx, &settings);
+            let mut all = find_all(&cx, &settings);
+            // The list of sites to keep is among what could not be read
+            if unread {
+                all.retain(|finding| !browsers::spares_sites(finding));
+                let why = t(
+                    "Die Einstellungen sind nicht lesbar. Cookies und Daten von Webseiten bleiben deshalb stehen.",
+                    "The settings cannot be read. Cookies and data of websites therefore stay.",
+                );
+                eprintln!("{}", why.get(german));
+            }
             let chosen: Vec<Finding> = match &only {
                 Some(id) => {
                     let picked: Vec<Finding> = all.into_iter().filter(|f| &f.id == id).collect();
@@ -187,7 +219,7 @@ fn run(args: Args) -> Result<(), String> {
                 None => all.into_iter().filter(|f| settings.ticked(f)).collect(),
             };
             if dry_run || !yes {
-                print_scan(&chosen, args.json, german)?;
+                print_scan(&cx, &chosen, args.json, german)?;
                 if !dry_run {
                     println!("Nur die Vorschau. Mit --yes wirklich aufräumen.");
                 }
@@ -269,5 +301,10 @@ mod tests {
     fn sizes_are_readable() {
         assert_eq!(human(512), "512 Byte");
         assert_eq!(human(1536), "1.5 KB");
+        let mut finding = cleaner_core::demo::findings().remove(0);
+        (finding.bytes, finding.count) = (0, 28);
+        assert_eq!(amount(&finding, true), "28 Einträge", "a history is not nothing");
+        (finding.bytes, finding.count) = (0, 0);
+        assert_eq!(amount(&finding, true), "?");
     }
 }

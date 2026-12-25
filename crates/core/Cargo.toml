@@ -11,9 +11,9 @@ publish = false
 # Measure, read and delete folders without following links, and the settings file. For now the branch; the commit is in Cargo.lock.
 rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", branch = "dateikern", features = ["files", "settings"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 # SQLite for browser history, cookies and form data. "bundled" ships its own library, the same on every system.
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 # Which part of a host belongs to one owner ("co.uk" does not), for the list of sites whose cookies stay. The list is in
 # the code, Renovate keeps it fresh. idna is in the tree already: browsers store "xn--…", people type "müller.de".
 psl = "2"

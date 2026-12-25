@@ -176,8 +176,18 @@ pub(crate) struct Rows {
     pub count: Count,
     /// All in one transaction, in this order
     pub steps: Vec<Step>,
-    /// A small file beside it that tells the same, such as "Visited Links". Goes after the rows.
-    pub file: Option<PathBuf>,
+    /// A settings file beside it that tells the same in some of its fields. They are emptied after the rows.
+    pub fields: Option<Fields>,
+    /// Files that tell the same, such as "Visited Links", or that the database keeps account of. They go last, and only
+    /// when the database could be changed.
+    pub files: Vec<FileSet>,
+}
+
+/// Fields of a JSON file that are emptied, everything else in it stays: the way to an object, and names in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Fields {
+    pub file: PathBuf,
+    pub branches: &'static [(&'static [&'static str], &'static [&'static str])],
 }
 
 /// What the user is told as the number of entries. The databases differ between browsers and versions: what needs a
@@ -188,20 +198,25 @@ pub(crate) enum Count {
     Of(&'static [(&'static str, &'static str)]),
     /// The rows that all [`Step::Except`] take
     Steps,
+    /// The number of [`Rows::files`]: the database only has to know about them
+    Files,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
     /// A fixed statement: what it needs, and the SQL
     Run(&'static str, &'static str),
-    /// Deletes the rows of a table except those `keep` protects by the text in `column`
-    Except {
-        table: &'static str,
-        column: &'static str,
-        partition: Option<&'static str>,
-        only: &'static str,
-        keep: Stay,
-    },
+    Except(Except),
+}
+
+/// Deletes the rows of a table except those `keep` protects by the text in `column`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Except {
+    pub table: &'static str,
+    pub column: &'static str,
+    pub partition: Option<&'static str>,
+    pub only: &'static str,
+    pub keep: Stay,
 }
 
 /// What protects a row.
@@ -272,6 +287,8 @@ pub struct Finding {
     /// Programs that must not run, as process names without `.exe`. Always filled, running or not: compare with
     /// `context::is_running`. `sweep` asks again right before it starts.
     pub busy: Vec<String>,
+    /// Files a running browser holds, for when its process has another name than we think. `sweep` asks for them too.
+    pub(crate) locks: Vec<PathBuf>,
     pub(crate) plan: Plan,
 }
 
@@ -300,6 +317,7 @@ impl Finding {
             fresh: false,
             admin: false,
             busy: Vec::new(),
+            locks: Vec::new(),
             plan,
         }
     }

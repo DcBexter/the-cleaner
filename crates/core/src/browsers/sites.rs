@@ -30,6 +30,27 @@ fn owner(host: &str) -> &str {
     psl::domain_str(host).unwrap_or(host)
 }
 
+/// One entry of the list of kept sites as somebody types it, the way it counts: `example.com` for
+/// `https://www.Example.com/login`. `None` for what is no site and would protect nothing: ask before taking it in. A
+/// single word needs `http://` in front (a computer at home), otherwise it is probably a slip.
+pub fn site(text: &str) -> Option<String> {
+    let host = host_of(text);
+    let known = host == "localhost" || text.contains("://") || host.parse::<IpAddr>().is_ok();
+    (!host.is_empty() && !host.contains(char::is_whitespace) && (known || psl::domain_str(&host).is_some()))
+        .then(|| owner(&host).to_owned())
+}
+
+/// Several sites in one entry count as several.
+fn entries(sites: &[String]) -> impl Iterator<Item = &str> {
+    let parts = sites.iter().flat_map(|entry| entry.split([',', ';']).flat_map(str::split_whitespace));
+    parts.filter(|part| !part.is_empty())
+}
+
+/// The entries that protect nothing
+pub(super) fn misread(sites: &[String]) -> Vec<&str> {
+    entries(sites).filter(|entry| site(entry).is_none()).collect()
+}
+
 /// The list of kept sites, ready for many questions: a profile has thousands of cookies, but only hundreds of hosts.
 pub(crate) struct Sites {
     owners: HashSet<String>,
@@ -38,8 +59,7 @@ pub(crate) struct Sites {
 
 impl Sites {
     pub(crate) fn new(sites: &[String]) -> Self {
-        let hosts = sites.iter().map(|site| host_of(site)).filter(|host| !host.is_empty());
-        Self { owners: hosts.map(|host| owner(&host).to_owned()).collect(), known: HashMap::new() }
+        Self { owners: entries(sites).filter_map(site).collect(), known: HashMap::new() }
     }
 
     /// Does the host belong to a kept site?
@@ -114,7 +134,7 @@ mod tests {
         assert!(!kept("10.0.1.10", "", &["192.168.1.10"]), "the last two numbers are no domain");
         assert!(kept("localhost", "", &["localhost:3000"]));
         assert!(kept("[::1]", "", &["http://[::1]:3000"]));
-        assert!(!kept("nas", "", &["router"]));
+        assert!(kept("nas", "", &["http://nas/"]) && !kept("nas", "", &["http://router/"]));
     }
 
     #[test]
@@ -123,6 +143,17 @@ mod tests {
         assert!(!kept("other.org", "", &["https://example.com/?next=https://other.org"]));
         assert!(kept(".xn--mller-kva.de", "", &["www.Müller.de"]));
         assert!(!kept("example.com", "", &["", " "]), "an empty entry keeps nothing");
+        for several in ["example.com, other.org", "other.org;example.com", "example.com other.org"] {
+            assert!(kept("example.com", "", &[several]) && kept("other.org", "", &[several]), "{several}");
+        }
+    }
+
+    #[test]
+    fn what_is_no_site_is_named() {
+        let list = ["example.com, exmaple", "http:example.com", "com", "localhost", "10.0.0.1"].map(str::to_owned);
+        assert_eq!(misread(&list), ["exmaple", "http:example.com", "com"]);
+        assert_eq!(site("https://www.Example.com/login").as_deref(), Some("example.com"));
+        assert_eq!(site("example"), None);
     }
 
     #[test]

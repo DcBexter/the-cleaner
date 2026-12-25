@@ -7,7 +7,10 @@
 mod changes;
 mod command;
 pub(crate) mod files;
+pub(crate) mod lock;
 pub(crate) mod registry;
+#[allow(dead_code, reason = "comes from kern-aenderungen, who also uses the rest")]
+mod rights;
 pub(crate) mod rows;
 mod services;
 mod tasks;
@@ -48,6 +51,8 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
             Outcome::stuck(t("Braucht Adminrechte", "Needs administrator rights"))
         } else if let Some(program) = running(finding) {
             Outcome::stuck(t(&format!("{program} läuft noch"), &format!("{program} is still running")))
+        } else if finding.locks.iter().any(|file| lock::held(file)) {
+            Outcome::stuck(t("Der Browser läuft noch", "The browser is still running"))
         } else {
             apply(finding, journal, report.run, &mut backups, progress)
         };
