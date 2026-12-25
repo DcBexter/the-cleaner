@@ -1,12 +1,14 @@
 //! The contract between the sources (they search) and `sweep` (it deletes). Sources build findings, only `sweep`
 //! carries them out.
 
+use crate::context::Context;
 use crate::places;
 use crate::sweep;
 use crate::text::Text;
 use rust_bausteine::files;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
 
 const DAY: i64 = 24 * 60 * 60;
 
@@ -27,11 +29,22 @@ pub enum Risk {
     Touchy,
 }
 
-/// An example for the explanation: a path or an entry with its size.
+/// What a finding consists of, for the explanation: a path or an entry with its size. Of files these are examples. Of
+/// changes there is one for each, in the same order as in the plan.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Part {
+    /// The same in every run and unique, for "Do not suggest again". [`Finding::measured`] makes it from the ID of the
+    /// finding and the name, unless the source has a better one. Empty when this part cannot be left out on its own: a
+    /// command does all or nothing.
+    pub id: String,
     pub name: String,
     pub bytes: u64,
+}
+
+impl Part {
+    pub(crate) fn new(name: impl Into<String>, bytes: u64) -> Self {
+        Self { id: String::new(), name: name.into(), bytes }
+    }
 }
 
 /// Where deleted files go.
@@ -50,10 +63,12 @@ pub struct FileSet {
     pub only: Vec<String>,
     /// Patterns for file names that stay, stronger than `only`.
     pub keep: Vec<String>,
-    /// Subfolders as well (winapp2: RECURSE). When everything goes (no pattern, no age), emptied subfolders go too.
+    /// Subfolders as well (winapp2: RECURSE). When all files go (no pattern), empty subfolders go too.
     pub deep: bool,
-    /// Every empty subfolder, and at the end the folder itself if it is empty (winapp2: REMOVESELF).
+    /// Every empty subfolder, every link (never what it leads to), and at the end the folder itself if it is empty
+    /// (winapp2: REMOVESELF).
     pub whole: bool,
+    /// Files and empty subfolders that were created, changed or put there later than that stay.
     pub older_than_days: Option<u32>,
     pub way: Way,
 }
@@ -69,21 +84,51 @@ impl FileSet {
         Self { only: vec![name.to_owned()], deep: false, ..Self::all(folder, way) }
     }
 
-    /// Does this file belong to the set? `folder` must be written like the one that is walked, `sweep::files` sees to
-    /// that. Links never belong, nor files the system says nothing about.
-    pub(crate) fn accepts(&self, entry: &files::Entry, now: i64) -> bool {
-        !entry.is_folder
-            && !entry.is_link
-            && !entry.denied
-            && (self.deep || entry.folder == self.folder)
-            && self.takes(&entry.name.to_string_lossy(), entry.modified, now)
+    /// How the examples name it: the folder, and its pattern when there is only one.
+    pub(crate) fn name(&self) -> String {
+        match self.only.as_slice() {
+            [one] => self.folder.join(one),
+            _ => self.folder.clone(),
+        }
+        .display()
+        .to_string()
     }
 
-    /// The part of [`FileSet::accepts`] about one file: name and age.
-    pub(crate) fn takes(&self, name: &str, modified: i64, now: i64) -> bool {
+    /// Is one of them in the folder of the other, so that both may take the same file?
+    fn meets(&self, other: &Self) -> bool {
+        let (below, above) =
+            (places::is_below(&self.folder, &other.folder), places::is_below(&other.folder, &self.folder));
+        (below && above) || (below && other.deep) || (above && self.deep)
+    }
+
+    /// Does this file belong to the set? `folder` must be written like the one that is walked, `sweep::files` sees to
+    /// that. Links never belong, nor files the system says nothing about, nor files a cloud keeps: they would be gone on
+    /// every other device too. Nor do passwords and keys, whatever the rule says.
+    pub(crate) fn accepts(&self, entry: &files::Entry, now: i64) -> bool {
+        !entry.is_folder && !entry.is_link && self.fits(entry, now)
+    }
+
+    /// Everything about a file or link except what it is.
+    pub(crate) fn fits(&self, entry: &files::Entry, now: i64) -> bool {
+        !entry.is_cloud
+            && !entry.denied
+            && !entry.special()
+            && (self.deep || entry.folder == self.folder)
+            && self.takes(&entry.name.to_string_lossy(), entry.touched(), now)
+    }
+
+    /// The part of [`FileSet::accepts`] about one file: name and age. `touched` is the latest time there is, not only
+    /// that of the content: what is unpacked or copied brings an old one along.
+    pub(crate) fn takes(&self, name: &str, touched: i64, now: i64) -> bool {
         (self.only.is_empty() || self.only.iter().any(|pattern| wildcard(pattern, name)))
             && !self.keep.iter().any(|pattern| wildcard(pattern, name))
-            && self.older_than_days.is_none_or(|days| modified < now - i64::from(days) * DAY)
+            && self.rested(touched, now)
+            && !places::is_secret(name)
+    }
+
+    /// Was it left alone for long enough?
+    pub(crate) fn rested(&self, touched: i64, now: i64) -> bool {
+        self.older_than_days.is_none_or(|days| touched < now - i64::from(days) * DAY)
     }
 }
 
@@ -185,10 +230,11 @@ pub enum Change {
     /// Switches a systemd unit on or off, of the user or of the system. One of the user that is on for everybody gets a
     /// mask of his own, so afterwards systemd calls it `masked`. Such a one goes on again the same way.
     Unit { name: String, user: bool, on: bool },
-    /// One of the others, but only when everything is still as the search saw it, and `missing` is still missing. Made
-    /// by `sweep::if_still`. For everything that depends on what was found: a program may be installed again between
-    /// search and cleaning, and then its entry has to stay.
-    IfStill { change: Box<Change>, seen: String, missing: Option<PathBuf> },
+    /// One of the others, but only when everything is still as the search saw it, and all of `missing` are still missing.
+    /// Made by `sweep::if_still`. For everything that depends on what was found: a program may be installed again between
+    /// search and cleaning, and then its entry has to stay. `keys` are other keys the search went by, such as the class
+    /// that an entry in a menu names, each with its state. They may be gone by now, but not be different.
+    IfStill { change: Box<Change>, seen: String, missing: Vec<PathBuf>, keys: Vec<(String, String)> },
 }
 
 impl Change {
@@ -330,7 +376,7 @@ pub struct Finding {
     pub source: Option<String>,
     pub bytes: u64,
     pub count: u64,
-    /// The largest first, at most [`MAX_PARTS`]
+    /// Of files the largest first, at most [`MAX_PARTS`]. Of changes all of them, see [`Part`].
     pub parts: Vec<Part>,
     /// Chosen beforehand: only what is safe, never traces, projects after 14 quiet days, never when `fresh`
     pub ticked: bool,
@@ -346,7 +392,7 @@ pub struct Finding {
     pub(crate) plan: Plan,
 }
 
-/// At most this many examples per finding, so a finding stays small.
+/// At most this many examples of files per finding, so a finding stays small. `count` has the true number.
 pub const MAX_PARTS: usize = 50;
 
 impl Finding {
@@ -378,33 +424,95 @@ impl Finding {
 
     /// The usual way for files: asks `places` for every set, measures what `sweep` would delete, and fills size,
     /// examples and `admin`. `None` when nothing is left.
+    #[allow(clippy::too_many_arguments, reason = "all of them are different, and every source has them at hand")]
     pub(crate) fn of_files(
+        cx: &Context,
         id: &str,
         area: Area,
         risk: Risk,
         title: Text,
         what: Text,
         after: Text,
-        sets: Vec<FileSet>,
+        mut sets: Vec<FileSet>,
     ) -> Option<Self> {
-        let found = sweep::files::measure_all(sets);
+        let careful = choose_way(id, area, &mut sets, &places::in_library);
+        let found = sweep::files::measure_all(cx, sets);
         if found.count == 0 {
             return None;
         }
         let admin = found.sets.iter().any(|set| places::needs_admin(&set.folder));
         let mut finding = Self::new(id, area, risk, title, what, after, Plan::Files(found.sets));
         finding.admin = admin;
+        finding.ticked &= !careful;
         Some(finding.measured(found.bytes, found.count, found.parts))
     }
 
-    /// Sets size and examples. The examples are sorted, the largest first, and cut.
+    /// Sets size and parts. Those of files are sorted, the largest first, and cut. Those of changes stay as they are.
     pub(crate) fn measured(mut self, bytes: u64, count: u64, mut parts: Vec<Part>) -> Self {
         self.bytes = bytes;
         self.count = count;
-        parts.sort_by_key(|part| std::cmp::Reverse(part.bytes));
-        parts.truncate(MAX_PARTS);
+        if !matches!(self.plan, Plan::Changes(_)) {
+            parts.sort_by_key(|part| std::cmp::Reverse(part.bytes));
+            parts.truncate(MAX_PARTS);
+        }
+        let sets: HashSet<String> = self.plan_files().into_iter().flatten().map(FileSet::name).collect();
+        let mut given = HashSet::new();
+        for part in parts.iter_mut().filter(|part| part.id.is_empty()) {
+            let id = self.part_id(&part.name);
+            match &self.plan {
+                Plan::Files(_) if sets.contains(&part.name) => part.id = id,
+                // Two entries may have the same name, but nobody shall lose both for one of them.
+                Plan::Changes(_) => {
+                    let numbered = (2..).map(|nr| format!("{id}#{nr}"));
+                    let free = std::iter::once(id.clone()).chain(numbered).find(|id| given.insert(id.clone()));
+                    part.id = free.unwrap_or(id);
+                }
+                _ => {}
+            }
+        }
         self.parts = parts;
         self
+    }
+
+    fn part_id(&self, name: &str) -> String {
+        format!("{}#{name}", self.id)
+    }
+
+    /// Takes out what the user does not want to be suggested again, by the ID of the finding or of single parts. A part
+    /// goes together with its change or its folder. `None` when nothing is left.
+    pub(crate) fn without(mut self, cx: &Context, ignored: &BTreeSet<String>) -> Option<Self> {
+        if ignored.contains(&self.id) {
+            return None;
+        }
+        if let Plan::Files(sets) = &self.plan {
+            // Not by the parts: there are at most `MAX_PARTS` of them.
+            let is_out = |set: &&FileSet| ignored.contains(&self.part_id(&set.name()));
+            let out: Vec<&FileSet> = sets.iter().filter(is_out).collect();
+            if out.is_empty() {
+                return Some(self);
+            }
+            // What comes through the same folder for another reason would take the files after all.
+            let left: Vec<_> = sets.iter().filter(|set| !out.iter().any(|out| out.meets(set))).cloned().collect();
+            // When no folder asked for administrator rights, the rule did, and it still does.
+            let asks = |sets: &[FileSet]| sets.iter().any(|set| places::needs_admin(&set.folder));
+            self.admin &= !asks(sets) || asks(&left);
+            let found = sweep::files::measure_all(cx, left);
+            self.plan = Plan::Files(found.sets);
+            return (found.count > 0).then(|| self.measured(found.bytes, found.count, found.parts));
+        }
+        let Plan::Changes(changes) = &mut self.plan else { return Some(self) };
+        // Only where every change has its part. Otherwise nobody knows which one is meant.
+        if changes.len() != self.parts.len() || !self.parts.iter().any(|part| ignored.contains(&part.id)) {
+            return Some(self);
+        }
+        let mut stays = self.parts.iter().map(|part| !ignored.contains(&part.id));
+        changes.retain(|_| stays.next().unwrap_or(true));
+        self.admin &= !changes.iter().all(sweep::is_of_a_user);
+        let gone = self.parts.extract_if(.., |part| ignored.contains(&part.id));
+        let (count, bytes) = gone.fold((0, 0), |(count, bytes), part| (count + 1, bytes + part.bytes));
+        self.count = self.count.saturating_sub(count);
+        self.bytes = self.bytes.saturating_sub(bytes);
+        (!self.parts.is_empty()).then_some(self)
     }
 
     /// The rule is new or changed: never ticked, and the interface says "new".
@@ -430,6 +538,21 @@ impl Finding {
             _ => WayBack::None,
         }
     }
+}
+
+/// Traces go for good. What Winapp2 names in a library goes into the recycle bin, reviewed or not: people keep their own
+/// things there, and a folder called "Cache" may be one of them. Then the answer is `true`, and it is never ticked.
+fn choose_way(id: &str, area: Area, sets: &mut [FileSet], in_library: &dyn Fn(&Path) -> bool) -> bool {
+    if area == Area::Traces {
+        sets.iter_mut().for_each(|set| set.way = Way::ForGood);
+        return false;
+    }
+    let mut careful = false;
+    for set in sets.iter_mut().filter(|set| id.starts_with("winapp2:") && in_library(&set.folder)) {
+        set.way = Way::Bin;
+        careful = true;
+    }
+    careful
 }
 
 /// The result of `sweep` and of undoing: what was done and what stayed open.
@@ -479,6 +602,99 @@ mod tests {
         assert_eq!(traces.plan_files().unwrap()[0].way, Way::ForGood);
         assert_eq!(traces.way_back(), WayBack::None);
         assert_eq!(make(Area::Programs, Risk::Safe).way_back(), WayBack::Bin);
+    }
+
+    #[test]
+    fn a_part_that_is_ignored_takes_its_change_along() {
+        let change = |name: &str| Change::RegValue { key: "HKCU\\Environment".into(), name: name.into() };
+        let plan = Plan::Changes((0..60).map(|nr| change(&nr.to_string())).collect());
+        let finding = Finding::new("orphan:x", Area::Orphans, Risk::Safe, t("", ""), t("", ""), t("", ""), plan);
+        let finding = finding.measured(60, 60, (0..60).map(|nr| Part::new(nr.to_string(), nr % 3)).collect());
+        assert_eq!((finding.parts.len(), finding.parts[1].id.as_str()), (60, "orphan:x#1"), "all of them, in order");
+
+        let ignored = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<BTreeSet<_>>();
+        let cx = Context::default();
+        let left = finding.clone().without(&cx, &ignored(&["orphan:x#1", "orphan:x#5", "other"])).unwrap();
+        assert_eq!((left.parts.len(), left.count, left.bytes), (58, 58, 57));
+        let Plan::Changes(changes) = &left.plan else { panic!("another plan") };
+        assert!(changes.len() == 58 && !changes.contains(&change("1")) && !changes.contains(&change("5")));
+        assert!(changes.iter().zip(&left.parts).all(|(c, part)| *c == change(&part.name)));
+
+        assert!(finding.clone().without(&cx, &ignored(&["orphan:x"])).is_none());
+        let all: BTreeSet<_> = finding.parts.iter().map(|part| part.id.clone()).collect();
+        assert!(finding.without(&cx, &all).is_none());
+    }
+
+    #[test]
+    fn two_parts_with_the_same_name_are_told_apart() {
+        let change = |key: &str| Change::RegKey { key: key.into() };
+        let plan = Plan::Changes(["a", "b", "c"].map(change).into());
+        let finding = Finding::new("orphan:x", Area::Orphans, Risk::Safe, t("", ""), t("", ""), t("", ""), plan);
+        let finding = finding.measured(0, 3, ["game", "game", "other"].map(|name| Part::new(name, 0)).into());
+        assert_eq!(finding.parts.iter().map(|part| part.id.as_str()).collect::<HashSet<_>>().len(), 3);
+        let second = BTreeSet::from([finding.parts[1].id.clone()]);
+        let left = finding.without(&Context::default(), &second).unwrap();
+        assert_eq!(left.plan, Plan::Changes(["a", "c"].map(change).into()));
+    }
+
+    #[test]
+    fn a_folder_that_is_ignored_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        // On the runners the temp folder has a short name.
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let sets: Vec<_> = ["one", "two", "two/deeper", "three"].map(|name| base.join(name)).into();
+        for (nr, folder) in sets.iter().enumerate() {
+            std::fs::create_dir_all(folder).unwrap();
+            crate::journal::write_fixture(&folder.join("a.log"), &"x".repeat(nr + 1));
+        }
+        let sets: Vec<_> = sets.into_iter().map(|folder| FileSet::file(folder, "a.log", Way::ForGood)).collect();
+        let all = FileSet::all(base.join("two"), Way::ForGood);
+        let sets = [sets, vec![all.clone()]].concat();
+        let words = || t("", "");
+        let cx = Context::default();
+        let made = Finding::of_files(&cx, "own:x", Area::System, Risk::Safe, words(), words(), words(), sets).unwrap();
+        assert_eq!((made.count, made.bytes, made.parts.len()), (4, 10, 4), "the last one has nothing left to take");
+        assert!(made.parts.iter().all(|part| !part.id.is_empty()));
+
+        let deeper = made.parts.iter().find(|part| part.name.contains("deeper")).unwrap().id.clone();
+        let left = made.clone().without(&cx, &BTreeSet::from([deeper])).unwrap();
+        assert_eq!((left.count, left.bytes, left.parts.len()), (3, 7, 3));
+        assert!(left.plan_files().unwrap().iter().all(|set| !set.folder.ends_with("deeper")));
+
+        // The whole folder is offered as well. Without it nothing in it goes for another reason.
+        let plan = Plan::Files([made.plan_files().unwrap(), std::slice::from_ref(&all)].concat());
+        let made = Finding { plan, ..made };
+        let left = made.clone().without(&cx, &BTreeSet::from([made.part_id(&all.name())])).unwrap();
+        assert_eq!((left.count, left.bytes), (2, 5));
+        let every = made.parts.iter().map(|part| part.id.clone()).collect();
+        assert!(made.without(&cx, &every).is_none());
+    }
+
+    #[test]
+    fn without_the_part_that_needs_administrator_rights_nobody_asks_for_them() {
+        let value = |hive: &str| Change::RegValue { key: format!(r"{hive}\Software\x"), name: "y".into() };
+        let part = |id: &str| Part { id: id.into(), ..Part::new(id, 0) };
+        let made = Finding {
+            plan: Plan::Changes(vec![value("HKLM"), value("HKCU")]),
+            parts: vec![part("all"), part("own")],
+            admin: true,
+            ..Finding::new("x", Area::System, Risk::Safe, t("", ""), t("", ""), t("", ""), Plan::Changes(Vec::new()))
+        };
+        let left = |id: &str| made.clone().without(&Context::default(), &BTreeSet::from([id.to_owned()])).unwrap();
+        assert!(!left("all").admin && left("own").admin);
+    }
+
+    #[test]
+    fn from_libraries_winapp2_only_gets_into_the_bin() {
+        let way = |id: &str, area, folder: &str| {
+            let mut sets = [FileSet::all(folder.into(), Way::ForGood), FileSet::all("else".into(), Way::ForGood)];
+            let careful = choose_way(id, area, &mut sets, &|folder| folder.starts_with("Documents"));
+            (sets.map(|set| set.way), careful)
+        };
+        assert_eq!(way("winapp2:x", Area::Programs, "Documents/Logs"), ([Way::Bin, Way::ForGood], true));
+        assert_eq!(way("winapp2:x", Area::Programs, "Logs"), ([Way::ForGood; 2], false));
+        assert_eq!(way("own:x", Area::Programs, "Documents/Logs"), ([Way::ForGood; 2], false), "reviewed by us");
+        assert_eq!(way("winapp2:x", Area::Traces, "Documents/Logs"), ([Way::ForGood; 2], false));
     }
 
     #[test]
