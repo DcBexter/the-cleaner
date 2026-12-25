@@ -42,33 +42,30 @@ use crate::places;
 use crate::sweep;
 use crate::text::{Text, t};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-/// Everything the rules find. With administrator rights only the built-in winapp2 list counts.
+/// Everything the rules find. With administrator rights only the winapp2 list in the program counts: any program of the
+/// user can write to the folder of the downloaded one.
 pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
-    find_in(cx, winapp2::Source::Active, found);
-}
-
-/// Only rules that are part of the program. For the helper with administrator rights: any program of the user can write
-/// to the folder of the downloaded list.
-pub fn find_built_in(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
-    find_in(cx, winapp2::Source::BuiltIn, found);
-}
-
-fn find_in(cx: &Context, source: winapp2::Source, found: &(dyn Fn(Finding) + Sync)) {
+    if !cx.wants(|id| ["own:", "generic:", "winapp2:"].iter().any(|name| id.starts_with(name))) {
+        return;
+    }
     let mut claims = Claims::default();
     let programs = programs::Programs::default();
     let programs = &programs;
     thread::scope(|scope| {
         let generic = scope.spawn(|| generic::drafts(cx));
-        let winapp2 = scope.spawn(move || winapp2::drafts(cx, source));
+        let winapp2 = scope.spawn(move || winapp2::drafts(cx));
         // What was cut to size is measured right away, while the next source is still looking. The order says who wins.
         let mut finish = |mut drafts: Vec<Draft>| {
             for draft in &mut drafts {
                 draft.sets = claims.rest(cx, std::mem::take(&mut draft.sets));
             }
             scope.spawn(move || {
+                // The helper with administrator rights was asked for a few. The others were only needed to cut the sets.
+                drafts.retain(|draft| cx.wants(|id| id.starts_with(&draft.id)));
                 par_map(&drafts, |draft| {
                     let (locks, mut busy) = programs::owners(cx, &draft.sets);
                     // Somebody wrote down what has to be closed for our own rules.
@@ -91,6 +88,11 @@ fn find_in(cx: &Context, source: winapp2::Source, found: &(dyn Fn(Finding) + Syn
         finish(generic.join().unwrap_or_default());
         finish(winapp2.join().unwrap_or_default());
     });
+}
+
+/// How the winapp2 entries behind these IDs are worded in the list that counts here, see `winapp2::stamps`.
+pub(crate) fn stamps(cx: &Context, ids: &[String]) -> BTreeMap<String, String> {
+    winapp2::stamps(cx, ids)
 }
 
 /// The names of the winapp2 entries that fit this computer.

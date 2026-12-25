@@ -18,15 +18,37 @@ pub type Source = fn(&Context, &(dyn Fn(Finding) + Sync));
 
 /// Who comes first gets a folder that two of them want. The rules sort this out among themselves. Before all of them come
 /// the browsers: they say at once which folders are theirs. They need the list of kept sites, so they are not here.
-/// Beside each source are the areas of its findings: when nobody wants any of them, it is not asked at all.
-const SOURCES: &[(Source, &[Area])] = &[
-    (rules::find, &[Area::Programs, Area::System, Area::Developer, Area::Traces]),
-    (system::find, &[Area::System]),
-    (orphans::find, &[Area::Orphans]),
-    (dev::find, &[Area::Developer]),
-    (programs::find_leftovers, &[Area::Orphans]),
+const SOURCES: &[Entry] = &[
+    Entry {
+        names: &["own:", "generic:", "winapp2:"],
+        areas: &[Area::Programs, Area::System, Area::Developer, Area::Traces],
+        find: rules::find,
+    },
+    Entry { names: &["system:"], areas: &[Area::System], find: system::find },
+    Entry { names: &["orphan:"], areas: &[Area::Orphans], find: orphans::find },
+    Entry { names: &[], areas: &[Area::Developer], find: dev::find },
+    Entry { names: &["leftover:"], areas: &[Area::Orphans], find: programs::find_leftovers },
 ];
+const BROWSER: &str = "browser:";
 const BROWSERS: &[Area] = &[Area::Programs, Area::Traces];
+
+struct Entry {
+    /// What the IDs of its findings begin with, so the helper with administrator rights starts only those it needs. The
+    /// one without a name has all others.
+    names: &'static [&'static str],
+    /// The areas of its findings: when nobody wants any of them, it is not asked at all.
+    areas: &'static [Area],
+    find: Source,
+}
+
+impl Entry {
+    fn has(&self, id: &str) -> bool {
+        if self.names.is_empty() {
+            return !id.starts_with(BROWSER) && !SOURCES.iter().any(|other| !other.names.is_empty() && other.has(id));
+        }
+        self.names.iter().any(|name| id.starts_with(name))
+    }
+}
 
 /// What to search for. Also what the helper with administrator rights gets, so it finds the same again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,8 +107,8 @@ impl Queue {
 /// Searches for everything that is wanted. Returns when all sources are done; when cancelled they stop reading and
 /// measuring and have nothing more to report. A source that crashes keeps what it has reported, and the others go on.
 pub fn scan(cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(Finding) + Sync)) {
-    let wants = SOURCES.iter().filter(|(_, areas)| wanted.any(areas));
-    scan_with(&wants.map(|(source, _)| *source).collect::<Vec<_>>(), cx, wanted, progress, found);
+    let asked = SOURCES.iter().filter(|source| wanted.any(source.areas) && cx.wants(|id| source.has(id)));
+    scan_with(&asked.map(|source| source.find).collect::<Vec<_>>(), cx, wanted, progress, found);
 }
 
 fn scan_with(sources: &[Source], cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(Finding) + Sync)) {
@@ -119,7 +141,7 @@ fn scan_with(sources: &[Source], cx: &Context, wanted: &Wanted, progress: &Progr
     let lock = || queue.lock().unwrap_or_else(PoisonError::into_inner);
     let (emit, lock, browsers) = (&emit, &lock, &browsers);
     thread::scope(|scope| {
-        if wanted.any(BROWSERS) {
+        if wanted.any(BROWSERS) && cx.wants(|id| id.starts_with(BROWSER)) {
             scope.spawn(move || catch_unwind(AssertUnwindSafe(|| browsers.find(cx, &wanted.keep, emit))));
         }
         for (index, source) in sources.iter().enumerate() {
@@ -155,6 +177,22 @@ mod tests {
             t("", ""),
             crate::finding::Plan::Files(vec![set]),
         )
+    }
+
+    /// Otherwise it searches everything before it says that something is gone.
+    #[test]
+    fn the_helper_starts_only_the_sources_it_was_asked_for() {
+        let started = |ids: &[&str]| {
+            let cx = Context::default();
+            cx.only(ids.iter().map(|id| (*id).to_owned()).collect());
+            let wants = |source: &&Entry| cx.wants(|id| source.has(id));
+            SOURCES.iter().filter(wants).map(|source| *source.names.first().unwrap_or(&"dev")).collect::<Vec<_>>()
+        };
+        assert_eq!(started(&["winapp2:7-Zip *#1"]), ["own:"]);
+        assert_eq!(started(&["orphan:services:all", "system:previous"]), ["system:", "orphan:"]);
+        assert_eq!(started(&["leftover:x|y"]), ["leftover:"]);
+        assert_eq!(started(&["version:x", "browser:x:cache"]), ["dev"], "whatever has no name here");
+        assert!(SOURCES.iter().all(|source| Context::default().wants(|id| source.has(id))), "nobody asked");
     }
 
     #[test]

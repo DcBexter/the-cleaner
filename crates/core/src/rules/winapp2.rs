@@ -52,14 +52,6 @@ const DET_CHROME: &[&str] = &[
     "HKCU\\Software\\Vivaldi",
 ];
 
-/// Which list counts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    /// A newer one that was downloaded, otherwise the one in the program.
-    Active,
-    BuiltIn,
-}
-
 /// One section of the list: its name and its lines as they stand there. What is in the lines is read when it is needed;
 /// most entries do not fit this computer, and then the first lines are enough.
 #[derive(Clone, Copy)]
@@ -424,10 +416,9 @@ fn there(registry: &Registry, key: &str, name: Option<&str>) -> Option<Change> {
 }
 
 /// The list that counts right now, handed to `use_list`.
-pub fn with_list<R>(cx: &Context, source: Source, use_list: impl FnOnce(&List) -> R) -> R {
+pub fn with_list<R>(cx: &Context, use_list: impl FnOnce(&List) -> R) -> R {
     // With administrator rights always the one in the program: any program of the user can write to our folder.
-    if source == Source::Active
-        && !context::is_elevated()
+    if !context::is_elevated()
         && let Some(text) = super::store::installed_text(cx)
     {
         let list = parse_list(&text);
@@ -508,12 +499,30 @@ where
     hits
 }
 
-pub(super) fn matching(cx: &Context) -> Vec<String> {
-    with_list(cx, Source::Active, |list| fitting(cx, list).iter().map(|entry| entry.name.to_owned()).collect())
+/// The fingerprints of the entries these IDs come from, without those of other sources. The same ID can mean something
+/// else in a newer list, and the helper with administrator rights only has the one in the program: both sides compare.
+pub(super) fn stamps(cx: &Context, ids: &[String]) -> BTreeMap<String, String> {
+    let ours: Vec<_> = ids.iter().filter_map(|id| Some((id, id.strip_prefix("winapp2:")?))).collect();
+    if ours.is_empty() {
+        return BTreeMap::new();
+    }
+    with_list(cx, |list| {
+        let entries: HashMap<&str, Entry> = list.entries.iter().map(|entry| (entry.name, *entry)).collect();
+        let stamp = |rest: &str| {
+            // Behind the name comes "#" and the class. A name may have a "#" too, so the longest one counts.
+            let mut ends = std::iter::once(rest.len()).chain(rest.rmatch_indices('#').map(|(at, _)| at));
+            ends.find_map(|end| entries.get(&rest[..end])).map(|entry| fingerprint(*entry))
+        };
+        ours.iter().filter_map(|(id, rest)| Some(((*id).clone(), stamp(rest)?))).collect()
+    })
 }
 
-pub(super) fn drafts(cx: &Context, source: Source) -> Vec<Draft> {
-    with_list(cx, source, |list| {
+pub(super) fn matching(cx: &Context) -> Vec<String> {
+    with_list(cx, |list| fitting(cx, list).iter().map(|entry| entry.name.to_owned()).collect())
+}
+
+pub(super) fn drafts(cx: &Context) -> Vec<Draft> {
+    with_list(cx, |list| {
         let hits = fitting(cx, list);
         let Some(rules) = rules() else { return Vec::new() };
         let registry = Registry::default();
@@ -1182,6 +1191,6 @@ mod tests {
             eprintln!("{pattern}: {count} in {ms:.2} ms");
         }
         eprintln!("generic rules      {:7.2} ms", best(3, || drop(super::super::generic::drafts(&Context::new()))));
-        eprintln!("winapp2, all sets  {:7.2} ms", best(3, || drop(drafts(&Context::new(), Source::Active))));
+        eprintln!("winapp2, all sets  {:7.2} ms", best(3, || drop(drafts(&Context::new()))));
     }
 }

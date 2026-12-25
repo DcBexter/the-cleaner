@@ -100,6 +100,10 @@ pub struct Journal {
     ready: OnceLock<()>,
 }
 
+/// For tests that use the folder of the administrators, which is one for all: who clears it takes it alone.
+#[cfg(test)]
+pub(crate) static REAL: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 impl Journal {
     /// `log` switches the log off. Backups are still made, otherwise nothing could be undone. With administrator
     /// rights `dir` is not used, but the folder of the administrators.
@@ -548,6 +552,15 @@ pub(crate) fn lock(path: &Path) -> io::Result<File> {
 /// Replaces a file of our own whole or not at all, even when two of us write at the same time.
 pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     settings::write(path, bytes)
+}
+
+/// Removes a file of our own, such as the units of `schedule`. One that is gone already is fine.
+#[cfg(unix)]
+pub(crate) fn drop_file(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Creates a test file. Here, because `journal.rs` may write and `tests/guard.rs` keeps all others from it.

@@ -642,6 +642,7 @@ mod tests {
         assert!(sweep::possible(&alive).is_err(), "still works");
 
         let cx = Context::new();
+        let _shared = crate::journal::REAL.read();
         for (id, expected) in [
             ("orphan:services", 2),
             ("orphan:tasks", 1),

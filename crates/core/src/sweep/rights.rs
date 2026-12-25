@@ -39,9 +39,9 @@ pub(crate) fn account() -> &'static str {
 }
 
 #[cfg(windows)]
-pub(super) use sys::{Local, descriptor, key_is_closed, may_give_away, own_token};
+pub(crate) use sys::{Local, account_of, descriptor, is_always_admin, sid_of};
 #[cfg(windows)]
-pub(crate) use sys::{is_always_admin, sid_of};
+pub(super) use sys::{key_is_closed, may_give_away, own_token};
 
 /// Creates one folder for our own data with administrator rights: others may look at the names, and with `readable`
 /// into the files, but never write. One that is already there is left as it is, ask [`only_admins`] afterwards.
@@ -318,22 +318,29 @@ mod sys {
 
     /// Empty when Windows does not say.
     pub(super) fn account() -> String {
+        token(TOKEN_QUERY).ok().and_then(|token| account_of(token.0)).unwrap_or_default()
+    }
+
+    /// Whose token is this? It must be open.
+    pub(crate) fn account_of(token: HANDLE) -> Option<String> {
         // u64, so the structure at the start is aligned. Larger than any SID needs.
         let mut user = [0u64; 32];
-        // SAFETY: when Windows answered, this structure is at the start, and its SID points into `user`.
-        about_us(TokenUser, &mut user)
-            .and_then(|()| sid_text(unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid }))
-            .unwrap_or_default()
+        about(token, TokenUser, &mut user)?;
+        // SAFETY: Windows answered, so this structure is at the start, and its SID points into `user`.
+        sid_text(unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid })
     }
 
     /// Asks Windows something about this process.
     fn about_us<T>(what: TOKEN_INFORMATION_CLASS, answer: &mut T) -> Option<()> {
-        let token = token(TOKEN_QUERY).ok()?;
+        about(token(TOKEN_QUERY).ok()?.0, what, answer)
+    }
+
+    /// The same about whoever this open token belongs to.
+    fn about<T>(token: HANDLE, what: TOKEN_INFORMATION_CLASS, answer: &mut T) -> Option<()> {
         let mut len = 0;
         // SAFETY: `answer` is valid memory of the size that is passed.
-        unsafe {
-            GetTokenInformation(token.0, what, Some((&raw mut *answer).cast()), size_of::<T>() as u32, &mut len).ok()
-        }
+        unsafe { GetTokenInformation(token, what, Some((&raw mut *answer).cast()), size_of::<T>() as u32, &mut len) }
+            .ok()
     }
 
     fn token(access: TOKEN_ACCESS_MASK) -> io::Result<Token> {
@@ -472,7 +479,7 @@ mod sys {
 
 /// An error of the `windows` crate as one of the standard library, so its kind can be asked.
 #[cfg(windows)]
-pub(super) fn io_error(error: windows::core::Error) -> io::Error {
+pub(crate) fn io_error(error: windows::core::Error) -> io::Error {
     match error.code().0 as u32 {
         code if code >> 16 == 0x8007 => io::Error::from_raw_os_error((code & 0xFFFF) as i32),
         _ => io::Error::other(error),

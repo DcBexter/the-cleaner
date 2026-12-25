@@ -7,6 +7,7 @@ mod launcher;
 mod ui;
 mod world;
 
+use cleaner_core::settings::Settings;
 use eframe::egui;
 use rust_bausteine::update::{Program, TEXTS};
 use ui::{App, Start, say};
@@ -74,6 +75,12 @@ fn main() -> eframe::Result {
     #[cfg(unix)]
     launcher::go_on_in_terminal();
     let args: Vec<String> = std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into()).collect();
+    // The helper with administrator rights and the scheduled run are this program too: on Windows it has no console that
+    // flashes up, and without an installation there is no other one.
+    let newer_rules = |settings: &Settings| _ = fetch::rules_if_due(&PROGRAM, settings.update_rules);
+    if cleaner_core::elevate::start(&args).is_some() || cleaner_core::schedule::start(&args, newer_rules) {
+        return Ok(());
+    }
     let (start, [w, h]) = read_args(&args);
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../packaging/icon.png")).expect("icon.png");
     let mut viewport = egui::ViewportBuilder::default()

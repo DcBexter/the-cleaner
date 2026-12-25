@@ -2,7 +2,7 @@
 //! over the bytes, this library knows no network. Only our own folder is written to, first a second file and then a swap
 //! (`journal::replace_file`).
 
-use super::winapp2::{Source, built_in, complete, counts, fingerprint, is_built_in, parse_list, with_list};
+use super::winapp2::{built_in, complete, counts, fingerprint, is_built_in, parse_list, with_list};
 use crate::context::{self, Context};
 use crate::journal;
 use sha2::{Digest, Sha256};
@@ -139,7 +139,7 @@ fn info_of(cx: &Context) -> Info {
     let file = file(cx);
     let note = file.as_deref().map(Note::read).unwrap_or_default();
     let about = |list: &super::winapp2::List| (list.version, list.entries.len(), !is_built_in(list));
-    let (version, count, downloaded) = with_list(cx, Source::Active, about);
+    let (version, count, downloaded) = with_list(cx, about);
     let etag = if downloaded {
         let ours = || Some(digest(text_of(file.as_deref()?)?.as_bytes()));
         note.etag.filter(|_| note.list.is_some() && note.list == ours())
