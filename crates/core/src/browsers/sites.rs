@@ -1,65 +1,139 @@
-//! Welche Seiten ihre Cookies behalten. Verglichen wird der Host, nicht der Text: `example.com` behält
-//! `example.com`, `.example.com` und `www.example.com`, aber nicht `notexample.com` und nicht `example.com.evil.org`.
+//! Which sites keep their cookies. Compared is the registrable domain, not the text: whoever keeps `mail.example.co.uk`
+//! keeps everything of `example.co.uk`, because the login often sits on a neighbour such as `accounts.example.co.uk`.
+//! `notexample.co.uk` is another owner and goes, and so does another customer of `github.io`.
 
-/// Der Host einer Adresse oder Eingabe wie `https://www.Example.com:443/login`. Ohne Schema, Pfad, Port und Nutzer.
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+
+/// The host of an address or an input like `https://www.Example.com:443/login`, as browsers store it: lower case, and
+/// umlauts as `xn--…`.
 pub(crate) fn host_of(text: &str) -> String {
-    let rest = text.trim().rsplit("://").next().unwrap_or_default();
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let rest = text.trim();
+    let rest = rest.split_once("://").map_or(rest, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
     let host = authority.rsplit('@').next().unwrap_or_default();
-    let host = host.split(':').next().unwrap_or_default();
-    host.trim_matches('.').to_ascii_lowercase()
+    // An IPv6 address has colons of its own, with a port it is in brackets
+    if let Some((address, _)) = host.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+        return address.to_ascii_lowercase();
+    }
+    let host = if host.parse::<IpAddr>().is_ok() { host } else { host.split(':').next().unwrap_or_default() };
+    let host = host.trim_matches('.');
+    idna::domain_to_ascii(host).unwrap_or_else(|_| host.to_ascii_lowercase())
 }
 
-/// Bleibt der Cookie-Host erhalten? Ja, wenn er auf der Liste steht, eine Subdomain davon ist, oder eine
-/// Elternebene davon. Browser senden Domain-Cookies (`.example.com`) auch an `mail.example.com`, also gehören sie dazu.
-pub(crate) fn kept(cookie_host: &str, keep: &[String]) -> bool {
-    let host = host_of(cookie_host);
-    keep.iter().map(|site| host_of(site)).filter(|site| !site.is_empty()).any(|site| {
-        // Die Elternebene braucht einen Punkt, sonst behielte „com“ alle .com-Seiten.
-        // Öffentliche Endungen wie „co.uk“ nehmen Browser nicht als Cookie-Domain an.
-        host == site || is_below(&host, &site) || (host.contains('.') && is_below(&site, &host))
-    })
+/// The part of a host that one owner registers: `example.co.uk` for `www.example.co.uk`. Addresses, `localhost` and bare
+/// suffixes have none and stand for themselves.
+fn owner(host: &str) -> &str {
+    if host.parse::<IpAddr>().is_ok() {
+        return host;
+    }
+    psl::domain_str(host).unwrap_or(host)
 }
 
-/// Liegt `name` unter `parent`? `mail.example.com` liegt unter `example.com`, `notexample.com` nicht.
-fn is_below(name: &str, parent: &str) -> bool {
-    name.strip_suffix(parent).is_some_and(|rest| rest.ends_with('.'))
+/// The list of kept sites, ready for many questions: a profile has thousands of cookies, but only hundreds of hosts.
+pub(crate) struct Sites {
+    owners: HashSet<String>,
+    known: HashMap<String, bool>,
+}
+
+impl Sites {
+    pub(crate) fn new(sites: &[String]) -> Self {
+        let hosts = sites.iter().map(|site| host_of(site)).filter(|host| !host.is_empty());
+        Self { owners: hosts.map(|host| owner(&host).to_owned()).collect(), known: HashMap::new() }
+    }
+
+    /// Does the host belong to a kept site?
+    fn has(&mut self, host: &str) -> bool {
+        if self.owners.is_empty() {
+            return false;
+        }
+        if let Some(known) = self.known.get(host) {
+            return *known;
+        }
+        let kept = self.owners.contains(owner(&host_of(host)));
+        self.known.insert(host.to_owned(), kept);
+        kept
+    }
+
+    /// Does this cookie stay? Yes when it belongs to a kept site, wherever it is embedded. Also yes when another site has
+    /// set it inside of a kept one (`partition`): it exists only there, and the kept site may need it for its login.
+    pub(crate) fn keep(&mut self, host: &str, partition: &str) -> bool {
+        self.has(host) || partition_host(partition).is_some_and(|host| self.has(&host))
+    }
+}
+
+/// The site a cookie is partitioned by. Chromium writes `https://example.com` (`top_frame_site_key`), Firefox writes
+/// `^userContextId=1&partitionKey=%28https%2Cexample.com%29` (`originAttributes`), old profiles `firstPartyDomain=…`.
+/// <https://github.com/mozilla-firefox/firefox/blob/main/caps/OriginAttributes.cpp>
+fn partition_host(partition: &str) -> Option<String> {
+    let Some(attributes) = partition.strip_prefix('^') else {
+        return (!partition.is_empty()).then(|| partition.to_owned());
+    };
+    let value = attributes
+        .split('&')
+        .find_map(|part| part.strip_prefix("partitionKey=").or_else(|| part.strip_prefix("firstPartyDomain=")))?;
+    let value = value.replace("%28", "(").replace("%29", ")").replace("%2C", ",");
+    let value = value.replace("%5B", "[").replace("%5D", "]").replace("%2B", ":").replace('+', ":");
+    match value.strip_prefix('(').and_then(|rest| rest.strip_suffix(')')) {
+        // (scheme,host), then perhaps the port and an "f"
+        Some(parts) => parts.split(',').nth(1).map(str::to_owned),
+        None => Some(value),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn list(items: &[&str]) -> Vec<String> {
-        items.iter().map(|s| s.to_string()).collect()
+    fn kept(host: &str, partition: &str, sites: &[&str]) -> bool {
+        Sites::new(&sites.iter().map(|s| s.to_string()).collect::<Vec<_>>()).keep(host, partition)
     }
 
     #[test]
-    fn domains_and_subdomains_are_kept_but_look_alikes_are_not() {
-        let keep = list(&["example.com"]);
-        assert!(kept("example.com", &keep));
-        assert!(kept(".example.com", &keep), "Domain-Cookies beginnen mit einem Punkt");
-        assert!(kept("www.example.com", &keep));
-        assert!(!kept("notexample.com", &keep), "gleiche Endung, andere Domain");
-        assert!(!kept("example.com.evil.org", &keep));
-        assert!(!kept("", &keep));
+    fn the_whole_registrable_domain_is_kept_but_no_look_alike() {
+        for host in ["example.com", ".example.com", "www.example.com", "accounts.example.com"] {
+            assert!(kept(host, "", &["mail.example.com"]), "{host}");
+        }
+        for host in ["notexample.com", "example.com.evil.org", "com", ""] {
+            assert!(!kept(host, "", &["example.com"]), "{host}");
+        }
     }
 
     #[test]
-    fn the_parent_domain_cookies_of_a_listed_site_are_kept() {
-        let keep = list(&["mail.example.com"]);
-        assert!(kept(".example.com", &keep), "Domain-Cookie auf der Elternebene wird an die Seite gesendet");
-        assert!(kept("example.com", &keep));
-        assert!(!kept("com", &list(&["example.com"])), "eine Elternebene ohne Punkt behält nicht alle .com-Seiten");
-        assert!(!kept("notexample.com", &keep));
-        assert!(!kept("evil.com", &keep));
+    fn a_public_suffix_is_nobodys_site() {
+        assert!(kept("login.example.co.uk", "", &["www.example.co.uk"]));
+        assert!(!kept("other.co.uk", "", &["www.example.co.uk"]));
+        assert!(!kept("other.github.io", "", &["mine.github.io"]));
+        assert!(!kept("other.co.uk", "", &["co.uk"]), "a suffix on the list keeps nothing below it");
+        assert!(!kept("other.com", "", &["com"]));
     }
 
     #[test]
-    fn a_full_address_in_the_list_counts_by_its_host() {
-        let keep = list(&["https://Example.com:443/login?x=1"]);
-        assert!(kept("sub.example.com", &keep));
-        assert!(!kept("other.org", &keep));
-        assert!(!kept("example.com", &list(&[""])), "ein leerer Eintrag behält nichts");
+    fn addresses_and_local_names_stand_for_themselves() {
+        assert!(kept("192.168.1.10", "", &["http://192.168.1.10:8080/login"]));
+        assert!(!kept("10.0.1.10", "", &["192.168.1.10"]), "the last two numbers are no domain");
+        assert!(kept("localhost", "", &["localhost:3000"]));
+        assert!(kept("[::1]", "", &["http://[::1]:3000"]));
+        assert!(!kept("nas", "", &["router"]));
+    }
+
+    #[test]
+    fn what_people_type_is_understood() {
+        assert!(kept("sub.example.com", "", &["https://user@Example.com:443/login?next=https://other.org"]));
+        assert!(!kept("other.org", "", &["https://example.com/?next=https://other.org"]));
+        assert!(kept(".xn--mller-kva.de", "", &["www.Müller.de"]));
+        assert!(!kept("example.com", "", &["", " "]), "an empty entry keeps nothing");
+    }
+
+    #[test]
+    fn cookies_of_others_inside_of_a_kept_site_stay() {
+        let sites = &["example.com"];
+        assert!(kept("chat.org", "https://example.com", sites), "Chromium");
+        assert!(kept("chat.org", "^partitionKey=%28https%2Cexample.com%29", sites), "Firefox");
+        assert!(kept("chat.org", "^userContextId=2&partitionKey=%28https%2Cexample.com%2C8443%2Cf%29", sites));
+        assert!(kept("chat.org", "^firstPartyDomain=example.com", sites));
+        assert!(kept("example.com", "https://other.org", sites), "the kept site embedded elsewhere");
+        assert!(!kept("chat.org", "https://other.org", sites));
+        assert!(!kept("chat.org", "^userContextId=2", sites));
     }
 }

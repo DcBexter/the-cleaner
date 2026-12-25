@@ -47,6 +47,8 @@ impl Wanted {
 struct Claims {
     ids: HashSet<String>,
     folders: Vec<PathBuf>,
+    /// Folders of the browsers. Only the browser module may report them, it knows which program has to be closed.
+    browsers: Vec<PathBuf>,
 }
 
 /// A folder for comparing: on Windows case does not matter.
@@ -61,7 +63,9 @@ impl Claims {
             return false;
         }
         let folders: Vec<PathBuf> = finding.plan_files().into_iter().flatten().map(|set| key(&set.folder)).collect();
-        let taken = folders.iter().any(|f| self.folders.iter().any(|c| f.starts_with(c) || c.starts_with(f)));
+        let reserved: &[PathBuf] = if finding.id.starts_with("browser:") { &[] } else { &self.browsers };
+        let mut others = self.folders.iter().chain(reserved);
+        let taken = others.any(|c| folders.iter().any(|f| f.starts_with(c) || c.starts_with(f)));
         if taken {
             return false;
         }
@@ -74,7 +78,8 @@ impl Claims {
 /// Searches for everything that is wanted. Returns when all sources are done or cancelled. A source that crashes keeps
 /// what it has reported, and the others go on.
 pub fn scan(cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(Finding) + Sync)) {
-    let claims = Mutex::new(Claims::default());
+    let browsers = browsers::folders(cx).iter().map(|folder| key(folder)).collect();
+    let claims = Mutex::new(Claims { browsers, ..Claims::default() });
     let emit = |finding: Finding| {
         if !wanted.has(finding.area) || wanted.ignored.contains(&finding.id) || progress.cancelled() {
             return;
@@ -138,6 +143,15 @@ mod tests {
         assert!(!claims.take(&files_at("own:c", "/x/cache/inner")), "a subfolder of a taken one");
         assert!(!claims.take(&files_at("own:d", "/x")), "a folder above a taken one");
         assert!(claims.take(&files_at("own:e", "/x/cachey")), "the same beginning, another folder");
+    }
+
+    #[test]
+    fn folders_of_browsers_are_left_to_their_own_module() {
+        let mut claims = Claims { browsers: vec!["/x/chrome/cache".into()], ..Claims::default() };
+        assert!(!claims.take(&files_at("generic:chromium:chrome", "/x/chrome/cache")));
+        assert!(!claims.take(&files_at("generic:cache:chrome", "/x/chrome")), "also a folder above");
+        assert!(claims.take(&files_at("winapp2:Chrome Logs", "/x/chrome/logs")), "the rest is free");
+        assert!(claims.take(&files_at("browser:chrome:native:Default:cache", "/x/chrome/cache")));
     }
 
     #[test]

@@ -1,740 +1,609 @@
-//! Browser: Zwischenspeicher, Sitzungen, Verlauf, Download-Liste, Cookies je Seite und Formulardaten.
-//! Gespeicherte Passwörter (Login Data, logins.json, key4.db), Lesezeichen, Erweiterungen und Einstellungen fasst
-//! nichts an, dafür gibt es hier keine Regel. Seine Programme stehen in `busy`: Läuft eins davon, überspringt `sweep` ihn.
+//! Browsers: cache, sessions, history, download list, cookies per site and form data, for every profile.
+//!
+//! Never touched, there is no rule for them here: passwords and keys (`Login Data`, `logins.json`, `key4.db`), bookmarks,
+//! saved addresses and cards, extensions and what they store, settings, and the storage of web apps (Local Storage,
+//! IndexedDB). The programs of a browser are in `busy`: as long as one is running, `sweep` leaves the finding alone.
+//!
+//! - `list`: which browsers there are and where they keep their data
+//! - `profiles`: which of them are on this computer
+//! - `traces`: what the databases call their tables
+//! - `sites`: whose cookies stay
 
+mod list;
+mod profiles;
 pub(crate) mod sites;
+pub(crate) mod traces;
 
-use crate::context::Context;
+use crate::context::{self, Context};
 use crate::finding::{Area, FileSet, Finding, Plan, Risk, Rows, Way};
+use crate::rules::par_map;
+use crate::sweep;
 use crate::text::{Text, t};
-use Loc::{Home, Local, Roaming};
-use rusqlite::{Connection, OpenFlags};
+use list::Engine;
+use profiles::{Install, Profile};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Die Seiten, deren Cookies bleiben. Kommt von außen (Oberfläche oder Terminal). Leer heißt: alle Cookies gehen.
+/// The sites whose cookies stay. Comes from outside (window or terminal). Empty means all cookies go.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Keep {
     pub sites: Vec<String>,
 }
 
-/// Wie ein Browser seine Daten ablegt: Chromium-Familie oder Firefox-Familie.
+/// Rebuilt by the browser without the user losing anything but a moment.
+/// <https://chromium.googlesource.com/chromium/src/+/main/docs/user_data_dir.md#User-Cache-Directory>
+const CHROMIUM_CACHE: &[&str] =
+    &["Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache", "Media Cache"];
+/// `cache2` holds pages, `startupCache` and `shader-cache` compiled code, `thumbnails` small pictures of visited pages.
+/// <https://github.com/mozilla-firefox/firefox/blob/main/netwerk/cache2/CacheFileIOManager.cpp>
+const FIREFOX_CACHE: &[&str] = &["cache2", "startupCache", "shader-cache", "thumbnails", "OfflineCache"];
+/// Compiled shaders for all profiles together, `Get…CacheDirectory` in
+/// <https://github.com/chromium/chromium/blob/main/chrome/browser/chrome_content_browser_client.cc>
+const CHROMIUM_SHADERS: &[&str] = &["ShaderCache", "GrShaderCache", "GraphiteDawnCache", "GPUPersistentCache"];
+/// Reports about crashes, for all profiles together. Firefox: `CrashSubmit.sys.mjs`, beside `profiles.ini`.
+/// <https://chromium.googlesource.com/crashpad/crashpad/+/refs/heads/main/client/crash_report_database.h>
+const CHROMIUM_CRASHES: &[&str] = &["Crashpad/reports", "Crash Reports"];
+const FIREFOX_CRASHES: &[&str] = &["Crash Reports/pending", "Crash Reports/submitted"];
+/// What sites keep themselves to work without the internet, a folder per site.
+/// <https://github.com/chromium/chromium/blob/main/content/browser/cache_storage/cache_storage_manager.cc>
+const OFFLINE: &str = "Service Worker/CacheStorage";
+const OFFLINE_EMBEDDED: &str = "WebStorage";
+/// <https://github.com/chromium/chromium/blob/main/components/sessions/core/session_constants.cc>
+const SESSIONS: &[&str] = &["Sessions", "Sessions_Encrypted"];
+/// Only the files of Chromium: Vivaldi keeps the sessions the user has saved by name in the same folder.
+const SESSION_FILES: &[&str] = &["Session_*", "Tabs_*", "Apps_*"];
+
+/// Which kind of trace a finding is about. The text is the last part of its ID.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Engine {
-    Chromium,
-    Firefox,
+enum Kind {
+    History,
+    Downloads,
+    Cookies,
+    Forms,
+    Sessions,
+    Cache,
+    Offline,
+    Shaders,
+    Crashes,
 }
 
-/// Ein Ort unter einer Windows-Basis oder dem Benutzerordner.
-#[derive(Clone, Copy)]
-enum Loc {
-    /// unter %LOCALAPPDATA%
-    Local(&'static str),
-    /// unter %APPDATA%
-    Roaming(&'static str),
-    /// unter dem Benutzerordner, unter Linux
-    Home(&'static str),
-}
-
-/// Eine Installation eines Browsers: nativ, Flatpak oder Snap, oder die Windows-Fassung.
-struct Install {
-    brand: &'static str,
-    name: &'static str,
-    tag: &'static str,
-    engine: Engine,
-    /// nur Zwischenspeicher, etwa Thunderbird
-    cache_only: bool,
-    /// Prozessnamen ohne `.exe`, klein geschrieben
-    procs: &'static [&'static str],
-    data: Loc,
-    cache: Loc,
-}
-
-const fn one(
-    brand: &'static str,
-    name: &'static str,
-    tag: &'static str,
-    engine: Engine,
-    procs: &'static [&'static str],
-    loc: Loc,
-) -> Install {
-    Install { brand, name, tag, engine, cache_only: false, procs, data: loc, cache: loc }
-}
-
-/// Der Zwischenspeicher liegt an einem anderen Ort als die Daten (Linux: ~/.cache, Windows: %LOCALAPPDATA%).
-const fn split(install: Install, cache: Loc) -> Install {
-    Install { cache, ..install }
-}
-
-const CHROMIUM: Engine = Engine::Chromium;
-const FIREFOX: Engine = Engine::Firefox;
-
-/// Alle bekannten Installationen. Ein Eintrag gilt nur auf dem Betriebssystem, zu dem sein Ort passt.
-const INSTALLS: &[Install] = &[
-    one("chrome", "Google Chrome", "windows", CHROMIUM, &["chrome"], Local("Google\\Chrome\\User Data")),
-    one("edge", "Microsoft Edge", "windows", CHROMIUM, &["msedge"], Local("Microsoft\\Edge\\User Data")),
-    one("brave", "Brave", "windows", CHROMIUM, &["brave"], Local("BraveSoftware\\Brave-Browser\\User Data")),
-    one("vivaldi", "Vivaldi", "windows", CHROMIUM, &["vivaldi"], Local("Vivaldi\\User Data")),
-    Install {
-        brand: "opera",
-        name: "Opera",
-        tag: "windows",
-        engine: CHROMIUM,
-        cache_only: false,
-        procs: &["opera"],
-        data: Roaming("Opera Software\\Opera Stable"),
-        cache: Local("Opera Software\\Opera Stable"),
-    },
-    one("chromium", "Chromium", "windows", CHROMIUM, &["chromium"], Local("Chromium\\User Data")),
-    one("thorium", "Thorium", "windows", CHROMIUM, &["thorium"], Local("Thorium\\User Data")),
-    // Firefox legt den Zwischenspeicher (cache2) unter %LOCALAPPDATA% ab, die Profile unter %APPDATA%.
-    // Die Forks sind nach demselben Muster angenommen, am Gerät noch nicht geprüft.
-    split(
-        one("firefox", "Firefox", "windows", FIREFOX, &["firefox"], Roaming("Mozilla\\Firefox\\Profiles")),
-        Local("Mozilla\\Firefox\\Profiles"),
-    ),
-    split(
-        one("librewolf", "LibreWolf", "windows", FIREFOX, &["librewolf"], Roaming("LibreWolf\\Profiles")),
-        Local("LibreWolf\\Profiles"),
-    ),
-    split(
-        one("waterfox", "Waterfox", "windows", FIREFOX, &["waterfox"], Roaming("Waterfox\\Profiles")),
-        Local("Waterfox\\Profiles"),
-    ),
-    split(one("zen", "Zen", "windows", FIREFOX, &["zen"], Roaming("Zen\\Profiles")), Local("Zen\\Profiles")),
-    split(
-        one("floorp", "Floorp", "windows", FIREFOX, &["floorp"], Roaming("Floorp\\Profiles")),
-        Local("Floorp\\Profiles"),
-    ),
-    Install {
-        brand: "thunderbird",
-        name: "Thunderbird",
-        tag: "windows",
-        engine: FIREFOX,
-        cache_only: true,
-        procs: &["thunderbird"],
-        data: Roaming("Thunderbird\\Profiles"),
-        cache: Local("Thunderbird\\Profiles"),
-    },
-    split(
-        one("chrome", "Google Chrome", "native", CHROMIUM, &["chrome"], Home(".config/google-chrome")),
-        Home(".cache/google-chrome"),
-    ),
-    split(
-        one(
-            "chrome",
-            "Google Chrome",
-            "flatpak",
-            CHROMIUM,
-            &["chrome"],
-            Home(".var/app/com.google.Chrome/config/google-chrome"),
-        ),
-        Home(".var/app/com.google.Chrome/cache/google-chrome"),
-    ),
-    split(
-        one("chromium", "Chromium", "native", CHROMIUM, &["chromium", "chromium-browse"], Home(".config/chromium")),
-        Home(".cache/chromium"),
-    ),
-    split(
-        one(
-            "chromium",
-            "Chromium",
-            "flatpak",
-            CHROMIUM,
-            &["chromium", "chromium-browse"],
-            Home(".var/app/org.chromium.Chromium/config/chromium"),
-        ),
-        Home(".var/app/org.chromium.Chromium/cache/chromium"),
-    ),
-    // Snap: der Zwischenspeicher liegt unter .cache im gemeinsamen Ordner, bei Brave und Chromium nicht geprüft.
-    split(
-        one(
-            "chromium",
-            "Chromium",
-            "snap",
-            CHROMIUM,
-            &["chromium", "chromium-browse"],
-            Home("snap/chromium/common/chromium"),
-        ),
-        Home("snap/chromium/common/.cache/chromium"),
-    ),
-    split(
-        one("edge", "Microsoft Edge", "native", CHROMIUM, &["msedge"], Home(".config/microsoft-edge")),
-        Home(".cache/microsoft-edge"),
-    ),
-    split(
-        one(
-            "edge",
-            "Microsoft Edge",
-            "flatpak",
-            CHROMIUM,
-            &["msedge"],
-            Home(".var/app/com.microsoft.Edge/config/microsoft-edge"),
-        ),
-        Home(".var/app/com.microsoft.Edge/cache/microsoft-edge"),
-    ),
-    split(
-        one("brave", "Brave", "native", CHROMIUM, &["brave"], Home(".config/BraveSoftware/Brave-Browser")),
-        Home(".cache/BraveSoftware/Brave-Browser"),
-    ),
-    split(
-        one(
-            "brave",
-            "Brave",
-            "flatpak",
-            CHROMIUM,
-            &["brave"],
-            Home(".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser"),
-        ),
-        Home(".var/app/com.brave.Browser/cache/BraveSoftware/Brave-Browser"),
-    ),
-    split(
-        one(
-            "brave",
-            "Brave",
-            "snap",
-            CHROMIUM,
-            &["brave"],
-            Home("snap/brave/current/.config/BraveSoftware/Brave-Browser"),
-        ),
-        Home("snap/brave/current/.cache/BraveSoftware/Brave-Browser"),
-    ),
-    split(
-        one("vivaldi", "Vivaldi", "native", CHROMIUM, &["vivaldi-bin", "vivaldi"], Home(".config/vivaldi")),
-        Home(".cache/vivaldi"),
-    ),
-    split(
-        one(
-            "vivaldi",
-            "Vivaldi",
-            "flatpak",
-            CHROMIUM,
-            &["vivaldi-bin", "vivaldi"],
-            Home(".var/app/com.vivaldi.Vivaldi/config/vivaldi"),
-        ),
-        Home(".var/app/com.vivaldi.Vivaldi/cache/vivaldi"),
-    ),
-    split(one("opera", "Opera", "native", CHROMIUM, &["opera"], Home(".config/opera")), Home(".cache/opera")),
-    split(
-        one("opera", "Opera", "flatpak", CHROMIUM, &["opera"], Home(".var/app/com.opera.Opera/config/opera")),
-        Home(".var/app/com.opera.Opera/cache/opera"),
-    ),
-    split(one("thorium", "Thorium", "native", CHROMIUM, &["thorium"], Home(".config/thorium")), Home(".cache/thorium")),
-    Install {
-        brand: "firefox",
-        name: "Firefox",
-        tag: "native",
-        engine: FIREFOX,
-        cache_only: false,
-        procs: &["firefox"],
-        data: Home(".mozilla/firefox"),
-        cache: Home(".cache/mozilla/firefox"),
-    },
-    Install {
-        brand: "firefox",
-        name: "Firefox",
-        tag: "flatpak",
-        engine: FIREFOX,
-        cache_only: false,
-        procs: &["firefox"],
-        data: Home(".var/app/org.mozilla.firefox/.mozilla/firefox"),
-        cache: Home(".var/app/org.mozilla.firefox/.cache/mozilla/firefox"),
-    },
-    Install {
-        brand: "firefox",
-        name: "Firefox",
-        tag: "snap",
-        engine: FIREFOX,
-        cache_only: false,
-        procs: &["firefox"],
-        data: Home("snap/firefox/common/.mozilla/firefox"),
-        cache: Home("snap/firefox/common/.cache/mozilla/firefox"),
-    },
-    Install {
-        brand: "librewolf",
-        name: "LibreWolf",
-        tag: "native",
-        engine: FIREFOX,
-        cache_only: false,
-        procs: &["librewolf"],
-        data: Home(".librewolf"),
-        cache: Home(".cache/librewolf"),
-    },
-    Install {
-        brand: "waterfox",
-        name: "Waterfox",
-        tag: "native",
-        engine: FIREFOX,
-        cache_only: false,
-        procs: &["waterfox"],
-        data: Home(".waterfox"),
-        cache: Home(".cache/waterfox"),
-    },
-    Install {
-        brand: "zen",
-        name: "Zen",
-        tag: "native",
-        engine: FIREFOX,
-        cache_only: false,
-        procs: &["zen"],
-        data: Home(".zen"),
-        cache: Home(".cache/zen"),
-    },
-    Install {
-        brand: "floorp",
-        name: "Floorp",
-        tag: "native",
-        engine: FIREFOX,
-        cache_only: false,
-        procs: &["floorp"],
-        data: Home(".floorp"),
-        cache: Home(".cache/floorp"),
-    },
-    Install {
-        brand: "thunderbird",
-        name: "Thunderbird",
-        tag: "native",
-        engine: FIREFOX,
-        cache_only: true,
-        procs: &["thunderbird"],
-        data: Home(".thunderbird"),
-        cache: Home(".cache/thunderbird"),
-    },
+const PER_PROFILE: &[Kind] = &[
+    // The databases first: they are counted in milliseconds, measuring a cache takes longer.
+    Kind::History,
+    Kind::Downloads,
+    Kind::Cookies,
+    Kind::Forms,
+    Kind::Sessions,
+    Kind::Offline,
+    Kind::Cache,
 ];
 
-/// Ein Profil einer Installation: Ordner mit den Daten und mit dem Zwischenspeicher.
-struct Profile {
-    name: String,
-    data: PathBuf,
-    cache: PathBuf,
-}
-
-/// Sucht alle Browser-Funde. Cookies der Seiten auf `keep` bleiben erhalten.
+/// Finds the traces and caches of all browsers. The cookies of the sites in `keep` stay.
 pub fn find(cx: &Context, keep: &Keep, found: &(dyn Fn(Finding) + Sync)) {
-    for install in INSTALLS {
-        let Some(roots) = roots(cx, install) else { continue };
-        for profile in profiles(cx, install, &roots) {
-            for finding in findings(cx, install, &profile, keep) {
-                found(finding);
-            }
-        }
+    let installs = profiles::installs(cx);
+    let mut jobs: Vec<(Kind, &Install, Option<&Profile>)> = Vec::new();
+    for kind in PER_PROFILE {
+        jobs.extend(installs.iter().flat_map(|i| i.profiles.iter().map(move |p| (*kind, i, Some(p)))));
     }
-}
-
-/// Der Ort für Daten und Zwischenspeicher, aufgelöst auf diesem Rechner. `None`, wenn die Variable fehlt
-/// oder der Ort auf diesem Betriebssystem nicht gilt.
-fn roots(cx: &Context, install: &Install) -> Option<(PathBuf, PathBuf)> {
-    Some((resolve(cx, install.data)?, resolve(cx, install.cache)?))
-}
-
-fn resolve(cx: &Context, loc: Loc) -> Option<PathBuf> {
-    match loc {
-        Loc::Local(rel) if cfg!(windows) => cx.var("LOCALAPPDATA").map(|base| PathBuf::from(base).join(rel)),
-        Loc::Roaming(rel) if cfg!(windows) => cx.var("APPDATA").map(|base| PathBuf::from(base).join(rel)),
-        Loc::Home(rel) if cfg!(unix) => cx.var("HOME").map(|home| PathBuf::from(home).join(rel)),
-        _ => None,
+    for kind in [Kind::Shaders, Kind::Crashes] {
+        jobs.extend(installs.iter().map(|i| (kind, i, None)));
     }
-}
-
-/// Alle Profile unter einer Installation. Chromium: „Default“, „Profile …“ und der Ordner selbst (Opera).
-/// Firefox: jeder Ordner mit `prefs.js`.
-fn profiles(cx: &Context, install: &Install, roots: &(PathBuf, PathBuf)) -> Vec<Profile> {
-    let (data_root, cache_root) = roots;
-    let mut found = Vec::new();
-    match install.engine {
-        Engine::Chromium => {
-            if has_file(cx, data_root, "Preferences") {
-                found.push(Profile { name: "Standard".into(), data: data_root.clone(), cache: cache_root.clone() });
-            }
-            for name in subfolders(cx, data_root) {
-                let data = data_root.join(&name);
-                if (name == "Default" || name.starts_with("Profile ")) && has_file(cx, &data, "Preferences") {
-                    found.push(Profile { cache: cache_root.join(&name), data, name });
-                }
-            }
+    par_map(&jobs, |(kind, install, profile)| {
+        if install.browser.cache_only && !matches!(kind, Kind::Cache | Kind::Crashes) {
+            return None;
         }
-        Engine::Firefox => {
-            for name in subfolders(cx, data_root) {
-                let data = data_root.join(&name);
-                if has_file(cx, &data, "prefs.js") {
-                    found.push(Profile { cache: cache_root.join(&name), data, name });
-                }
-            }
-        }
-    }
-    found
+        build(cx, *kind, install, *profile, keep).map(found)
+    });
 }
 
-fn subfolders(cx: &Context, folder: &Path) -> Vec<String> {
-    cx.listing(folder).iter().filter(|e| e.is_dir).map(|e| e.name.to_string_lossy().into_owned()).collect()
-}
-
-fn has_file(cx: &Context, folder: &Path, name: &str) -> bool {
-    cx.listing(folder).iter().any(|e| !e.is_dir && e.name == name)
-}
-
-fn has_folder(cx: &Context, folder: &Path, name: &str) -> bool {
-    cx.listing(folder).iter().any(|e| e.is_dir && e.name == name)
-}
-
-fn is_dir(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|m| m.is_dir())
-}
-
-/// Alle Funde eines Profils, nur die mit etwas darin.
-fn findings(cx: &Context, install: &Install, profile: &Profile, keep: &Keep) -> Vec<Finding> {
-    let mut list = Vec::new();
-    list.extend(cache(install, profile));
-    if install.cache_only {
-        return list;
-    }
-    list.extend(sessions(cx, install, profile));
-    list.extend(database_findings(cx, install, profile, keep));
-    list
-}
-
-/// Der Zwischenspeicher: wird beim nächsten Laden neu aufgebaut, deshalb sicher.
-fn cache(install: &Install, profile: &Profile) -> Option<Finding> {
-    let folders: Vec<PathBuf> = match install.engine {
-        Engine::Chromium => vec![
-            profile.cache.join("Cache"),
-            profile.cache.join("Code Cache").join("js"),
-            profile.cache.join("Code Cache").join("wasm"),
-            profile.cache.join("GPUCache"),
-        ],
-        Engine::Firefox => {
-            vec![profile.cache.join("cache2").join("entries"), profile.cache.join("cache2").join("doomed")]
-        }
-    };
-    let sets: Vec<FileSet> =
-        folders.into_iter().filter(|folder| is_dir(folder)).map(|folder| FileSet::all(folder, Way::ForGood)).collect();
-    let (bytes, count) = measure_sets(&sets);
-    if bytes == 0 && count == 0 {
-        return None;
-    }
-    let what = t(
-        "Dateien, die der Browser zum schnelleren Laden anlegt. Er baut sie beim Surfen neu auf.",
-        "Files the browser keeps to load pages faster. It rebuilds them while you browse.",
-    );
-    let after = t("Seiten laden beim nächsten Mal etwas langsamer.", "Pages load a little slower the next time.");
-    Some(make(install, profile, "cache", Risk::Safe, what, after, Plan::Files(sets), (bytes, count)))
-}
-
-/// Offene Tabs und Fenster vom letzten Mal.
-fn sessions(cx: &Context, install: &Install, profile: &Profile) -> Option<Finding> {
-    let what = t("Offene Tabs und Fenster vom letzten Mal.", "Open tabs and windows from the last session.");
-    let after = t(
-        "Der Browser stellt sie beim nächsten Start nicht mehr wieder her.",
-        "The browser will not restore them on the next start.",
-    );
-    let (sets, bytes, count) = match install.engine {
-        Engine::Chromium => {
-            if !has_folder(cx, &profile.data, "Sessions") {
-                return None;
-            }
-            let folder = profile.data.join("Sessions");
-            let set = FileSet::all(folder, Way::ForGood);
-            let (bytes, count) = measure_sets(std::slice::from_ref(&set));
-            (vec![set], bytes, count)
-        }
-        Engine::Firefox => {
-            let mut sets = Vec::new();
-            let (mut bytes, mut count) = (0, 0);
-            let backups = profile.data.join("sessionstore-backups");
-            if is_dir(&backups) {
-                let set = FileSet::all(backups, Way::ForGood);
-                let (b, c) = measure_sets(std::slice::from_ref(&set));
-                (bytes, count) = (bytes + b, count + c);
-                sets.push(set);
-            }
-            let session = profile.data.join("sessionstore.jsonlz4");
-            if has_file(cx, &profile.data, "sessionstore.jsonlz4") {
-                bytes += fs::metadata(&session).map_or(0, |m| m.len());
-                count += 1;
-                sets.push(FileSet::file(profile.data.clone(), "sessionstore.jsonlz4", Way::ForGood));
-            }
-            (sets, bytes, count)
-        }
-    };
-    if count == 0 {
-        return None;
-    }
-    Some(make(install, profile, "sessions", Risk::Costs, what, after, Plan::Files(sets), (bytes, count)))
-}
-
-/// Verlauf, Download-Liste, Cookies und Formulardaten. Jede Datenbank nur einmal anfassen, je Art eine Regel.
-fn database_findings(cx: &Context, install: &Install, profile: &Profile, keep: &Keep) -> Vec<Finding> {
-    let data = &profile.data;
-    let mut list = Vec::new();
-    match install.engine {
-        Engine::Chromium => {
-            let history = data.join("History");
-            if has_file(cx, data, "History") {
-                list.push(rows_finding(
-                    install,
-                    profile,
-                    "history",
-                    &history,
-                    &["visits", "urls"],
-                    Risk::Costs,
-                    t("Liste der besuchten Seiten.", "List of pages you visited."),
-                    t(
-                        "Der Browser vergisst diese Seiten. Lesezeichen bleiben.",
-                        "The browser forgets these pages. Bookmarks stay.",
-                    ),
-                    Some("urls"),
-                ));
-                list.push(rows_finding(
-                    install,
-                    profile,
-                    "downloads",
-                    &history,
-                    &["downloads", "downloads_url_chains", "downloads_slices"],
-                    Risk::Costs,
-                    t(
-                        "Liste der heruntergeladenen Dateien. Die Dateien selbst bleiben.",
-                        "List of downloaded files. The files themselves stay.",
-                    ),
-                    t("Der Browser zeigt sie nicht mehr an.", "The browser no longer lists them."),
-                    Some("downloads"),
-                ));
-            }
-            let cookies = if has_file(cx, &data.join("Network"), "Cookies") {
-                Some(data.join("Network").join("Cookies"))
-            } else if has_file(cx, data, "Cookies") {
-                Some(data.join("Cookies"))
+/// The folders this module answers for, whether there is something in them or not. Other rules that find the same by its
+/// layout do not know which browser has to be closed first, so `scan` leaves these folders to us.
+pub(crate) fn folders(cx: &Context) -> Vec<PathBuf> {
+    let mut folders = Vec::new();
+    for install in profiles::installs(cx) {
+        let (cache, shared): (_, &[&str]) = match install.browser.engine {
+            Engine::Chromium => (CHROMIUM_CACHE, CHROMIUM_SHADERS),
+            Engine::Firefox => (FIREFOX_CACHE, &[]),
+        };
+        folders.extend(shared.iter().map(|name| install.data.join(name)));
+        for profile in &install.profiles {
+            let names = cache.iter().copied();
+            folders.extend(both(profile).flat_map(|dir| names.clone().map(move |name| dir.join(name))));
+            if install.browser.engine == Engine::Chromium {
+                let own = SESSIONS.iter().chain(&[OFFLINE, OFFLINE_EMBEDDED]);
+                folders.extend(own.map(|name| profile.data.join(name)));
             } else {
-                None
-            };
-            if let Some(db) = cookies {
-                list.push(unkept_finding(install, profile, &db, "cookies", "host_key", keep));
-            }
-            if has_file(cx, data, "Web Data") {
-                list.push(rows_finding(
-                    install,
-                    profile,
-                    "forms",
-                    &data.join("Web Data"),
-                    &["autofill"],
-                    Risk::Touchy,
-                    t(
-                        "Was der Browser beim Ausfüllen von Formularen gespeichert hat, etwa Adressen.",
-                        "What the browser saved while filling in forms, such as addresses.",
-                    ),
-                    t(
-                        "Er schlägt diese Einträge nicht mehr vor. Gespeicherte Passwörter bleiben.",
-                        "It stops suggesting these entries. Saved passwords stay.",
-                    ),
-                    None,
-                ));
-            }
-        }
-        Engine::Firefox => {
-            if has_file(cx, data, "places.sqlite") {
-                list.push(rows_finding(
-                    install,
-                    profile,
-                    "history",
-                    &data.join("places.sqlite"),
-                    &["moz_historyvisits"],
-                    Risk::Costs,
-                    t("Liste der besuchten Seiten.", "List of pages you visited."),
-                    t(
-                        "Der Browser vergisst die Besuche. Lesezeichen bleiben.",
-                        "The browser forgets the visits. Bookmarks stay.",
-                    ),
-                    None,
-                ));
-            }
-            if has_file(cx, data, "cookies.sqlite") {
-                list.push(unkept_finding(install, profile, &data.join("cookies.sqlite"), "moz_cookies", "host", keep));
-            }
-            if has_file(cx, data, "formhistory.sqlite") {
-                list.push(rows_finding(
-                    install,
-                    profile,
-                    "forms",
-                    &data.join("formhistory.sqlite"),
-                    &["moz_formhistory"],
-                    Risk::Touchy,
-                    t(
-                        "Was der Browser beim Ausfüllen von Formularen gespeichert hat, etwa Suchbegriffe.",
-                        "What the browser saved while filling in forms, such as search terms.",
-                    ),
-                    t(
-                        "Er schlägt diese Einträge nicht mehr vor. Gespeicherte Passwörter bleiben.",
-                        "It stops suggesting these entries. Saved passwords stay.",
-                    ),
-                    None,
-                ));
+                folders.push(profile.data.join("sessionstore-backups"));
             }
         }
     }
-    list.into_iter().flatten().collect()
+    folders
 }
 
-/// Alle Zeilen der Tabellen weg. Gezählt wird die Tabelle `count_table`, ohne Angabe alle zusammen.
-#[allow(clippy::too_many_arguments, reason = "eine Zeile je Fundart, die Angaben sind alle nötig")]
-fn rows_finding(
-    install: &Install,
-    profile: &Profile,
-    kind: &str,
-    db: &Path,
-    tables: &[&'static str],
-    risk: Risk,
-    what: Text,
-    after: Text,
-    count_table: Option<&str>,
-) -> Option<Finding> {
-    let count = match count_table {
-        Some(table) => count_rows(db, table),
-        None => tables.iter().map(|table| count_rows(db, table)).sum(),
+/// Folder for data and folder for the cache, once when they are the same.
+fn both(profile: &Profile) -> impl Iterator<Item = &PathBuf> {
+    [&profile.data, &profile.cache].into_iter().take(if profile.data == profile.cache { 1 } else { 2 })
+}
+
+fn build(cx: &Context, kind: Kind, install: &Install, profile: Option<&Profile>, keep: &Keep) -> Option<Finding> {
+    let chromium = install.browser.engine == Engine::Chromium;
+    let Some(profile) = profile else {
+        let names = match (kind, chromium) {
+            (Kind::Crashes, true) => CHROMIUM_CRASHES,
+            (Kind::Crashes, false) => FIREFOX_CRASHES,
+            (_, true) => CHROMIUM_SHADERS,
+            (_, false) => return None,
+        };
+        let folders = names.iter().map(|name| install.data.join(name)).filter(|dir| dir.is_dir());
+        return files(kind, install, None, folders.map(all).collect());
     };
-    if count == 0 {
-        return None;
+    match kind {
+        Kind::Cache => {
+            let names = if chromium { CHROMIUM_CACHE } else { FIREFOX_CACHE };
+            let folders = both(profile).flat_map(|dir| names.iter().map(move |name| dir.join(name)));
+            files(kind, install, Some(profile), folders.filter(|dir| dir.is_dir()).map(all).collect())
+        }
+        Kind::Offline if chromium => files(kind, install, Some(profile), offline(cx, &profile.data)),
+        Kind::Sessions => files(kind, install, Some(profile), sessions(&profile.data, chromium)),
+        Kind::Offline | Kind::Shaders | Kind::Crashes => None,
+        Kind::History | Kind::Downloads | Kind::Cookies | Kind::Forms => {
+            let list = match (kind, chromium) {
+                (Kind::History, true) => traces::chromium_history(&profile.data),
+                (Kind::History, false) => traces::firefox_history(&profile.data),
+                (Kind::Downloads, true) => traces::chromium_downloads(&profile.data),
+                (Kind::Downloads, false) => traces::firefox_downloads(&profile.data),
+                (Kind::Cookies, true) => traces::chromium_cookies(&profile.data, &keep.sites),
+                (Kind::Cookies, false) => traces::firefox_cookies(&profile.data, &keep.sites),
+                (_, true) => traces::chromium_forms(&profile.data),
+                (_, false) => traces::firefox_forms(&profile.data),
+            };
+            let list: Vec<Rows> = list.into_iter().filter(|rows| rows.db.is_file()).collect();
+            rows(cx, kind, install, profile, keep, list)
+        }
     }
-    let rows = Rows::Clear { db: db.to_path_buf(), tables: tables.to_vec() };
-    Some(make(install, profile, kind, risk, what, after, Plan::Rows(rows), (0, count)))
 }
 
-/// Cookies: alle außer denen der Seiten auf der Liste.
-fn unkept_finding(
+/// The user is told about the first database. When it cannot be read because the browser is running, the finding is
+/// there all the same, without a number: `busy` says why, and leaving it out would look as if there were nothing.
+fn rows(
+    cx: &Context,
+    kind: Kind,
     install: &Install,
     profile: &Profile,
-    db: &Path,
-    table: &'static str,
-    column: &'static str,
     keep: &Keep,
+    list: Vec<Rows>,
 ) -> Option<Finding> {
-    let count = count_unkept(db, table, column, &keep.sites);
-    if count == 0 {
-        return None;
-    }
-    let what = t(
-        "Kleine Daten von Seiten, etwa Anmeldungen und Einstellungen.",
-        "Small data from websites, such as logins and settings.",
-    );
-    let after = t(
-        "Auf den Seiten, die nicht auf der Liste stehen, ist man danach abgemeldet.",
-        "On the sites that are not on the list you are signed out afterwards.",
-    );
-    let rows = Rows::Unkept { db: db.to_path_buf(), table, column, keep: keep.sites.clone() };
-    Some(make(install, profile, "cookies", Risk::Costs, what, after, Plan::Rows(rows), (0, count)))
+    let counted: Option<u64> = list.iter().map(sweep::rows::count).sum();
+    let count = match counted {
+        Some(0) => return None,
+        Some(count) => count,
+        None if install.browser.programs.iter().any(|name| context::is_running(cx.running(), name)) => 0,
+        None => return None,
+    };
+    list.first()?;
+    let finding = make(kind, install, Some(profile), keep, Plan::Rows(list));
+    Some(finding.measured(0, count, Vec::new()))
 }
 
-/// Baut einen Fund mit Kennung, Bereich Spuren, Größe und Stand des Laufs.
-#[allow(clippy::too_many_arguments, reason = "ein Aufruf je Fundart, die Angaben sind alle nötig")]
-fn make(
-    install: &Install,
-    profile: &Profile,
-    kind: &str,
-    risk: Risk,
-    what: Text,
-    after: Text,
-    plan: Plan,
-    (bytes, count): (u64, u64),
-) -> Finding {
-    let id = format!("browser:{}:{}:{}:{}", install.brand, install.tag, profile.name, kind);
-    let name = |label: &str| format!("{} {}: {label}", install.name, profile.name);
-    let label = kind_label(kind);
-    let title = t(&name(&label.de), &name(&label.en));
-    let mut finding =
-        Finding::new(&id, Area::Traces, risk, title, what, after, plan).measured(bytes, count, Vec::new());
-    finding.busy = install.procs.iter().map(|name| (*name).to_owned()).collect();
+fn files(kind: Kind, install: &Install, profile: Option<&Profile>, sets: Vec<FileSet>) -> Option<Finding> {
+    let found = sweep::files::measure_all(sets);
+    if found.count == 0 {
+        return None;
+    }
+    let finding = make(kind, install, profile, &Keep::default(), Plan::Files(found.sets));
+    Some(finding.measured(found.bytes, found.count, found.parts))
+}
+
+fn all(folder: PathBuf) -> FileSet {
+    FileSet::all(folder, Way::ForGood)
+}
+
+/// The offline copies of web sites, a set per site. Extensions use the same place for their own data, and that is never
+/// touched. The index of every folder names the owner; without a readable index the folder stays.
+fn offline(cx: &Context, profile: &Path) -> Vec<FileSet> {
+    let own = |folder: &Path| -> Vec<PathBuf> {
+        cx.listing(folder).iter().filter(|e| e.is_dir).map(|e| folder.join(&e.name)).collect()
+    };
+    let mut folders = own(&profile.join(OFFLINE));
+    folders.extend(own(&profile.join(OFFLINE_EMBEDDED)).into_iter().map(|bucket| bucket.join("CacheStorage")));
+    let of_a_site = |folder: &PathBuf| {
+        fs::read(folder.join("index.txt")).is_ok_and(|index| {
+            let names = |what: &[u8]| index.windows(what.len()).any(|part| part == what);
+            (names(b"https://") || names(b"http://")) && !names(b"-extension://")
+        })
+    };
+    folders.into_iter().filter(of_a_site).map(all).collect()
+}
+
+fn sessions(profile: &Path, chromium: bool) -> Vec<FileSet> {
+    if chromium {
+        let only: Vec<String> = SESSION_FILES.iter().map(|name| (*name).to_owned()).collect();
+        let folders = SESSIONS.iter().map(|name| profile.join(name)).filter(|dir| dir.is_dir());
+        return folders.map(|dir| FileSet { only: only.clone(), deep: false, ..all(dir) }).collect();
+    }
+    // <https://github.com/mozilla-firefox/firefox/blob/main/browser/components/sessionstore/SessionFile.sys.mjs>
+    let backups = profile.join("sessionstore-backups");
+    let mut sets = vec![FileSet::file(profile.to_path_buf(), "sessionstore.jsonlz4", Way::ForGood)];
+    if backups.is_dir() {
+        sets.push(all(backups));
+    }
+    sets
+}
+
+/// Builds the finding with ID, texts and the programs that must be closed.
+fn make(kind: Kind, install: &Install, profile: Option<&Profile>, keep: &Keep, plan: Plan) -> Finding {
+    let browser = install.browser;
+    let chromium = browser.engine == Engine::Chromium;
+    let (name, label) = label(kind);
+    let id = match profile {
+        Some(profile) => format!("browser:{}:{}:{}:{name}", browser.id, install.tag, profile.key),
+        None => format!("browser:{}:{}:{name}", browser.id, install.tag),
+    };
+    // "Firefox (Flatpak, work): History", but only what is needed to tell them apart
+    let several = install.profiles.len() > 1;
+    let which = [install.variant(), profile.filter(|_| several).and_then(|p| p.label.as_deref())];
+    let which: Vec<&str> = which.into_iter().flatten().collect();
+    let which = if which.is_empty() { String::new() } else { format!(" ({})", which.join(", ")) };
+    let title = t(&format!("{}{which}: {}", browser.name, label.de), &format!("{}{which}: {}", browser.name, label.en));
+    let (area, risk, what, after) = texts(kind, chromium, !keep.sites.is_empty());
+    let mut finding = Finding::new(&id, area, risk, title, what, after, plan);
+    finding.busy = browser.programs.iter().map(|program| (*program).to_owned()).collect();
     finding
 }
 
-fn kind_label(kind: &str) -> Text {
+fn label(kind: Kind) -> (&'static str, Text) {
     match kind {
-        "cache" => t("Zwischenspeicher", "Cache"),
-        "sessions" => t("Sitzungen", "Sessions"),
-        "history" => t("Verlauf", "History"),
-        "downloads" => t("Download-Liste", "Download list"),
-        "cookies" => Text::same("Cookies"),
-        _ => t("Formulardaten", "Form data"),
+        Kind::History => ("history", t("Verlauf", "History")),
+        Kind::Downloads => ("downloads", t("Download-Liste", "Download list")),
+        Kind::Cookies => ("cookies", Text::same("Cookies")),
+        Kind::Forms => ("forms", t("Formulardaten", "Form data")),
+        Kind::Sessions => ("sessions", t("Offene Tabs vom letzten Mal", "Open tabs from last time")),
+        Kind::Cache => ("cache", t("Zwischenspeicher", "Cache")),
+        Kind::Offline => ("offline", t("Offline-Kopien von Webseiten", "Offline copies of websites")),
+        Kind::Shaders => ("shaders", t("Zwischenspeicher der Grafikkarte", "Graphics cache")),
+        Kind::Crashes => ("crashes", t("Absturzberichte", "Crash reports")),
     }
 }
 
-/// Größe und Anzahl der Dateien, die `sweep` löschen würde.
-fn measure_sets(sets: &[FileSet]) -> (u64, u64) {
-    let found = crate::sweep::files::measure_all(sets.to_vec());
-    (found.bytes, found.count)
-}
-
-fn read_only(db: &Path) -> Option<Connection> {
-    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    // Ein laufender Browser hält die Datei. rusqlite wartet sonst fünf Sekunden je Datenbank.
-    conn.busy_timeout(std::time::Duration::ZERO).ok()?;
-    Some(conn)
-}
-
-fn count_rows(db: &Path, table: &str) -> u64 {
-    read_only(db)
-        .and_then(|conn| {
-            conn.query_row(&format!("SELECT COUNT(*) FROM \"{table}\""), [], |row| row.get::<_, i64>(0)).ok()
-        })
-        .map_or(0, |n| n.max(0) as u64)
-}
-
-fn count_unkept(db: &Path, table: &str, column: &str, keep: &[String]) -> u64 {
-    let Some(conn) = read_only(db) else { return 0 };
-    let Ok(mut query) = conn.prepare(&format!("SELECT \"{column}\" FROM \"{table}\"")) else { return 0 };
-    let Ok(hosts) = query.query_map([], |row| row.get::<_, String>(0)) else { return 0 };
-    hosts.flatten().filter(|host| !sites::kept(host, keep)).count() as u64
+fn texts(kind: Kind, chromium: bool, keeps_sites: bool) -> (Area, Risk, Text, Text) {
+    match kind {
+        Kind::History => (
+            Area::Traces,
+            Risk::Costs,
+            t(
+                "Liste der besuchten Seiten mit ihren Symbolen und Vorschlägen.",
+                "List of the pages you visited, with their icons and suggestions.",
+            ),
+            if chromium {
+                t(
+                    "Der Browser schlägt diese Seiten nicht mehr vor. Lesezeichen bleiben.",
+                    "The browser no longer suggests these pages. Bookmarks stay.",
+                )
+            } else {
+                t(
+                    "Der Browser schlägt diese Seiten nicht mehr vor, auch die Download-Liste ist leer. Lesezeichen bleiben.",
+                    "The browser no longer suggests these pages, and the download list is empty too. Bookmarks stay.",
+                )
+            },
+        ),
+        Kind::Downloads => (
+            Area::Traces,
+            Risk::Costs,
+            t("Liste der heruntergeladenen Dateien.", "List of downloaded files."),
+            t("Die Liste ist leer. Die Dateien selbst bleiben.", "The list is empty. The files themselves stay."),
+        ),
+        Kind::Cookies => (
+            Area::Traces,
+            Risk::Costs,
+            t(
+                "Kleine Daten von Webseiten, etwa Anmeldungen und Einstellungen.",
+                "Small data from websites, such as logins and settings.",
+            ),
+            if keeps_sites {
+                t(
+                    "Man ist überall abgemeldet, außer auf den Seiten auf Ihrer Liste.",
+                    "You are signed out everywhere except on the sites on your list.",
+                )
+            } else {
+                t("Man ist auf allen Webseiten abgemeldet.", "You are signed out of all websites.")
+            },
+        ),
+        Kind::Forms => (
+            Area::Traces,
+            Risk::Touchy,
+            t("Was in Formulare und Suchfelder getippt wurde.", "What was typed into forms and search fields."),
+            t(
+                "Der Browser schlägt es nicht mehr vor. Passwörter, gespeicherte Adressen und Karten bleiben.",
+                "The browser no longer suggests it. Passwords, saved addresses and cards stay.",
+            ),
+        ),
+        Kind::Sessions if chromium => (
+            Area::Traces,
+            Risk::Costs,
+            t("Offene Tabs und Fenster vom letzten Mal.", "Open tabs and windows from last time."),
+            t(
+                "Der Browser stellt sie beim nächsten Start nicht wieder her.",
+                "The browser does not restore them at the next start.",
+            ),
+        ),
+        // Firefox keeps pinned tabs and tab groups in the same file, and nowhere else
+        Kind::Sessions => (
+            Area::Traces,
+            Risk::Touchy,
+            t(
+                "Offene Tabs und Fenster vom letzten Mal, auch angeheftete Tabs und Tabgruppen.",
+                "Open tabs and windows from last time, also pinned tabs and tab groups.",
+            ),
+            t(
+                "Der Browser startet leer, auch ohne die angehefteten Tabs.",
+                "The browser starts empty, also without the pinned tabs.",
+            ),
+        ),
+        Kind::Cache => (
+            Area::Programs,
+            Risk::Safe,
+            t(
+                "Kopien von Seiten und Bildern, damit sie schneller laden.",
+                "Copies of pages and pictures, so they load faster.",
+            ),
+            t("Seiten laden beim ersten Mal etwas langsamer.", "Pages load a little slower the first time."),
+        ),
+        Kind::Offline => (
+            Area::Programs,
+            Risk::Costs,
+            t(
+                "Was Webseiten gespeichert haben, um auch ohne Internet zu gehen.",
+                "What websites have stored to work without the internet too.",
+            ),
+            t(
+                "Diese Seiten brauchen beim nächsten Mal wieder das Internet und laden alles neu.",
+                "These sites need the internet again next time and load everything anew.",
+            ),
+        ),
+        Kind::Shaders => (
+            Area::Programs,
+            Risk::Safe,
+            t("Fertig übersetzte Teile für die Grafikkarte.", "Precompiled parts for the graphics card."),
+            t("Entsteht beim Surfen neu.", "Is created again while browsing."),
+        ),
+        Kind::Crashes => (
+            Area::Programs,
+            Risk::Safe,
+            t("Berichte über frühere Abstürze des Browsers.", "Reports about earlier crashes of the browser."),
+            t("Nichts ändert sich.", "Nothing changes."),
+        ),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::journal::write_fixture;
+    use crate::sweep::old_fixture;
+    use rusqlite::Connection;
+    use std::sync::Mutex;
 
-    #[test]
-    fn profiles_are_only_the_real_ones() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("User Data");
-        fs::create_dir_all(data.join("Default")).unwrap();
-        write_fixture(&data.join("Default").join("Preferences"), "{}");
-        fs::create_dir_all(data.join("Crashpad")).unwrap();
-        fs::create_dir_all(data.join("Profile 2")).unwrap();
-        write_fixture(&data.join("Profile 2").join("Preferences"), "{}");
-        let cx = Context::new();
-        let chrome = INSTALLS.iter().find(|i| i.brand == "chrome").unwrap();
-        let roots = (data.clone(), data.clone());
-        let mut names: Vec<String> = profiles(&cx, chrome, &roots).into_iter().map(|p| p.name).collect();
-        names.sort();
-        assert_eq!(names, ["Default", "Profile 2"]);
+    /// A computer with nothing on it, and the places where Chrome and Firefox keep their profiles and caches there.
+    struct Computer {
+        _dir: tempfile::TempDir,
+        home: PathBuf,
+        chrome: (PathBuf, PathBuf),
+        firefox: (PathBuf, PathBuf),
+    }
+
+    impl Computer {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            // Written the way the system writes it. A short name (`RUNNER~1`) would look like a link to an administrator.
+            let home = fs::canonicalize(dir.path()).unwrap();
+            let (chrome, firefox) = if cfg!(windows) {
+                let chrome = home.join("Local").join("Google").join("Chrome").join("User Data");
+                let firefox = |root: &str| home.join(root).join("Mozilla").join("Firefox");
+                ((chrome.clone(), chrome), (firefox("Roaming"), firefox("Local")))
+            } else {
+                (
+                    (home.join(".config/google-chrome"), home.join(".cache/google-chrome")),
+                    (home.join(".mozilla/firefox"), home.join(".cache/mozilla/firefox")),
+                )
+            };
+            fs::create_dir_all(&chrome.0).unwrap();
+            fs::create_dir_all(&firefox.0).unwrap();
+            Self { _dir: dir, home, chrome, firefox }
+        }
+
+        fn context(&self, running: &[&str]) -> Context {
+            let home = self.home.to_str().unwrap();
+            let (local, roaming) = (self.home.join("Local"), self.home.join("Roaming"));
+            let vars = [
+                ("HOME", home),
+                ("USERPROFILE", home),
+                ("LOCALAPPDATA", local.to_str().unwrap()),
+                ("APPDATA", roaming.to_str().unwrap()),
+                ("SYSTEMDRIVE", ""),
+                ("SCOOP", ""),
+                ("XDG_CONFIG_HOME", ""),
+                ("XDG_CACHE_HOME", ""),
+            ];
+            Context::fake(&vars, running)
+        }
+
+        /// The findings by ID, without the beginning "browser:"
+        fn search(&self, running: &[&str]) -> Vec<(String, Finding)> {
+            let found = Mutex::new(Vec::new());
+            find(&self.context(running), &Keep::default(), &|finding| found.lock().unwrap().push(finding));
+            let mut found: Vec<_> =
+                found.into_inner().unwrap().into_iter().map(|f| (f.id.replacen("browser:", "", 1), f)).collect();
+            found.sort_by(|a, b| a.0.cmp(&b.0));
+            found
+        }
+    }
+
+    const TAG: &str = if cfg!(windows) { "windows" } else { "native" };
+
+    fn history(profile: &Path) {
+        let conn = Connection::open(profile.join("History")).unwrap();
+        conn.execute_batch("CREATE TABLE urls(url TEXT); INSERT INTO urls VALUES ('a'), ('b');").unwrap();
     }
 
     #[test]
-    fn a_chromium_cache_is_never_in_its_config_folder() {
-        for install in INSTALLS.iter().filter(|i| i.engine == CHROMIUM && i.tag != "windows") {
-            let (Home(data), Home(cache)) = (install.data, install.cache) else { panic!("Linux-Ort erwartet") };
-            assert_ne!(
-                data, cache,
-                "{} {}: Zwischenspeicher liegt im Konfigurationsordner",
-                install.brand, install.tag
-            );
+    fn every_chromium_profile_is_found_and_nothing_else() {
+        let computer = Computer::new();
+        let (data, cache) = &computer.chrome;
+        for name in ["Default", "Profile 2", "Crashpad"] {
+            fs::create_dir_all(data.join(name)).unwrap();
+        }
+        write_fixture(&data.join("Default").join("Preferences"), "{}");
+        write_fixture(&data.join("Profile 2").join("Preferences"), "{}");
+        let names = r#"{"profile":{"info_cache":{"Default":{"name":"Privat"},"Profile 2":{"name":"Arbeit"}}}}"#;
+        write_fixture(&data.join("Local State"), names);
+        history(&data.join("Default"));
+        history(&data.join("Profile 2"));
+        old_fixture(&cache.join("Default").join("Cache").join("Cache_Data").join("f_1"), b"12345");
+        old_fixture(&data.join("Default").join("GPUCache").join("data_1"), b"123");
+        old_fixture(&data.join("Default").join("Local Storage").join("leveldb").join("1.ldb"), b"web app");
+        old_fixture(&data.join("ShaderCache").join("data_1"), b"1");
+        old_fixture(&data.join("Crashpad").join("reports").join("1.dmp"), b"1");
+
+        let found = computer.search(&[]);
+        let ids: Vec<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
+        let expected = ["Default:cache", "Default:history", "Profile 2:history", "crashes", "shaders"];
+        assert_eq!(ids, expected.map(|end| format!("chrome:{TAG}:{end}")));
+        let cache = &found[0].1;
+        assert_eq!((cache.bytes, cache.count, cache.risk, cache.ticked), (8, 2, Risk::Safe, true), "both folders");
+        assert_eq!(cache.title, t("Google Chrome (Privat): Zwischenspeicher", "Google Chrome (Privat): Cache"));
+        let history = &found[1].1;
+        assert_eq!((history.count, history.area, history.ticked), (2, Area::Traces, false));
+        assert_eq!(history.busy, ["chrome"]);
+        assert_eq!(found[4].1.title.de, "Google Chrome: Zwischenspeicher der Grafikkarte");
+    }
+
+    #[test]
+    fn offline_copies_of_sites_go_but_never_the_data_of_extensions() {
+        let computer = Computer::new();
+        let profile = computer.chrome.0.join("Default");
+        let copies = profile.join("Service Worker").join("CacheStorage");
+        old_fixture(&profile.join("Preferences"), b"{}");
+        old_fixture(&copies.join("site").join("index.txt"), b"\x12\x14https://example.com/");
+        old_fixture(&copies.join("site").join("1").join("x_0"), b"page");
+        old_fixture(&copies.join("extension").join("index.txt"), b"\x12\x20chrome-extension://abcdef/ https://a.org");
+        old_fixture(&copies.join("extension").join("1").join("x_0"), b"notes");
+        old_fixture(&copies.join("unknown").join("1").join("x_0"), b"who knows");
+        let embedded = profile.join("WebStorage").join("7").join("CacheStorage");
+        old_fixture(&embedded.join("index.txt"), b"\x1a\x20https://chat.org/^0https://example.com");
+
+        let found = computer.search(&[]);
+        assert_eq!(found.len(), 1);
+        let folders: Vec<_> = found[0].1.plan_files().unwrap().iter().map(|set| set.folder.clone()).collect();
+        assert_eq!(folders, [copies.join("site"), embedded]);
+        assert_eq!((found[0].1.risk, found[0].1.ticked), (Risk::Costs, false));
+    }
+
+    #[test]
+    fn sessions_saved_by_name_stay() {
+        let computer = Computer::new();
+        let profile = computer.chrome.0.join("Default");
+        old_fixture(&profile.join("Preferences"), b"{}");
+        old_fixture(&profile.join("Sessions").join("Session_133"), b"12");
+        old_fixture(&profile.join("Sessions").join("Tabs_133"), b"3");
+        old_fixture(&profile.join("Sessions").join("Urlaub.bin"), b"saved in Vivaldi");
+        let found = computer.search(&[]);
+        assert_eq!((found[0].1.bytes, found[0].1.count), (3, 2));
+    }
+
+    #[test]
+    fn firefox_profiles_come_from_the_ini_and_from_the_folder() {
+        let computer = Computer::new();
+        let (data, cache) = &computer.firefox;
+        let moved = computer.home.join("elsewhere");
+        let inside = if cfg!(windows) { data.join("Profiles") } else { data.clone() };
+        let relative = if cfg!(windows) { "Profiles/ab.default" } else { "ab.default" };
+        for profile in [&moved, &inside.join("ab.default"), &inside.join("cd.lost")] {
+            fs::create_dir_all(profile).unwrap();
+            write_fixture(&profile.join("prefs.js"), "");
+        }
+        fs::create_dir_all(inside.join("ef.empty")).unwrap();
+        let ini = format!(
+            "[Profile0]\nName=Haupt\nIsRelative=1\nPath={relative}\n\n[Profile1]\nName=Umzug\nIsRelative=0\nPath={}\n",
+            moved.display()
+        );
+        write_fixture(&data.join("profiles.ini"), &ini);
+        let cache = if cfg!(windows) { cache.join("Profiles") } else { cache.clone() };
+        old_fixture(&cache.join("ab.default").join("cache2").join("entries").join("A"), b"1");
+        old_fixture(&cache.join("cd.lost").join("thumbnails").join("B.png"), b"22");
+        old_fixture(&moved.join("cache2").join("entries").join("C"), b"333");
+        old_fixture(&moved.join("sessionstore-backups").join("recovery.jsonlz4"), b"4444");
+        old_fixture(&moved.join("logins.json"), b"passwords");
+
+        let found = computer.search(&[]);
+        let got: Vec<_> = found.iter().map(|(_, f)| (f.title.de.as_str(), f.bytes)).collect();
+        assert_eq!(found.len(), 4, "{got:?}");
+        for expected in [
+            ("Firefox (Haupt): Zwischenspeicher", 1),
+            ("Firefox (lost): Zwischenspeicher", 2),
+            ("Firefox (Umzug): Zwischenspeicher", 3),
+            ("Firefox (Umzug): Offene Tabs vom letzten Mal", 4),
+        ] {
+            assert!(got.contains(&expected), "{expected:?} in {got:?}");
         }
     }
 
     #[test]
-    fn firefox_on_windows_keeps_its_cache_under_local_app_data() {
-        let firefox = INSTALLS.iter().find(|i| i.brand == "firefox" && i.tag == "windows").unwrap();
-        assert!(matches!(firefox.data, Roaming(_)), "Profile unter %APPDATA%");
-        assert!(matches!(firefox.cache, Local(_)), "cache2 unter %LOCALAPPDATA%");
+    fn a_locked_history_is_still_reported_while_the_browser_runs() {
+        let computer = Computer::new();
+        let profile = computer.chrome.0.join("Default");
+        old_fixture(&profile.join("Preferences"), b"{}");
+        // A file nobody can read as a database is what a file held by the browser looks like
+        old_fixture(&profile.join("History"), &[7; 5000]);
+        assert!(computer.search(&[]).is_empty(), "damaged");
+        let found = computer.search(&["chrome"]);
+        assert_eq!(found.len(), 2, "history and downloads");
+        assert!(found.iter().all(|(_, f)| f.count == 0 && f.busy == ["chrome"]));
     }
 
     #[test]
-    fn a_history_is_counted_and_a_missing_table_counts_as_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("History");
-        let conn = Connection::open(&db).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT); INSERT INTO urls(url) VALUES ('a'), ('b');",
-        )
-        .unwrap();
-        drop(conn);
-        assert_eq!(count_rows(&db, "urls"), 2);
-        assert_eq!(count_rows(&db, "fehlt"), 0);
+    fn nothing_that_must_stay_is_ever_in_a_plan() {
+        let computer = Computer::new();
+        let precious = ["Bookmarks", "Login Data", "Login Data For Account", "Preferences", "Secure Preferences"];
+        let profile = computer.chrome.0.join("Default");
+        for name in precious {
+            old_fixture(&profile.join(name), b"{}");
+        }
+        for folder in ["Extensions", "Local Extension Settings", "Local Storage", "IndexedDB", "Sync Data"] {
+            old_fixture(&profile.join(folder).join("x"), b"x");
+        }
+        let firefox = computer.firefox.0.join("Profiles").join("ab.default");
+        for name in ["prefs.js", "logins.json", "key4.db", "autofill-profiles.json", "extensions.json"] {
+            old_fixture(&firefox.join(name), b"{}");
+        }
+        old_fixture(&firefox.join("storage").join("default").join("x"), b"x");
+        old_fixture(&firefox.join("bookmarkbackups").join("x"), b"x");
+        assert!(computer.search(&[]).is_empty());
+    }
+
+    /// `cargo test --release -p cleaner-core how_long -- --ignored --nocapture`. Only reads, and names nothing.
+    #[test]
+    #[ignore = "reads the real profiles of this computer, for measuring"]
+    fn how_long_the_search_takes() {
+        let keep = Keep { sites: vec!["example.com".into()] };
+        for round in 1..=3 {
+            let cx = Context::new();
+            let start = std::time::Instant::now();
+            let installs = profiles::installs(&cx);
+            let found_after = start.elapsed();
+            let jobs: Vec<_> = installs
+                .iter()
+                .filter(|install| !install.browser.cache_only)
+                .flat_map(|install| install.profiles.iter().map(move |profile| (install, profile)))
+                .flat_map(|(install, profile)| PER_PROFILE[..4].iter().map(move |kind| (*kind, install, profile)))
+                .collect();
+            par_map(&jobs, |(kind, install, profile)| build(&cx, *kind, install, Some(profile), &keep));
+            let counted_after = start.elapsed();
+            find(&cx, &keep, &|_| {});
+            println!(
+                "round {round}: {} profiles after {found_after:?}, rows counted after {counted_after:?}, with sizes {:?}",
+                installs.iter().map(|install| install.profiles.len()).sum::<usize>(),
+                start.elapsed() - counted_after
+            );
+        }
     }
 }

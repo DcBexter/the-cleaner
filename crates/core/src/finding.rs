@@ -168,14 +168,60 @@ pub enum Change {
     Unit { name: String, user: bool, on: bool },
 }
 
-/// Rows in an SQLite file of a browser. They are traces, so there is never a copy: one transaction, `secure_delete`,
-/// then the WAL is emptied.
+/// One SQLite file of a browser and what goes from it. They are traces, so there is never a copy: one transaction with
+/// `secure_delete`, then the WAL is emptied and the file shrinks. The search counts with the same [`Count`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Rows {
-    /// All rows of these tables, such as the history. A table that does not exist is skipped.
-    Clear { db: PathBuf, tables: Vec<&'static str> },
-    /// Only rows whose host is not on the list. The list keeps sites with their subdomains.
-    Unkept { db: PathBuf, table: &'static str, column: &'static str, keep: Vec<String> },
+pub(crate) struct Rows {
+    pub db: PathBuf,
+    pub count: Count,
+    /// All in one transaction, in this order
+    pub steps: Vec<Step>,
+    /// A small file beside it that tells the same, such as "Visited Links". Goes after the rows.
+    pub file: Option<PathBuf>,
+}
+
+/// What the user is told as the number of entries. The databases differ between browsers and versions: what needs a
+/// missing table or column (`table` or `table.column`) is left out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Count {
+    /// Several queries are added up: what they need, and a `SELECT COUNT…`
+    Of(&'static [(&'static str, &'static str)]),
+    /// The rows that all [`Step::Except`] take
+    Steps,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// A fixed statement: what it needs, and the SQL
+    Run(&'static str, &'static str),
+    /// Deletes the rows of a table except those `keep` protects by the text in `column`
+    Except {
+        table: &'static str,
+        column: &'static str,
+        partition: Option<&'static str>,
+        only: &'static str,
+        keep: Stay,
+    },
+}
+
+/// What protects a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Stay {
+    /// The cookie belongs to one of these sites
+    Sites(Vec<String>),
+    /// The page is bookmarked. The bookmarks are read right before deleting.
+    Bookmarked(Bookmarks),
+    /// Something is bookmarked on this host
+    BookmarkedHost(Bookmarks),
+}
+
+/// Where a browser keeps its bookmarks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Bookmarks {
+    /// The profile folder with `Bookmarks` and `AccountBookmarks`
+    Chromium(PathBuf),
+    /// `places.sqlite`
+    Firefox(PathBuf),
 }
 
 /// What `sweep` carries out. Nobody outside of this crate can build one.
@@ -185,7 +231,8 @@ pub(crate) enum Plan {
     /// One after the other, the first failure stops the rest.
     #[allow(dead_code, reason = "built by the areas regeln, system, programme and entwickler")]
     Command(Vec<Fixed>),
-    Rows(Rows),
+    /// One database after the other, the first is the one the user is told about.
+    Rows(Vec<Rows>),
     Changes(Vec<Change>),
 }
 

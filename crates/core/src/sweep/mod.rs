@@ -8,7 +8,7 @@ mod changes;
 mod command;
 pub(crate) mod files;
 pub(crate) mod registry;
-mod rows;
+pub(crate) mod rows;
 mod services;
 mod tasks;
 mod units;
@@ -16,7 +16,7 @@ mod units;
 pub(crate) use changes::{Before, undo};
 
 use crate::context;
-use crate::finding::{Area, Change, Done, Finding, Open, Plan, Report, Rows};
+use crate::finding::{Area, Change, Done, Finding, Open, Plan, Report};
 use crate::journal::{self, Entry, Journal};
 use crate::progress::Progress;
 use crate::text::{Text, t};
@@ -92,7 +92,7 @@ fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, pr
     match &finding.plan {
         Plan::Files(sets) => files::clean(sets, progress),
         Plan::Command(list) => command::run_all(list, finding.bytes, progress),
-        Plan::Rows(rows) => rows::clean(rows),
+        Plan::Rows(list) => rows::clean(list, progress),
         Plan::Changes(list) => {
             // Traces are never saved, a copy would be the same trace again.
             let save = finding.area != Area::Traces;
@@ -112,7 +112,7 @@ fn first_path(finding: &Finding) -> String {
     match &finding.plan {
         Plan::Files(sets) => sets.first().map(|set| set.folder.display().to_string()),
         Plan::Command(list) => list.first().map(|fixed| fixed.program.display().to_string()),
-        Plan::Rows(Rows::Clear { db, .. } | Rows::Unkept { db, .. }) => Some(db.display().to_string()),
+        Plan::Rows(list) => list.first().map(|rows| rows.db.display().to_string()),
         Plan::Changes(list) => list.first().map(|change| match change {
             Change::MoveFile { from, .. } => from.display().to_string(),
             Change::WriteText { path, .. } => path.display().to_string(),
@@ -127,4 +127,15 @@ fn first_path(finding: &Finding) -> String {
 /// A message of the system, the same in both languages.
 fn failed(error: &impl Display) -> Text {
     Text::same(error.to_string())
+}
+
+/// A test file that is a month old, otherwise the distance for temp folders would protect it. Here, because
+/// `tests/guard.rs` lets nobody else write.
+#[cfg(test)]
+pub(crate) fn old_fixture(path: &std::path::Path, bytes: &[u8]) {
+    use std::time::{Duration, SystemTime};
+    std::fs::create_dir_all(path.parent().expect("a folder")).expect("test folder");
+    std::fs::write(path, bytes).expect("test file");
+    let file = std::fs::File::options().write(true).open(path).expect("test file");
+    file.set_modified(SystemTime::now() - Duration::from_secs(30 * 24 * 60 * 60)).expect("test file");
 }

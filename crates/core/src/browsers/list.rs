@@ -1,0 +1,623 @@
+//! Which browsers there are and where they keep their data. Every place has a source; the shared ones are the constants
+//! below. A place that does not exist costs one question to the system, so rare browsers are in here as well: the
+//! winapp2 rules for all of them are switched off (`rules/winapp2/overrides.toml`).
+
+use Engine::{Chromium, Firefox};
+use Spot::*;
+
+/// Chromium-based browsers name only their own folder, the rest is the same everywhere. Linux splits data and cache.
+const CHROMIUM: &str = "https://chromium.googlesource.com/chromium/src/+/main/docs/user_data_dir.md";
+/// `GetUserDataDirectoryHome`, `AppendFromAppData`: `~/.mozilla`, since version 147 also `$XDG_CONFIG_HOME/mozilla`
+const MOZILLA: &str = "https://github.com/mozilla-firefox/firefox/blob/main/toolkit/xre/nsXREDirProvider.cpp";
+/// Folders of the browsers without public source, under Windows. The same list is built into this program.
+const WINAPP2: &str = "https://github.com/MoscaDotTo/Winapp2/blob/master/Non-CCleaner/Winapp2.ini";
+/// Folders and process names under Linux
+const PSD: &str = "https://github.com/graysky2/profile-sync-daemon/tree/master/common/browsers";
+/// Folders of Flatpak and Snap versions, one file per browser
+const BLEACHBIT: &str = "https://github.com/bleachbit/bleachbit/tree/master/cleaners";
+/// `--persist` in the manifests; without it a Flatpak has its own `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`:
+/// <https://docs.flatpak.org/en/latest/conventions.html#xdg-base-directories>
+const FLATHUB: &str = "https://github.com/flathub";
+/// `persist` and `--user-data-dir` in the manifests
+const SCOOP: &str = "https://github.com/ScoopInstaller/Extras/tree/master/bucket";
+/// Channels and `Brave-Origin`, for Linux; under Windows the names are the same
+const BRAVE: &str = "https://github.com/brave/brave-core/blob/master/chromium_src/chrome/common/chrome_paths_linux.cc";
+/// The folder in `~/.config` follows the usual pattern, but nobody documents it. Harmless if wrong: only a folder with a
+/// real profile inside counts.
+const UNCONFIRMED: &str = "Linux: assumed";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Engine {
+    Chromium,
+    Firefox,
+}
+
+/// A place where a browser keeps its profiles. For Chromium the "User Data" folder, for Firefox the one with
+/// `profiles.ini`. Paths are written with `/`.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Spot {
+    /// Windows: `%LOCALAPPDATA%`, data and cache together
+    Local(&'static str),
+    /// Windows: `%APPDATA%`, the cache at the same place in `%LOCALAPPDATA%`
+    Roaming(&'static str),
+    /// Windows: an app from the Store (package, path), its `%LOCALAPPDATA%` lies in the package
+    StoreLocal(&'static str, &'static str),
+    /// The same with `%APPDATA%`
+    StoreRoaming(&'static str, &'static str),
+    /// Windows: kept by Scoop beside the program, `~/scoop/persist`
+    Scoop(&'static str),
+    /// Windows: PortableApps, in the profile or on the system drive
+    Portable(&'static str),
+    /// Linux: `$XDG_CONFIG_HOME`, the cache at the same place in `$XDG_CACHE_HOME`
+    Config(&'static str),
+    /// Linux: below the profile folder, the cache in `$XDG_CACHE_HOME`
+    Home(&'static str, &'static str),
+    /// Linux: a Flatpak (app, path), like `Config`
+    Flatpak(&'static str, &'static str),
+    /// Linux: a Flatpak (app, data, cache), like `Home`
+    FlatpakHome(&'static str, &'static str, &'static str),
+    /// Linux: a Snap (data, cache), both below `~/snap`
+    Snap(&'static str, &'static str),
+}
+
+pub(super) struct Browser {
+    /// Part of the ID of every finding, never change it
+    pub id: &'static str,
+    pub name: &'static str,
+    pub engine: Engine,
+    /// Mail programs: their databases are not traces of surfing, only the cache goes
+    pub cache_only: bool,
+    /// Process names without `.exe`. Should one be wrong, the browser's own locks still protect its databases.
+    pub programs: &'static [&'static str],
+    pub spots: &'static [Spot],
+    #[allow(dead_code, reason = "the evidence, a test sees to it that nobody forgets it")]
+    pub sources: &'static [&'static str],
+}
+
+const fn browser(
+    id: &'static str,
+    name: &'static str,
+    engine: Engine,
+    programs: &'static [&'static str],
+    spots: &'static [Spot],
+    sources: &'static [&'static str],
+) -> Browser {
+    Browser { id, name, engine, cache_only: false, programs, spots, sources }
+}
+
+const fn mail(browser: Browser) -> Browser {
+    Browser { cache_only: true, ..browser }
+}
+
+pub(super) const BROWSERS: &[Browser] = &[
+    // Chromium family
+    browser(
+        "chrome",
+        "Google Chrome",
+        Chromium,
+        &["chrome"],
+        &[
+            Local("Google/Chrome/User Data"),
+            Portable("GoogleChromePortable/Data/profile"),
+            Config("google-chrome"),
+            Flatpak("com.google.Chrome", "google-chrome"),
+            Snap("google-chrome/current/.config/google-chrome", "google-chrome/current/.cache/google-chrome"),
+        ],
+        &[CHROMIUM, FLATHUB, "https://portableapps.com/node/64129"],
+    ),
+    browser(
+        "chrome-beta",
+        "Google Chrome Beta",
+        Chromium,
+        &["chrome"],
+        &[Local("Google/Chrome Beta/User Data"), Config("google-chrome-beta")],
+        &[CHROMIUM],
+    ),
+    browser(
+        "chrome-dev",
+        "Google Chrome Dev",
+        Chromium,
+        &["chrome"],
+        &[
+            Local("Google/Chrome Dev/User Data"),
+            Config("google-chrome-unstable"),
+            Flatpak("com.google.ChromeDev", "google-chrome-unstable"),
+            Flatpak("com.google.ChromeDev", "google-chrome"),
+        ],
+        &[CHROMIUM, BLEACHBIT],
+    ),
+    browser(
+        "chrome-canary",
+        "Google Chrome Canary",
+        Chromium,
+        &["chrome"],
+        &[Local("Google/Chrome SxS/User Data"), Config("google-chrome-canary")],
+        &[CHROMIUM],
+    ),
+    browser(
+        "chrome-testing",
+        "Google Chrome for Testing",
+        Chromium,
+        &["chrome"],
+        &[Local("Google/Chrome for Testing/User Data"), Config("google-chrome-for-testing")],
+        &[CHROMIUM],
+    ),
+    browser(
+        "chromium",
+        "Chromium",
+        Chromium,
+        // Ubuntu's Snap and Windows call it "chrome", Fedora "chromium-browser"
+        &["chromium", "chromium-browser", "chrome"],
+        &[
+            Local("Chromium/User Data"),
+            Scoop("chromium/User Data"),
+            Scoop("ungoogled-chromium/User Data"),
+            Config("chromium"),
+            Flatpak("org.chromium.Chromium", "chromium"),
+            Flatpak("io.github.ungoogled_software.ungoogled_chromium", "chromium"),
+            Snap("chromium/common/chromium", "chromium/common/.cache/chromium"),
+        ],
+        &[
+            CHROMIUM,
+            FLATHUB,
+            SCOOP,
+            PSD,
+            "https://git.launchpad.net/~chromium-team/chromium-browser/+git/snap-from-source",
+        ],
+    ),
+    browser(
+        "edge",
+        "Microsoft Edge",
+        Chromium,
+        &["msedge"],
+        &[Local("Microsoft/Edge/User Data"), Config("microsoft-edge"), Flatpak("com.microsoft.Edge", "microsoft-edge")],
+        &["https://learn.microsoft.com/en-us/deployedge/edge-learnmore-create-user-directory-vars", FLATHUB, BLEACHBIT],
+    ),
+    browser(
+        "edge-beta",
+        "Microsoft Edge Beta",
+        Chromium,
+        &["msedge"],
+        &[Local("Microsoft/Edge Beta/User Data"), Config("microsoft-edge-beta")],
+        &[WINAPP2, BLEACHBIT],
+    ),
+    browser(
+        "edge-dev",
+        "Microsoft Edge Dev",
+        Chromium,
+        &["msedge"],
+        &[
+            Local("Microsoft/Edge Dev/User Data"),
+            Config("microsoft-edge-dev"),
+            Flatpak("com.microsoft.EdgeDev", "microsoft-edge-dev"),
+        ],
+        &[WINAPP2, FLATHUB, UNCONFIRMED],
+    ),
+    browser(
+        "edge-canary",
+        "Microsoft Edge Canary",
+        Chromium,
+        &["msedge"],
+        &[Local("Microsoft/Edge SxS/User Data"), Config("microsoft-edge-canary")],
+        &[WINAPP2, UNCONFIRMED],
+    ),
+    browser(
+        "brave",
+        "Brave",
+        Chromium,
+        &["brave"],
+        &[
+            Local("BraveSoftware/Brave-Browser/User Data"),
+            Scoop("brave/User Data"),
+            Config("BraveSoftware/Brave-Browser"),
+            Flatpak("com.brave.Browser", "BraveSoftware/Brave-Browser"),
+            Snap(
+                "brave/current/.config/BraveSoftware/Brave-Browser",
+                "brave/current/.cache/BraveSoftware/Brave-Browser",
+            ),
+        ],
+        &[BRAVE, BLEACHBIT, FLATHUB, SCOOP],
+    ),
+    browser(
+        "brave-beta",
+        "Brave Beta",
+        Chromium,
+        &["brave"],
+        &[Local("BraveSoftware/Brave-Browser-Beta/User Data"), Config("BraveSoftware/Brave-Browser-Beta")],
+        &[BRAVE],
+    ),
+    browser(
+        "brave-nightly",
+        "Brave Nightly",
+        Chromium,
+        &["brave"],
+        &[Local("BraveSoftware/Brave-Browser-Nightly/User Data"), Config("BraveSoftware/Brave-Browser-Nightly")],
+        &[BRAVE],
+    ),
+    browser(
+        "brave-origin",
+        "Brave Origin",
+        Chromium,
+        &["brave"],
+        &[Local("BraveSoftware/Brave-Origin/User Data"), Config("BraveSoftware/Brave-Origin")],
+        &[BRAVE, WINAPP2],
+    ),
+    browser(
+        "vivaldi",
+        "Vivaldi",
+        Chromium,
+        &["vivaldi", "vivaldi-bin"],
+        &[
+            Local("Vivaldi/User Data"),
+            Scoop("vivaldi/User Data"),
+            Config("vivaldi"),
+            Flatpak("com.vivaldi.Vivaldi", "vivaldi"),
+            Snap("vivaldi/current/.config/vivaldi", "vivaldi/current/.cache/vivaldi"),
+        ],
+        &[WINAPP2, PSD, BLEACHBIT, FLATHUB, SCOOP],
+    ),
+    browser("vivaldi-snapshot", "Vivaldi Snapshot", Chromium, &["vivaldi-bin"], &[Config("vivaldi-snapshot")], &[PSD]),
+    browser(
+        "opera",
+        "Opera",
+        Chromium,
+        &["opera"],
+        &[
+            Roaming("Opera Software/Opera Stable"),
+            Scoop("opera/profile"),
+            Config("opera"),
+            Flatpak("com.opera.Opera", "opera"),
+            Snap("opera/current/.config/opera", "opera/current/.cache/opera"),
+        ],
+        &["https://forums.opera.com/post/362944", PSD, BLEACHBIT, FLATHUB, SCOOP],
+    ),
+    browser(
+        "opera-gx",
+        "Opera GX",
+        Chromium,
+        &["opera"],
+        &[Roaming("Opera Software/Opera GX Stable"), Config("opera-gx"), Flatpak("com.opera.opera-gx", "opera-gx")],
+        &["https://forums.opera.com/post/365934", WINAPP2, FLATHUB, UNCONFIRMED],
+    ),
+    browser("opera-air", "Opera Air", Chromium, &["opera"], &[Roaming("Opera Software/Opera Air Stable")], &[WINAPP2]),
+    browser(
+        "opera-beta",
+        "Opera Beta",
+        Chromium,
+        &["opera", "opera-beta"],
+        &[Roaming("Opera Software/Opera Next"), Config("opera-beta")],
+        &[WINAPP2, PSD],
+    ),
+    browser(
+        "opera-developer",
+        "Opera Developer",
+        Chromium,
+        &["opera", "opera-developer"],
+        &[Roaming("Opera Software/Opera Developer"), Config("opera-developer")],
+        &[WINAPP2, PSD],
+    ),
+    browser(
+        "yandex",
+        "Yandex Browser",
+        Chromium,
+        &["browser", "yandex_browser"],
+        &[
+            Local("Yandex/YandexBrowser/User Data"),
+            Config("yandex-browser"),
+            Flatpak("ru.yandex.Browser", "yandex-browser"),
+        ],
+        &[WINAPP2, FLATHUB, UNCONFIRMED],
+    ),
+    browser(
+        "thorium",
+        "Thorium",
+        Chromium,
+        &["thorium"],
+        &[Local("Thorium/User Data"), Scoop("thorium/USER_DATA"), Config("thorium")],
+        &[WINAPP2, SCOOP, UNCONFIRMED],
+    ),
+    browser(
+        "helium",
+        "Helium",
+        Chromium,
+        &["helium", "chrome"],
+        &[Local("imput/Helium/User Data"), Scoop("helium/User Data"), Config("net.imput.helium")],
+        &[WINAPP2, SCOOP, UNCONFIRMED],
+    ),
+    browser(
+        "arc",
+        "Arc",
+        Chromium,
+        &["arc"],
+        &[StoreLocal("TheBrowserCompany.Arc_ttt1ap7aakyb4", "Arc/User Data")],
+        &[WINAPP2],
+    ),
+    browser("comet", "Comet", Chromium, &["comet"], &[Local("Perplexity/Comet/User Data")], &[WINAPP2]),
+    browser(
+        "iridium",
+        "Iridium",
+        Chromium,
+        &["iridium"],
+        &[Local("Iridium/User Data"), Config("iridium")],
+        &[WINAPP2, UNCONFIRMED],
+    ),
+    browser(
+        "cromite",
+        "Cromite",
+        Chromium,
+        &["chrome"],
+        &[Local("Cromite/User Data"), Scoop("cromite/User Data")],
+        &[WINAPP2, SCOOP],
+    ),
+    browser(
+        "supermium",
+        "Supermium",
+        Chromium,
+        &["chrome", "supermium"],
+        &[Local("Supermium/User Data"), Scoop("supermium/User Data")],
+        &[WINAPP2, SCOOP],
+    ),
+    browser("whale", "Naver Whale", Chromium, &["whale"], &[Local("Naver/Naver Whale/User Data")], &[WINAPP2]),
+    browser(
+        "samsung",
+        "Samsung Internet",
+        Chromium,
+        &["samsunginternet"],
+        &[Local("Samsung/Internet/User Data")],
+        &[WINAPP2],
+    ),
+    browser("maxthon", "Maxthon", Chromium, &["maxthon"], &[Local("Maxthon/User Data")], &[WINAPP2]),
+    browser("coccoc", "Cốc Cốc", Chromium, &["browser"], &[Local("CocCoc/Browser/User Data")], &[WINAPP2]),
+    browser("cent", "Cent Browser", Chromium, &["chrome"], &[Local("CentBrowser/User Data")], &[WINAPP2]),
+    browser("dragon", "Comodo Dragon", Chromium, &["dragon"], &[Local("Comodo/Dragon/User Data")], &[WINAPP2]),
+    browser(
+        "epic",
+        "Epic Privacy Browser",
+        Chromium,
+        &["epic"],
+        &[Local("Epic Privacy Browser/User Data")],
+        &[WINAPP2],
+    ),
+    browser("slimjet", "Slimjet", Chromium, &["slimjet"], &[Local("Slimjet/User Data")], &[WINAPP2]),
+    browser(
+        "ecosia",
+        "Ecosia Browser",
+        Chromium,
+        &["ecosiabrowser", "ecosia"],
+        &[Local("EcosiaBrowser/User Data")],
+        &[WINAPP2],
+    ),
+    browser(
+        "avast",
+        "Avast Secure Browser",
+        Chromium,
+        &["avastbrowser"],
+        &[Local("Avast Software/Browser/User Data")],
+        &[WINAPP2],
+    ),
+    browser("avg", "AVG Secure Browser", Chromium, &["avgbrowser"], &[Local("AVG/Browser/User Data")], &[WINAPP2]),
+    browser("avira", "Avira Secure Browser", Chromium, &["avira"], &[Local("Avira/Browser/User Data")], &[WINAPP2]),
+    browser(
+        "norton",
+        "Norton Secure Browser",
+        Chromium,
+        &["nortonbrowser"],
+        &[Local("Norton/Browser/User Data")],
+        &[WINAPP2],
+    ),
+    browser("norton-neo", "Norton Neo", Chromium, &["neo"], &[Local("NEO/User Data")], &[WINAPP2]),
+    browser(
+        "ccleaner",
+        "CCleaner Browser",
+        Chromium,
+        &["ccleanerbrowser"],
+        &[Local("CCleaner Browser/User Data")],
+        &[WINAPP2],
+    ),
+    browser("aol", "AOL Shield", Chromium, &["aolshield"], &[Local("AOL/AOL Shield/User Data")], &[WINAPP2]),
+    browser(
+        "browseros",
+        "BrowserOS",
+        Chromium,
+        &["browseros", "chrome"],
+        &[Local("BrowserOS/BrowserOS/User Data")],
+        &[WINAPP2],
+    ),
+    browser(
+        "genspark",
+        "Genspark Browser",
+        Chromium,
+        &["genspark", "gensparkbrowser"],
+        &[Local("GensparkSoftware/Genspark-Browser/User Data")],
+        &[WINAPP2],
+    ),
+    browser(
+        "ghost",
+        "Ghost Browser",
+        Chromium,
+        &["ghost", "ghostbrowser"],
+        &[Local("GhostBrowser/User Data")],
+        &[WINAPP2],
+    ),
+    browser("jatter", "Jatter", Chromium, &["jatter"], &[Local("Jatter/Jatter/User Data")], &[WINAPP2]),
+    browser("shift", "Shift", Chromium, &["shift"], &[Local("Shift/User Data")], &[WINAPP2]),
+    browser("sigma", "Sigma", Chromium, &["sigma"], &[Local("Sigma/User Data")], &[WINAPP2]),
+    browser("ulaa", "Ulaa", Chromium, &["ulaa"], &[Local("Zoho/Ulaa/User Data")], &[WINAPP2]),
+    browser("uc", "UC Browser", Chromium, &["ucbrowser"], &[Local("UC/User Data")], &[WINAPP2]),
+    browser("wavebox", "Wavebox", Chromium, &["wavebox", "waveboxapp"], &[Local("Waveboxapp/User Data")], &[WINAPP2]),
+    browser("qq", "QQ Browser", Chromium, &["qqbrowser"], &[Local("Tencent/QQBrowser/User Data")], &[WINAPP2]),
+    browser("360", "360 Secure Browser", Chromium, &["360se", "360se6"], &[Roaming("360se6/User Data")], &[WINAPP2]),
+    browser("1browser", "1Browser", Chromium, &["1browser"], &[Local("1browser/1browser/User Data")], &[WINAPP2]),
+    browser(
+        "sleipnir",
+        "Sleipnir",
+        Chromium,
+        &["sleipnir"],
+        &[Roaming("Fenrir Inc/Sleipnir5/setting/modules/ChromiumViewer")],
+        &[WINAPP2],
+    ),
+    // Firefox family
+    browser(
+        "firefox",
+        "Firefox",
+        Firefox,
+        &["firefox", "firefox-bin", "firefox-esr"],
+        &[
+            Roaming("Mozilla/Firefox"),
+            StoreRoaming("Mozilla.Firefox_n80bbvh6b1yt2", "Mozilla/Firefox"),
+            Scoop("firefox/profile"),
+            Scoop("firefox-esr/profile"),
+            Portable("FirefoxPortable/Data/profile"),
+            Home(".mozilla/firefox", "mozilla/firefox"),
+            Config("mozilla/firefox"),
+            FlatpakHome("org.mozilla.firefox", ".mozilla/firefox", "mozilla/firefox"),
+            Flatpak("org.mozilla.firefox", "mozilla/firefox"),
+            Snap("firefox/common/.mozilla/firefox", "firefox/common/.cache/mozilla/firefox"),
+        ],
+        &[
+            MOZILLA,
+            WINAPP2,
+            FLATHUB,
+            SCOOP,
+            "https://github.com/canonical/firefox-snap/blob/stable/snapcraft.yaml",
+            "https://portableapps.com/node/68078",
+        ],
+    ),
+    browser(
+        "librewolf",
+        "LibreWolf",
+        Firefox,
+        &["librewolf"],
+        &[
+            Roaming("librewolf"),
+            StoreRoaming("31856maltejur.LibreWolf_ssmwz6s360tct", "librewolf"),
+            Scoop("librewolf"),
+            Home(".librewolf", "librewolf"),
+            Config("librewolf/librewolf"),
+            FlatpakHome("io.gitlab.librewolf-community", ".librewolf", "librewolf"),
+            Flatpak("io.gitlab.librewolf-community", "librewolf/librewolf"),
+        ],
+        &[WINAPP2, BLEACHBIT, FLATHUB, SCOOP],
+    ),
+    browser(
+        "waterfox",
+        "Waterfox",
+        Firefox,
+        &["waterfox", "waterfox-bin"],
+        &[
+            Roaming("Waterfox"),
+            Scoop("waterfox/profile"),
+            Home(".waterfox", "waterfox"),
+            FlatpakHome("net.waterfox.waterfox", ".waterfox", "waterfox"),
+        ],
+        &[WINAPP2, BLEACHBIT, FLATHUB, SCOOP],
+    ),
+    browser(
+        "zen",
+        "Zen",
+        Firefox,
+        &["zen", "zen-bin"],
+        &[
+            Roaming("zen"),
+            Scoop("zen-browser/profile"),
+            Home(".zen", "zen"),
+            Config("zen"),
+            FlatpakHome("app.zen_browser.zen", ".zen", "zen"),
+            Flatpak("app.zen_browser.zen", "zen"),
+            Snap("zen/common/.zen", "zen/common/.cache/zen"),
+        ],
+        &[
+            WINAPP2,
+            BLEACHBIT,
+            FLATHUB,
+            SCOOP,
+            // ~/.config/zen since 1.18.6b
+            "https://newreleases.io/project/github/zen-browser/desktop/release/1.18.6b",
+        ],
+    ),
+    browser(
+        "floorp",
+        "Floorp",
+        Firefox,
+        &["floorp", "floorp-bin"],
+        &[
+            Roaming("Floorp"),
+            Scoop("floorp/data"),
+            Home(".floorp", "floorp"),
+            FlatpakHome("one.ablaze.floorp", ".floorp", "floorp"),
+        ],
+        &[WINAPP2, FLATHUB, SCOOP],
+    ),
+    browser(
+        "firedragon",
+        "FireDragon",
+        Firefox,
+        &["firedragon"],
+        &[Home(".firedragon", "firedragon"), FlatpakHome("org.garudalinux.firedragon", ".firedragon", "firedragon")],
+        &["https://github.com/flathub/org.garudalinux.firedragon"],
+    ),
+    browser(
+        "mullvad",
+        "Mullvad Browser",
+        Firefox,
+        &["mullvadbrowser", "mullvadbrowser.real"],
+        &[
+            Roaming("Mullvad/MullvadBrowser"),
+            Home(".mullvad/mullvadbrowser", "mullvad/mullvadbrowser"),
+            FlatpakHome("net.mullvad.MullvadBrowser", ".mullvad/mullvadbrowser", "mullvad/mullvadbrowser"),
+        ],
+        &[WINAPP2, "https://github.com/flathub/net.mullvad.MullvadBrowser"],
+    ),
+    browser(
+        "icecat",
+        "GNU IceCat",
+        Firefox,
+        &["icecat"],
+        &[Roaming("Mozilla/icecat"), Home(".mozilla/icecat", "mozilla/icecat")],
+        &[WINAPP2, PSD],
+    ),
+    browser(
+        "seamonkey",
+        "SeaMonkey",
+        Firefox,
+        &["seamonkey"],
+        &[Roaming("Mozilla/SeaMonkey"), Home(".mozilla/seamonkey", "mozilla/seamonkey")],
+        &[WINAPP2, PSD],
+    ),
+    browser(
+        "palemoon",
+        "Pale Moon",
+        Firefox,
+        &["palemoon"],
+        &[
+            Roaming("Moonchild Productions/Pale Moon"),
+            Home(".moonchild productions/pale moon", "moonchild productions/pale moon"),
+        ],
+        &[WINAPP2, PSD],
+    ),
+    browser("basilisk", "Basilisk", Firefox, &["basilisk"], &[Roaming("Basilisk-Dev/Basilisk")], &[WINAPP2]),
+    browser("mercury", "Mercury", Firefox, &["mercury"], &[Roaming("mercury")], &[WINAPP2]),
+    browser("midori", "Midori", Firefox, &["midori"], &[Roaming("Midori")], &[WINAPP2]),
+    browser("mypal", "Mypal", Firefox, &["mypal"], &[Roaming("Mypal68")], &[WINAPP2]),
+    browser("artis", "ArtisBrowser", Firefox, &["artisbrowser"], &[Roaming("ArtistScope/ArtisBrowser")], &[WINAPP2]),
+    mail(browser(
+        "thunderbird",
+        "Thunderbird",
+        Firefox,
+        // Betterbird uses the same folder
+        &["thunderbird", "thunderbird-bin", "betterbird"],
+        &[
+            Roaming("Thunderbird"),
+            StoreRoaming("MozillaThunderbird.MozillaThunderbirdRelease_h5892qc0xkpca", "Thunderbird"),
+            StoreRoaming("MozillaThunderbird.MZLA_h5892qc0xkpca", "Thunderbird"),
+            StoreRoaming("MozillaThunderbird.ThunderbirdBeta_h5892qc0xkpca", "Thunderbird"),
+            Scoop("thunderbird/profile"),
+            Home(".thunderbird", "thunderbird"),
+            Config("thunderbird"),
+            FlatpakHome("org.mozilla.Thunderbird", ".thunderbird", "thunderbird"),
+            FlatpakHome("eu.betterbird.Betterbird", ".thunderbird", "thunderbird"),
+            Snap("thunderbird/common/.thunderbird", "thunderbird/common/.cache/thunderbird"),
+        ],
+        &[MOZILLA, WINAPP2, FLATHUB, SCOOP, "https://github.com/ubuntu/thunderbird/blob/stable/snapcraft.yaml"],
+    )),
+];
