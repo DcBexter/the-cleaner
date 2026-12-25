@@ -204,7 +204,7 @@ pub struct App {
     clock: Clock,
     set: Settings,
     look: Look,
-    /// `None` with sample data: then nothing is saved.
+    /// `None` with sample data and when the file cannot be read: then nothing is saved, see [`saver`].
     saver: Option<Saver>,
     /// The settings were damaged, so the next change starts a new file. It gets what counts here and not the defaults,
     /// which would load from the internet although the old file may have forbidden it.
@@ -247,30 +247,34 @@ fn sites_lost() -> &'static str {
 
 /// What to say when the settings cannot be loaded.
 fn problem_text(problem: &Problem, file: &Path) -> String {
-    let sites = format!(
-        "{}\n{}",
-        sites_lost(),
-        t(
-            "Neue Regeln und Updates lädt das Programm bis dahin nicht von selbst.",
-            "Until then the program does not load new rules and updates by itself.",
-        )
-    );
+    let sites = sites_lost();
     match problem {
         Problem::Damaged { kept } => format!(
-            "{} {}\n{sites}",
+            "{} {}\n{sites}\n{}",
             t(
                 "Die Einstellungen waren beschädigt, das Programm beginnt mit neuen. Die alten liegen jetzt in",
                 "The settings were damaged, the program starts with new ones. The old ones are now in",
             ),
-            kept.display()
+            kept.display(),
+            // the new file says so as well, see `App::change`
+            t(
+                "Neue Regeln und Updates lädt das Programm nicht mehr von selbst, bis Sie es in den Einstellungen \
+                wieder einschalten.",
+                "The program no longer loads new rules and updates by itself until you switch that on again in the \
+                settings.",
+            )
         ),
         Problem::Unreadable(error) => format!(
-            "{}\n{sites}\n{}\n{}\n{error}",
+            "{}\n{sites}\n{}\n{}\n{}\n{error}",
             t(
                 "Die Einstellungen ließen sich nicht lesen. Die Datei bleibt unverändert, und Änderungen werden erst \
                 wieder gespeichert, wenn sie sich beim Start lesen lässt.",
                 "The settings could not be read. The file stays as it is, and changes are only saved again once it can \
                 be read at start.",
+            ),
+            t(
+                "Neue Regeln und Updates lädt das Programm bis dahin nicht von selbst.",
+                "Until then the program does not load new rules and updates by itself.",
             ),
             t(
                 "Meist hilft es, andere Programme zu schließen oder die Rechte der Datei zu prüfen und das Programm \
@@ -311,6 +315,13 @@ fn opened(settings: Result<Settings, Problem>) -> (Settings, Look, Option<Proble
             (set, look, Some(problem))
         }
     }
+}
+
+/// Who writes the changes into the file. Nobody when it could not be read: a moment later it may be readable again, and
+/// a change would then put what we go on with in the place of what it says.
+fn saver(ctx: &egui::Context, file: &Path, problem: Option<&Problem>) -> Option<Saver> {
+    let known = !file.as_os_str().is_empty() && !matches!(problem, Some(Problem::Unreadable(_)));
+    known.then(|| Saver::new(ctx, file.to_owned()))
 }
 
 impl App {
@@ -358,9 +369,7 @@ impl App {
         } else if !demo {
             app.updater.start(ctx, &app.look.update);
         }
-        if !app.file.as_os_str().is_empty() {
-            app.saver = Some(Saver::new(ctx, app.file.clone()));
-        }
+        app.saver = saver(ctx, &app.file, problem.as_ref());
         if !app.start.language.is_empty() {
             app.look.language.clone_from(&app.start.language);
         }
@@ -457,8 +466,9 @@ impl App {
         if let Some(error) = self.saver.as_ref().and_then(|saver| saver.errors.try_iter().last()) {
             self.dialog = Some(Note::plain(Tab::Settings.name(), save_text(&error, &self.file)));
         }
-        if self.clean.collect(&self.set) && !self.start.demo {
-            // never before the first picture and never while the search needs the drive
+        if self.clean.collect(&self.set) && !self.start.demo && self.options.fetching.is_none() {
+            // never before the first picture and never while the search needs the drive; whoever is loading them by hand
+            // right now waits for that answer
             let wanted = self.set.update_rules;
             self.options.fetching = Some(Stream::once(ctx, move |_| fetch::rules_if_due(&PROGRAM, wanted)));
         }

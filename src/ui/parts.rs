@@ -251,14 +251,18 @@ pub fn list(
     mut row: impl FnMut(&mut Ui, usize, Rect, &Response, &Pal),
 ) -> Did {
     let mut did = Did::default();
-    let (id, offset_id) = (Id::unique(("row", name)), Id::unique(("offset", name)));
+    let of_list = |what: &str| Id::unique((what, name));
+    let (id, offset_id, stop_id) = (of_list("row"), of_list("offset"), of_list("stop"));
     let high = ui.available_height();
     let page = ((high / ROW) as usize).max(2) - 1;
     let mut current = current.filter(|&at| at < rows);
     let mut reveal = reveal;
-    // a row that is current but out of sight has lost its focus, the first one takes over then
-    let stop = current.or((rows > 0).then_some(0));
-    if let Some(at) = stop.filter(|&at| ui.memory(|memory| memory.has_focus(id.with(at)))) {
+    // the row that was the stop in the last picture, and whether it was the current one
+    let last = ui.data(|data| data.get_temp::<(usize, bool)>(stop_id));
+    let mut focused = None;
+    if let Some((was, was_current)) = last.filter(|(at, _)| rows > 0 && ui.memory(|m| m.has_focus(id.with(at)))) {
+        // Rows may have come in above it or changed their places. The keyboard stays with what is current.
+        let at = current.filter(|_| was_current || reveal).unwrap_or(was).min(rows - 1);
         let next = ui.input_mut(|input| {
             let mut hit = |key| input.consume_key(Modifiers::NONE, key);
             did.space = hit(Key::Space);
@@ -278,25 +282,36 @@ pub fn list(
                 None
             }
         });
-        if did.space && current.is_none() {
+        if did.space && current != Some(at) {
             did.moved = Some(at);
         }
         if let Some(next) = next.map(|next| next.min(rows - 1)) {
-            ui.memory_mut(|memory| memory.request_focus(id.with(next)));
             (did.moved, current, reveal) = (Some(next), Some(next), true);
         }
+        let at = did.moved.unwrap_or(at);
+        if at != was {
+            ui.memory_mut(|memory| memory.request_focus(id.with(at)));
+            reveal = true;
+        }
+        focused = Some(at);
     }
 
     ui.spacing_mut().item_spacing.y = 0.0;
     let mut area = egui::ScrollArea::vertical().id_salt(name).auto_shrink([false, false]);
     let offset = ui.data(|data| data.get_temp::<f32>(offset_id)).unwrap_or(0.0);
-    if let Some(y) = current.filter(|_| reveal).and_then(|at| offset_for(at, offset, high)) {
+    if let Some(y) = focused.or(current).filter(|_| reveal).and_then(|at| offset_for(at, offset, high)) {
         area = area.vertical_scroll_offset(y);
     }
-    let stop = current.or((rows > 0).then_some(0));
+    let mut stop = None;
     let seen = area.show_rows(ui, ROW, rows, |ui, range| {
         // room for the scroll bar
         let width = ui.available_width() - step::M;
+        // What is out of sight is not drawn and cannot be reached with the Tab key, the first row in sight takes over
+        // then. Some rows are drawn that nobody sees.
+        let (top, sight) = (ui.cursor().top(), ui.clip_rect().y_range());
+        let in_sight = |at: &usize| sight.contains(top + ((at - range.start) as f32 + 0.5) * ROW);
+        let drawn = |at: Option<usize>| at.filter(|at| range.contains(at));
+        stop = drawn(focused).or(drawn(current).filter(in_sight)).or_else(|| range.clone().find(in_sight));
         for at in range {
             let (rect, _) = ui.allocate_exact_size(vec2(width, ROW), Sense::hover());
             let sense = if Some(at) == stop { Sense::click() } else { Sense::CLICK };
@@ -320,7 +335,12 @@ pub fn list(
             row(ui, at, rect, &r, p);
         }
     });
-    ui.data_mut(|data| data.insert_temp(offset_id, seen.state.clamped_offset().y));
+    ui.data_mut(|data| {
+        data.insert_temp(offset_id, seen.state.clamped_offset().y);
+        if let Some(at) = did.moved.or(stop) {
+            data.insert_temp(stop_id, (at, did.moved.or(current) == Some(at)));
+        }
+    });
     did.hovered = ui.rect_contains_pointer(seen.inner_rect);
     did
 }
@@ -454,12 +474,6 @@ pub fn empty(ui: &mut Ui, sign: &str, color: Color32, head: &str, below: &str) {
         ui.label(title(head, 17.0));
         ui.label(weak(ui, below));
     });
-}
-
-/// Enter in a dialog, unless the keyboard is on a button: then Enter presses that one.
-pub fn enter(ctx: &egui::Context) -> bool {
-    ctx.memory(|memory| memory.focused()).is_none()
-        && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter))
 }
 
 #[cfg(test)]

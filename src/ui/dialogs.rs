@@ -32,7 +32,7 @@ pub struct Ask {
     /// Which of them are listed. The rest is harmless and only counted in `lead`.
     listed: Vec<usize>,
     yes: &'static str,
-    /// Something is lost for good, so Enter does not say yes.
+    /// Something is lost for good. Then the dialog opens on "Cancel", and Enter does not say yes.
     danger: bool,
     doing: Option<Doing>,
 }
@@ -136,11 +136,7 @@ impl Ask {
                 (yes.inner, no)
             })
         });
-        let (mut yes, mut no) = answer.inner;
-        if answer.is_top_modal && parts::enter(ctx) {
-            // Enter never says yes to what is lost for good
-            if self.danger { no = true } else { yes = !self.picked().is_empty() }
-        }
+        let (yes, no) = answer.inner;
         if yes {
             let act = self.doing.take().map(|doing| Act::Start(doing, self.picked()));
             return (true, act);
@@ -251,11 +247,10 @@ impl Note {
             })
         });
         let (more, ok) = answer.inner;
-        let enter = answer.is_top_modal && parts::enter(ctx);
         if more {
             return (true, self.more.take().map(|(_, act)| act));
         }
-        (ok || enter || answer.should_close(), None)
+        (ok || answer.should_close(), None)
     }
 }
 
@@ -278,8 +273,7 @@ impl Dialog {
                     })
                 });
                 let (yes, no) = answer.inner;
-                let enter = answer.is_top_modal && parts::enter(ctx);
-                (yes || no || enter || answer.should_close(), yes.then_some(Act::Clear { admin: *admin }))
+                (yes || no || answer.should_close(), yes.then_some(Act::Clear { admin: *admin }))
             }
             Self::Rules { query } => {
                 let head = t("Regeln für diesen Computer", "Rules for this computer");
