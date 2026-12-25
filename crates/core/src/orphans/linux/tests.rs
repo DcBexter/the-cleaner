@@ -24,10 +24,16 @@ struct Linux {
 impl Linux {
     /// Debian with systemd. dpkg knows only itself.
     fn new() -> Self {
-        Self::with(&[])
+        let linux = Self::bare(&[]);
+        fs::create_dir_all(linux.at("/run/systemd/system")).unwrap();
+        for program in ["/usr/bin/app", "/usr/bin/dpkg-query", "/usr/bin/env", "/usr/bin/flatpak", "/usr/bin/snap"] {
+            linux.file(program, "");
+        }
+        linux
     }
 
-    fn with(vars: &[(&str, &str)]) -> Self {
+    /// Nothing but a home folder.
+    fn bare(vars: &[(&str, &str)]) -> Self {
         let mut all = vec![("HOME", "/home/me"), ("PATH", "/usr/bin:/home/me/.local/bin")];
         let empty = ["container", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_DATA_DIRS", "ZDOTDIR"];
         all.extend(empty.iter().chain(&["FLATPAK_USER_DIR", "FLATPAK_SYSTEM_DIR"]).map(|name| (*name, "")));
@@ -38,12 +44,7 @@ impl Linux {
             answers: vec![("/usr/bin/dpkg-query", "dpkg: /usr/bin/dpkg-query\n".into())],
             calls: Mutex::default(),
         };
-        for folder in ["/run/systemd/system", "/home/me", "/etc", "/opt"] {
-            fs::create_dir_all(linux.at(folder)).unwrap();
-        }
-        for program in ["/usr/bin/app", "/usr/bin/dpkg-query", "/usr/bin/env", "/usr/bin/flatpak", "/usr/bin/snap"] {
-            linux.file(program, "");
-        }
+        fs::create_dir_all(linux.at("/home/me")).unwrap();
         linux
     }
 
@@ -141,7 +142,7 @@ fn a_system_that_is_empty_or_not_ours_has_no_orphans() {
         linux.file(mark, text);
         assert!(linux.find().is_empty(), "{mark}");
     }
-    let linux = Linux::with(&[("container", "podman")]);
+    let linux = Linux::bare(&[("container", "podman")]);
     linux.file("/home/me/.local/share/applications/old.desktop", &starter("/opt/old/app", ""));
     assert!(linux.find().is_empty());
 }
@@ -196,7 +197,8 @@ fn units_without_a_program_are_found() {
     assert_eq!(linux.names("orphan:units"), ["mine.service"]);
     linux.there_and_back("orphan:units", "/home/me/.config/systemd/user/mine.service", |now| assert_eq!(now, None));
 
-    fs::remove_dir(linux.at("/run/systemd/system")).unwrap();
+    let linux = Linux::bare(&[]);
+    linux.file("/home/me/.config/systemd/user/mine.service", &service("%h/gone/app"));
     assert!(linux.find().is_empty(), "without systemd");
 }
 
@@ -422,4 +424,28 @@ fn jobs_of_cron_are_only_shown() {
     assert!(!found[0].admin && matches!(&found[0].plan, Plan::Changes(list) if list.is_empty()));
     let report = sweep(&found, &Journal::new(linux.at("/journal"), true), &Progress::new());
     assert!(report.done.is_empty() && report.open.len() == 1, "says that nothing was changed");
+}
+
+/// Asks the real package manager, but only reads. Also right for rpm, pacman and xbps: run it in their containers.
+#[cfg(target_os = "linux")]
+#[test]
+fn system_the_package_manager_knows_what_is_its_own() {
+    if std::env::var_os("CLEANER_SYSTEM_TESTS").is_none() {
+        return;
+    }
+    let linux = Linux::bare(&[]);
+    for manager in ["dpkg-query", "rpm", "pacman", "xbps-query"].map(|name| format!("/usr/bin/{name}")) {
+        if Path::new(&manager).exists() {
+            linux.file(&manager, "");
+        }
+    }
+    let host = Host::open(&linux.cx, linux.dir.path(), &super::packages::call).unwrap();
+    // One is there but belongs to nobody, the others do not even exist. The last one is no pattern.
+    let own = std::env::current_exe().unwrap();
+    let strangers = [own.to_str().unwrap(), "/usr/lib/systemd/system/a\\x2db (1).service", "/usr/lib/os-releas?"];
+    let start = std::time::Instant::now();
+    let owned =
+        super::packages::owned(&host, &[strangers.as_slice(), &["/usr/lib/os-release", "/etc/os-release"]].concat());
+    println!("asked in {:?}: {owned:?}", start.elapsed());
+    assert!(!owned.is_empty() && owned.iter().all(|file| file.ends_with("/os-release")), "{owned:?}");
 }
