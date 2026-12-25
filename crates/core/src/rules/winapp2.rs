@@ -7,7 +7,7 @@ use super::ask::Registry;
 use super::paths::{exists, folders, spared};
 use super::{Draft, add, area, glob, pair, par_map, risk};
 use crate::context::{self, Context};
-use crate::finding::{Area, Change, FileSet, Risk, Way};
+use crate::finding::{Area, Change, FileSet, Risk, Spared, Way};
 use crate::places;
 use crate::sweep;
 use crate::text::Text;
@@ -600,7 +600,11 @@ fn plan(cx: &Context, registry: &Registry, rules: &Rules, entry: Entry, fresh: b
         }
         for ((index, own), names) in by_class {
             let class = &rules.classes[index];
-            let group = groups.entry((&class.id, own)).or_insert_with(|| Group { class, sets: Vec::new(), changes: Vec::new() });
+            let group = groups.entry((&class.id, own)).or_insert_with(|| Group {
+                class,
+                sets: Vec::new(),
+                changes: Vec::new(),
+            });
             if key.file {
                 let way = if reviewed && class.forever { Way::ForGood } else { Way::Bin };
                 for set in file_sets(cx, key.value, path, &names, way, &kept) {
@@ -675,7 +679,17 @@ fn file_sets(cx: &Context, value: &str, path: &str, names: &[&str], way: Way, ke
     let all = folder_places(path).into_iter().flat_map(|place| folders(cx, &place));
     let sets = all.filter_map(|folder| {
         let older_than_days = places::temp_root(&folder).then_some(TEMP_DAYS);
-        let mut set = FileSet { only: only.clone(), deep, whole, older_than_days, ..FileSet::all(folder, way) };
+        // Many entries take the whole folder of a Store app. Its sign-ins lie in there too, and those nobody deletes.
+        let sign_ins = Spared { below: ["**", "TokenBroker"].map(str::to_owned).into(), only: Vec::new(), deep: true };
+        let spared_always = if deep { vec![sign_ins] } else { Vec::new() };
+        let mut set = FileSet {
+            only: only.clone(),
+            deep,
+            whole,
+            older_than_days,
+            spared: spared_always,
+            ..FileSet::all(folder, way)
+        };
         for kept in kept {
             let Kept::Files { places, only, deep } = kept else { continue };
             for part in places.iter().flat_map(|place| spared(cx, place, &set.folder, only, *deep)) {
@@ -965,8 +979,15 @@ mod tests {
         }
 
         #[test]
+        fn sign_ins_of_a_store_app_stay_whatever_an_entry_takes() {
+            let files = ["local/Packages/App_1/AC/TokenBroker/Cache/x.tbacct", "local/Packages/App_1/AC/Temp/a"];
+            assert_eq!(count(&files, "[App *]\nFileKey1=%LocalAppData%\\Packages\\App_*\\AC|*|RECURSE"), 1);
+        }
+
+        #[test]
         fn an_exception_also_holds_for_what_comes_after_the_search() {
-            let text = "[App *]\nFileKey1=%AppData%\\App\\Cache|*|RECURSE\nExcludeKey1=PATH|%AppData%\\App\\Cache\\own\\|*";
+            let text =
+                "[App *]\nFileKey1=%AppData%\\App\\Cache|*|RECURSE\nExcludeKey1=PATH|%AppData%\\App\\Cache\\own\\|*";
             let (found, dir) = found(TREE, text);
             let own = dir.path().join("roaming/App/Cache/own/deep");
             std::fs::create_dir_all(&own).unwrap();
@@ -1095,17 +1116,5 @@ mod tests {
         }
         eprintln!("generic rules      {:7.2} ms", best(3, || drop(super::super::generic::drafts(&Context::new()))));
         eprintln!("winapp2, all sets  {:7.2} ms", best(3, || drop(drafts(&Context::new(), Source::Active))));
-        for run in 0..2 {
-            let sum = std::sync::Mutex::new((0usize, 0u64));
-            let first = OnceLock::new();
-            let start = Instant::now();
-            super::super::find(&Context::new(), &|finding| {
-                first.get_or_init(|| start.elapsed());
-                let mut sum = sum.lock().unwrap_or_else(|e| e.into_inner());
-                *sum = (sum.0 + 1, sum.1 + finding.bytes);
-            });
-            let (all, (count, bytes)) = (start.elapsed(), *sum.lock().unwrap_or_else(|e| e.into_inner()));
-            eprintln!("run {run}: first after {:?}, all after {all:?}, {count} findings, {bytes} bytes", first.get());
-        }
     }
 }

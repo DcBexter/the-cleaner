@@ -346,7 +346,8 @@ mod tests {
         let both = std::env::join_paths([dir.path().join("work"), dir.path().join("none")]).unwrap();
         let folders = |name: &str, value: &str| {
             let cx = home(dir.path(), &[(name, value)]);
-            draft(&cx, &rule(&format!("env=['{name}']"))).map(|draft| draft.sets.into_iter().map(|s| s.folder).collect())
+            draft(&cx, &rule(&format!("env=['{name}']")))
+                .map(|draft| draft.sets.into_iter().map(|s| s.folder).collect())
         };
         let ours = |folder: PathBuf| if context::is_elevated() { Err(Why::NotHere) } else { Ok(vec![folder]) };
         assert_eq!(folders("TOOL_CACHE", value.to_str().unwrap()), ours(value.clone()));

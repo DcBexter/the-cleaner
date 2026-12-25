@@ -61,9 +61,15 @@ pub fn rules(program: &Program) -> Outcome {
 
 fn go(program: &Program, refused: Option<&str>) -> Outcome {
     let seen = store::info().etag;
-    look(seen.as_deref(), refused, |url| update::download(program, url, 2), store::install, || {
-        let _ = store::unchanged();
-    })
+    look(
+        seen.as_deref(),
+        refused,
+        |url| update::download(program, url, 2),
+        store::install,
+        || {
+            let _ = store::unchanged();
+        },
+    )
 }
 
 /// The same, but only when `wanted` in the settings and when the last look was more than a day ago. Without a

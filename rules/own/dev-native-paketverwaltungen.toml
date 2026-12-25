@@ -220,7 +220,7 @@ after = ["Zig baut ihn beim nächsten Übersetzen neu auf.", "Zig builds it agai
 windows = ["%LOCALAPPDATA%/zig"]
 linux = ["$XDG_CACHE_HOME/zig"]
 env = ["ZIG_GLOBAL_CACHE_DIR"]
-source = "https://raw.githubusercontent.com/ziglang/zig/master/src/introspect.zig"
+source = "https://raw.githubusercontent.com/ziglang/zig/master/lib/std/zig.zig"
 
 [[rule]]
 id = "cabal-packages"

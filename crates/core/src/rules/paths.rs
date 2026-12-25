@@ -203,7 +203,9 @@ pub fn spared(cx: &Context, raw: &str, folder: &Path, only: &[String], deep: boo
             None => {
                 let own = way_below(folder, &start.base)?;
                 let rest: Vec<String> = rest.collect();
-                if !own.iter().zip(&rest).all(|(name, pattern)| wildcard(pattern, name)) || (own.len() > rest.len() && !deep) {
+                if !own.iter().zip(&rest).all(|(name, pattern)| wildcard(pattern, name))
+                    || (own.len() > rest.len() && !deep)
+                {
                     return None;
                 }
                 rest.into_iter().skip(own.len()).collect()
@@ -327,7 +329,11 @@ mod tests {
         };
         assert_eq!(below("App/Cache/a/b*", false).as_deref(), Some("a/b*"));
         assert_eq!(below("A*/Cache", false).as_deref(), Some(""), "the folder itself");
-        assert_eq!((below("App", true).as_deref(), below("App", false)), (Some(""), None), "from above only with all below");
+        assert_eq!(
+            (below("App", true).as_deref(), below("App", false)),
+            (Some(""), None),
+            "from above only with all below"
+        );
         assert_eq!(below("Other/Cache/a", true), None);
     }
 

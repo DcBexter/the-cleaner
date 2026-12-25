@@ -134,13 +134,15 @@ pub fn app_title(family: &str) -> Option<String> {
     let installed = INSTALLED.get_or_init(|| subkeys("HKCU", APPS));
     // Name_1.2.3.0_x64__publisher. Old versions may still be listed, only one of them knows its name.
     let (name, publisher) = family.rsplit_once('_')?;
+    let (start, end) = (format!("{name}_"), format!("_{publisher}"));
     let ours = |full: &&String| {
-        full.strip_prefix(name).is_some_and(|rest| rest.starts_with('_')) && full.ends_with(&format!("_{publisher}"))
+        starts(full, &start) && full.len() > start.len() && full.to_lowercase().ends_with(&end.to_lowercase())
     };
     installed.iter().filter(ours).rev().find_map(|full| {
         let title = registry::value(&format!("HKCU\\{APPS}\\{full}"), "DisplayName").ok().flatten()?;
         let title = registry::text_of(&title);
         // The name in the language of Windows is in a file of the app: "ms-resource:AppName".
+        let name = full.split('_').next()?;
         let place = match title.strip_prefix("ms-resource:") {
             None if title.starts_with('@') => title,
             None => return Some(title).filter(|title| !title.is_empty()),

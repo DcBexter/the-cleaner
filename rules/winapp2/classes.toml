@@ -200,7 +200,7 @@ not = ["*cache*", "*log*", "*temp*", "*thumb*", "*promotion*"]
 area = "programs"
 risk = "touchy"
 what = ["Daten der App im Paket von {app}, zum Beispiel Einstellungen", "Data of the app package of {app}, for example settings"]
-after = ["Einstellungen und Daten der App sind danach weg.", "Settings and data of the app are gone."]
+after = ["Einstellungen und Daten der App sind danach weg, vielleicht auch Anmeldungen auf Webseiten.", "Settings and data of the app are gone, perhaps also sign-ins on websites."]
 
 [[class]]
 id = "documents-logs"
@@ -1204,7 +1204,7 @@ match = ["*/packages/*/localdata/*"]
 area = "programs"
 risk = "touchy"
 what = ["Daten der App im Paket von {app}, zum Beispiel Einstellungen", "Data of the app package of {app}, for example settings"]
-after = ["Einstellungen und Daten der App sind danach weg.", "Settings and data of the app are gone."]
+after = ["Einstellungen und Daten der App sind danach weg, vielleicht auch Anmeldungen auf Webseiten.", "Settings and data of the app are gone, perhaps also sign-ins on websites."]
 
 [[class]]
 id = "other"

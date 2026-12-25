@@ -310,13 +310,12 @@ mod tests {
         // Still a whole list, but not the one that was loaded
         journal::write_fixture(&path, &newer.replacen("FileKey1=", "FileKey9=", 1));
         assert_eq!((info_of(&cx).version, info_of(&cx).etag), (261_122, None));
-        for rest in [Some("; Version: 261122\n[a]\nFileKey1=%AppData%\\x|*\n"), None] {
-            match rest {
-                Some(text) => journal::write_fixture(&path, text),
-                None => fs::remove_file(&path).unwrap(),
-            }
-            let info = info_of(&cx);
-            assert_eq!((info.count, info.version, info.downloaded), (4068, 261_121, false), "{rest:?}");
+        journal::write_fixture(&path, "; Version: 261122\n[a]\nFileKey1=%AppData%\\x|*\n");
+        // The same with only the note
+        let (_other, alone, list) = profile();
+        Note { etag: Some("newer".into()), ..Note::read(&path) }.write(&list).unwrap();
+        for info in [info_of(&cx), info_of(&alone)] {
+            assert_eq!((info.count, info.version, info.downloaded), (4068, 261_121, false));
             assert_eq!(info.etag.as_deref(), Some(BUILT_IN_CHANGE), "so the newer one is loaded again");
         }
 

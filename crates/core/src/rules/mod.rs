@@ -42,8 +42,8 @@ use crate::sweep;
 use crate::text::{Text, t};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 /// Everything the rules find. With administrator rights only the built-in winapp2 list counts.
@@ -217,6 +217,8 @@ impl Draft {
                 out.push(finding);
             }
         }
+        // Empty marker files such as container.dat are nothing to clean up. A trace can be empty and still tell something.
+        out.retain(|finding| finding.bytes > 0 || finding.area == Area::Traces || finding.plan_files().is_none());
         let app = self.app.as_ref().filter(|_| !out.is_empty()).map(App::title);
         for finding in &mut out {
             for text in [&mut finding.title, &mut finding.what, &mut finding.after] {
@@ -381,15 +383,36 @@ mod tests {
         let cx = Context::new();
         assert_eq!(locks(&cx, &[set("Cache"), set("Partitions/a/Cache")]), [data.join(LOCK)]);
 
-        let finding = |sets| {
-            Finding::new("x", Area::Programs, Risk::Safe, t("", ""), t("", ""), t("", ""), Plan::Files(sets))
-        };
+        let finding =
+            |sets| Finding::new("x", Area::Programs, Risk::Safe, t("", ""), t("", ""), t("", ""), Plan::Files(sets));
         let programs = Programs(vec![(home_of(&data.join("Cache")), vec!["tool".to_owned()])].into());
         // Below a temp folder nobody knows whose neighbours lie there, so there it is only the cache itself.
         let mut found = [finding(vec![set("Cache/a")]), finding(vec![set("Code Cache")])];
         found.iter_mut().for_each(|finding| programs.add_to(finding));
         assert_eq!(found[0].busy, ["tool"]);
         assert_eq!(found[1].busy.is_empty(), places::temp_root(&data));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn while_the_program_holds_its_data_nothing_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = std::fs::canonicalize(dir.path()).unwrap().join("Tool");
+        std::fs::create_dir_all(data.join("Cache")).unwrap();
+        for file in ["Local State", LOCK, "Cache/a.bin"] {
+            crate::journal::write_fixture(&data.join(file), "content");
+        }
+        let sets = vec![FileSet::all(data.join("Cache"), crate::finding::Way::ForGood)];
+        let locks = locks(&Context::new(), &sets);
+        let made = Finding::of_files("x", Area::Programs, Risk::Safe, t("a", "a"), t("", ""), t("", ""), sets);
+        let finding = Finding { locks, ..made.unwrap() };
+        let journal = crate::journal::Journal::at(dir.path().join("history"), false);
+        let sweep = || sweep::sweep(std::slice::from_ref(&finding), &journal, &crate::Progress::new());
+
+        let program = sweep::lock::hold(&data.join(LOCK));
+        assert_eq!((sweep().open.len(), data.join("Cache").join("a.bin").exists()), (1, true));
+        drop(program);
+        assert_eq!((sweep().open.len(), data.join("Cache").join("a.bin").exists()), (0, false));
     }
 
     #[test]

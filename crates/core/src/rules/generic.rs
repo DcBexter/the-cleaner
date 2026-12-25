@@ -257,7 +257,20 @@ fn app_of(folder: &Path, name: String) -> App {
     }
     let parts = folder.iter().map(|part| part.to_string_lossy());
     let family = parts.into_iter().find(|part| without_publisher(part) == name && part.len() > name.len());
-    App { family: family.map(|family| family.into_owned()), name }
+    App { family: family.map(|family| family.into_owned()), name: product(&name).to_owned() }
+}
+
+/// The part people know of a name such as `ai.opencode.desktop`. Everything else stays as it is.
+fn product(name: &str) -> &str {
+    const START: &[&str] = &["com", "org", "net", "io", "ai", "app", "dev", "co", "me", "de", "eu"];
+    const KIND: &[&str] = &["desktop", "launcher", "app", "client", "electron", "gui"];
+    let mut parts = name.split('.').collect::<Vec<_>>();
+    if parts.len() < 3 || !START.contains(&parts[0].to_lowercase().as_str()) {
+        return name;
+    }
+    parts.remove(0);
+    let last = parts.iter().rev().find(|part| !KIND.contains(&part.to_lowercase().as_str()));
+    last.copied().unwrap_or(name)
 }
 
 /// Does another module or rule take care of this folder? By its name or the end of its path.
@@ -353,6 +366,15 @@ mod tests {
     }
 
     #[test]
+    fn a_title_is_a_name_people_know() {
+        let title = |folder: &str| app_of(Path::new(folder), app_name(Path::new(folder))).name;
+        assert_eq!(title("/h/AppData/Roaming/Code"), "Visual Studio Code");
+        assert_eq!(title("/h/AppData/Roaming/ai.opencode.desktop"), "opencode");
+        assert_eq!(title("/h/.var/app/org.gimp.GIMP/config/x"), "GIMP");
+        assert_eq!(title("/h/AppData/Roaming/Some.Tool"), "Some.Tool");
+    }
+
+    #[test]
     fn the_newest_version_stays_by_its_number() {
         let left = |names: &[&str]| {
             let mut hits: Vec<_> = names.iter().map(|name| Path::new("/x").join(name)).collect();
@@ -370,7 +392,9 @@ mod tests {
     #[test]
     fn an_old_version_waits_for_the_program_and_goes_into_the_bin() {
         let dir = tempfile::tempdir().unwrap();
-        for file in ["Tool/Update.exe", "Tool/app-1.0.0/Tool.exe", "Tool/app-1.1.0/Tool.exe", "Tool/app-1.1.0/Squirrel.exe"] {
+        for file in
+            ["Tool/Update.exe", "Tool/app-1.0.0/Tool.exe", "Tool/app-1.1.0/Tool.exe", "Tool/app-1.1.0/Squirrel.exe"]
+        {
             let path = dir.path().join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             write_fixture(&path, "content");

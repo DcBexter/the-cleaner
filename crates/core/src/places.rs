@@ -515,8 +515,8 @@ fn is_temp(folder: &Path, homes: &[PathBuf]) -> bool {
         || homes.iter().map(|home| norm(home)).any(|home| key != home && is_in(&key, &home))
 }
 
-use system::{ask, is_remote};
 pub(crate) use system::long_name;
+use system::{ask, is_remote};
 
 #[cfg(windows)]
 mod system {

@@ -77,7 +77,8 @@ pub struct FileSet {
 /// What a [`FileSet`] leaves alone in one of its subfolders.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Spared {
-    /// The way there from the folder of the set, one pattern for each folder. Empty is the folder itself.
+    /// The way there from the folder of the set, one pattern for each folder. Empty is the folder itself. With `**` in
+    /// front the rest may begin at any depth.
     pub below: Vec<String>,
     /// Patterns for file names. Empty means all.
     pub only: Vec<String>,
@@ -88,7 +89,16 @@ pub struct Spared {
 impl FileSet {
     /// Everything in a folder with all subfolders. The folder itself stays. Start from here and change fields.
     pub(crate) fn all(folder: PathBuf, way: Way) -> Self {
-        Self { folder, only: Vec::new(), keep: Vec::new(), deep: true, whole: false, older_than_days: None, way, spared: Vec::new() }
+        Self {
+            folder,
+            only: Vec::new(),
+            keep: Vec::new(),
+            deep: true,
+            whole: false,
+            older_than_days: None,
+            way,
+            spared: Vec::new(),
+        }
     }
 
     /// One single file.
@@ -119,10 +129,18 @@ impl FileSet {
             return false;
         }
         let Some(way) = way_below(folder, &self.folder) else { return false };
+        let fits = |below: &[String], way: &[String], deep: bool| {
+            (way.len() == below.len() || (deep && way.len() > below.len()))
+                && below.iter().zip(way).all(|(pattern, name)| wildcard(pattern, name))
+        };
         self.spared.iter().any(|spared| {
-            let is_there = way.len() == spared.below.len() || (spared.deep && way.len() > spared.below.len());
+            let is_there = match spared.below.split_first() {
+                Some((first, rest)) if first == "**" => {
+                    (0..way.len()).any(|from| fits(rest, &way[from..], spared.deep))
+                }
+                _ => fits(&spared.below, &way, spared.deep),
+            };
             is_there
-                && spared.below.iter().zip(&way).all(|(pattern, name)| wildcard(pattern, name))
                 && match name {
                     Some(name) => {
                         let name = name.to_string_lossy();
@@ -137,6 +155,7 @@ impl FileSet {
     pub(crate) fn inside(&self, name: &OsStr) -> Self {
         let plain = name.to_string_lossy();
         let spared = self.spared.iter().filter_map(|spared| match spared.below.split_first() {
+            Some((first, _)) if first == "**" => Some(spared.clone()),
             Some((first, rest)) => wildcard(first, &plain).then(|| Spared { below: rest.to_vec(), ..spared.clone() }),
             None => spared.deep.then(|| spared.clone()),
         });
@@ -164,9 +183,10 @@ impl FileSet {
 pub(crate) fn way_below(folder: &Path, above: &Path) -> Option<Vec<String>> {
     let mut parts = folder.components();
     let same = |a: &OsStr, b: &OsStr| if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b };
-    above.components().all(|part| parts.next().is_some_and(|own| same(own.as_os_str(), part.as_os_str()))).then(|| {
-        parts.map(|part| part.as_os_str().to_string_lossy().into_owned()).collect()
-    })
+    above
+        .components()
+        .all(|part| parts.next().is_some_and(|own| same(own.as_os_str(), part.as_os_str())))
+        .then(|| parts.map(|part| part.as_os_str().to_string_lossy().into_owned()).collect())
 }
 
 /// `000003.log` of LevelDB (in every Chromium and Electron program) and `edb.log`, `edb006E4.log`, `V01.log` of the
@@ -174,12 +194,15 @@ pub(crate) fn way_below(folder: &Path, above: &Path) -> Option<Vec<String>> {
 fn is_database_log(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let Some((stem, ending)) = name.rsplit_once('.') else { return false };
-    let (digits, hex) = (|text: &str| text.bytes().all(|b| b.is_ascii_digit()), |text: &str| {
-        matches!(text.len(), 0 | 5 | 8) && text.bytes().all(|b| b.is_ascii_hexdigit())
-    });
+    let (digits, hex) = (
+        |text: &str| text.bytes().all(|b| b.is_ascii_digit()),
+        |text: &str| matches!(text.len(), 0 | 5 | 8) && text.bytes().all(|b| b.is_ascii_hexdigit()),
+    );
     match ending {
         "jrs" | "jtx" | "jcp" | "jfm" => true,
-        "log" => (stem.len() == 6 && digits(stem)) || stem.strip_prefix("edb").or(stem.strip_prefix("v01")).is_some_and(hex),
+        "log" => {
+            (stem.len() == 6 && digits(stem)) || stem.strip_prefix("edb").or(stem.strip_prefix("v01")).is_some_and(hex)
+        }
         _ => false,
     }
 }
@@ -584,6 +607,11 @@ mod tests {
         assert!(file(&set, "/r/a/bc", "x.txt") && !file(&set, "/r/a/bc", "y.txt") && !file(&set, "/r/a/bc/d", "x.txt"));
         assert!(set.spares(Path::new("/r/virtualenvs"), None), "the empty folder too");
         assert!(!set.spares(Path::new("/r/a/bc"), None) && !set.spares(Path::new("/r"), None));
+
+        let anywhere = FileSet { spared: vec![spared(&["**", "TokenBroker"], &[], true)], ..set.clone() };
+        assert!(file(&anywhere, "/r/TokenBroker", "a") && file(&anywhere, "/r/AC/TokenBroker/Cache", "a"));
+        assert!(!file(&anywhere, "/r", "a") && !file(&anywhere, "/r/AC", "TokenBroker"));
+        assert!(file(&anywhere.inside(OsStr::new("AC")), "/r/AC/TokenBroker", "a"));
 
         let inside = set.inside(OsStr::new("a"));
         assert!(file(&inside, "/r/a/bc", "x.txt") && !file(&inside, "/r/a/virtualenvs", "a"));
