@@ -10,7 +10,7 @@
       "groupName": "rust-bausteine vom Branch"
     },
     {
-      "description": "Der Commit vom Branch ist nicht der von v0.4.10, das ist hier kein Update: Sonst ginge es zurück auf eine Fassung ohne Paket fürs Terminal",
+      "description": "Der Commit vom Branch ist nicht der von v0.4.12, das ist hier kein Update: Sonst ginge es zurück auf eine Fassung ohne Paket fürs Terminal",
       "matchManagers": ["custom.regex"],
       "matchPackageNames": ["DcBexter/rust-bausteine"],
       "matchUpdateTypes": ["digest"],
@@ -20,11 +20,11 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Solange rust-bausteine von einem Branch kommt, übergeht Renovate es in Cargo.toml. Sobald es dort eine neuere Version als v0.4.10 gibt, macht diese Regel daraus einen PR, der auf sie umstellt, zusammen mit der nächsten für die Abläufe. Er bleibt rot, bis jemand „cargo update -p rust-bausteine“ dazulegt. Danach greifen beide nicht mehr und können weg, die Regel darüber auch",
+      "description": "Solange rust-bausteine von einem Branch kommt, übergeht Renovate es in Cargo.toml. Sobald es dort eine neuere Version als v0.4.12 gibt, macht diese Regel daraus einen PR, der auf sie umstellt, zusammen mit der nächsten für die Abläufe. Er bleibt rot, bis jemand „cargo update -p rust-bausteine“ dazulegt. Danach greifen beide nicht mehr und können weg, die Regel darüber auch",
       "managerFilePatterns": ["/(^|/)Cargo\\.toml$/"],
       "matchStrings": ["(?<depName>rust-bausteine)\", branch = \"[^\"]+\""],
       "packageNameTemplate": "DcBexter/rust-bausteine",
-      "currentValueTemplate": "v0.4.10",
+      "currentValueTemplate": "v0.4.12",
       "datasourceTemplate": "github-tags",
       "autoReplaceStringTemplate": "{{{depName}}}\", tag = \"{{{newValue}}}\""
     },
@@ -34,7 +34,7 @@
       "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.yml$/"],
       "matchStrings": ["(?<depName>DcBexter/rust-bausteine/[^@\\s]+)@(?<currentDigest>[0-9a-f]{40}) # [^v\\s]\\S*"],
       "packageNameTemplate": "DcBexter/rust-bausteine",
-      "currentValueTemplate": "v0.4.10",
+      "currentValueTemplate": "v0.4.12",
       "datasourceTemplate": "github-tags",
       "autoReplaceStringTemplate": "{{{depName}}}@{{{newDigest}}} # {{{newValue}}}"
     }
