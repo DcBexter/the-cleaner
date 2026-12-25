@@ -2,7 +2,7 @@
 
 use super::host::Host;
 use super::search;
-use crate::context::Context;
+use crate::context::{self, Context};
 use crate::finding::{Finding, Plan};
 use crate::journal::Journal;
 use crate::progress::Progress;
@@ -102,6 +102,10 @@ impl Linux {
         let before = state();
         let found: Vec<_> = self.find().into_iter().filter(|finding| finding.id == id).collect();
         assert_eq!(found.len(), 1, "{id}");
+        if context::is_elevated() {
+            // Then only folders of the administrators may change. The system test does that.
+            return;
+        }
         let journal = Journal::new(self.at("/journal"), true);
         let report = sweep(&found, &journal, &Progress::new());
         assert!(report.open.is_empty() && report.done.len() == 1, "{report:?}");
