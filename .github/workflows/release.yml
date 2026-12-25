@@ -48,7 +48,7 @@ jobs:
 
   version:
     needs: platzhalter
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@68654bf5ef0fafe03398d6660a2eab5658931475 # paketskripte
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@113028f061ed8661556910d559189cf87d75f6f6 # paketskripte
     with:
       veroeffentlichen: ${{ inputs.veroeffentlichen }}
 
@@ -59,7 +59,7 @@ jobs:
 
   pakete:
     needs: version
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@68654bf5ef0fafe03398d6660a2eab5658931475 # paketskripte
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@113028f061ed8661556910d559189cf87d75f6f6 # paketskripte
     with:
       name: The Cleaner
       version: ${{ needs.version.outputs.version }}
@@ -76,7 +76,7 @@ jobs:
     needs: [version, test, pakete]
     permissions:
       contents: write
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@68654bf5ef0fafe03398d6660a2eab5658931475 # paketskripte
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@113028f061ed8661556910d559189cf87d75f6f6 # paketskripte
     with:
       name: The Cleaner
       tag: ${{ needs.version.outputs.tag }}
@@ -87,6 +87,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@68654bf5ef0fafe03398d6660a2eab5658931475 # paketskripte
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@113028f061ed8661556910d559189cf87d75f6f6 # paketskripte
     with:
       tag: ${{ needs.version.outputs.tag }}

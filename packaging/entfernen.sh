@@ -5,9 +5,12 @@ entfernen)
   getent passwd | while IFS=: read -r konto _ uid _ _ heim _; do
     if [ -e "$heim/.config/systemd/user/the-cleaner.timer" ] ||
       grep -qs '# the-cleaner$' "/var/spool/cron/crontabs/$konto" "/var/spool/cron/tabs/$konto" "/var/spool/cron/$konto"; then
-      timeout 30 runuser -u "$konto" -- env -i HOME="$heim" XDG_RUNTIME_DIR="/run/user/$uid" \
-        /usr/bin/the-cleaner-cli schedule off </dev/null >/dev/null ||
-        echo "The Cleaner: Der Zeitplan von $konto ist noch da. The schedule of $konto is still there." >&2
+      if timeout 30 runuser -u "$konto" -- env -i HOME="$heim" XDG_RUNTIME_DIR="/run/user/$uid" \
+        /usr/bin/the-cleaner-cli schedule off </dev/null >/dev/null; then
+        echo "The Cleaner: Der Zeitplan von $konto ist abgeschaltet. The schedule of $konto is off."
+      else
+        echo "The Cleaner: Der Zeitplan von $konto ist noch da. The schedule of $konto is still there."
+      fi
     fi
   done
   ;;
