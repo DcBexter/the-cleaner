@@ -1,14 +1,14 @@
 #![windows_subsystem = "windows"]
 //! The Cleaner. `--screenshot bild.png` speichert ein Bild des Fensters und beendet das Programm, das braucht release.yml.
 //! Aussehen, Einstellungen und Updates kommen aus https://github.com/DcBexter/rust-bausteine.
+#[cfg(unix)]
+mod launcher;
+
 use eframe::egui;
 use rust_bausteine::update::{Event, Program, TEXTS, Updater};
 use rust_bausteine::{look, settings, update};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-
-#[cfg(unix)]
-mod launcher;
 
 const ABOUT: &str = "Cleans up your computer and explains first what can go and why";
 

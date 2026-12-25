@@ -8,6 +8,13 @@
       "matchPackageNames": ["DcBexter/rust-bausteine"],
       "matchCurrentValue": "!/^v/",
       "groupName": "rust-bausteine vom Branch"
+    },
+    {
+      "description": "Der Commit vom Branch ist nicht der von v0.4.10, das ist hier kein Update: Sonst ginge es zurück auf eine Fassung ohne Paket fürs Terminal",
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": ["DcBexter/rust-bausteine"],
+      "matchUpdateTypes": ["digest"],
+      "enabled": false
     }
   ],
   "customManagers": [
