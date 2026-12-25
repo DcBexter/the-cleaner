@@ -580,6 +580,7 @@ mod tests {
         if std::env::var_os("CLEANER_SYSTEM_TESTS").is_none() {
             return;
         }
+        let _turn = super::super::TURNS.lock().unwrap_or_else(|e| e.into_inner());
         let limits = crate::run::Limits { timeout: Duration::from_secs(60), max_output: 1 << 16 };
         let run = |program: &str, args: &str| {
             let args: Vec<&str> = args.split(' ').collect();

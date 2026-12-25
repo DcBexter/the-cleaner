@@ -600,6 +600,7 @@ mod tests {
         if std::env::var_os("CLEANER_SYSTEM_TESTS").is_none() {
             return;
         }
+        let _turn = super::super::TURNS.lock().unwrap_or_else(|e| e.into_inner());
         let ask = |program: &str, args: &[&str]| ask_with(&[0], Duration::from_secs(30), program, args);
         let by_profile = PROFILES.into_iter().any(|(name, path)| {
             let set = ["--system", "set-property", name, path, name, "ActiveProfile", "s", "power-saver"];
@@ -614,7 +615,15 @@ mod tests {
         let journal = crate::journal::Journal::at(folder.path().to_path_buf(), true);
         let report = crate::sweep(&[offer], &journal, &crate::Progress::new());
         assert!(report.open.is_empty(), "{report:?}");
-        assert!(power().is_none(), "still saving");
+        // A service that was only started by the question needs a moment.
+        let changed = (0..20).any(|_| {
+            let changed = power().is_none();
+            if !changed {
+                thread::sleep(PATIENCE);
+            }
+            changed
+        });
+        assert!(changed, "still saving");
         println!("changed the power profile, by a service: {by_profile}");
     }
 

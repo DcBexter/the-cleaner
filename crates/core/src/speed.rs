@@ -99,6 +99,10 @@ fn remedy(id: &str, title: Text, what: Text, after: Text, admin: bool, plan: Pla
     Help::Finding(Box::new(finding))
 }
 
+/// The system tests that slow down the computer on purpose take turns.
+#[cfg(test)]
+pub(crate) static TURNS: Mutex<()> = Mutex::new(());
+
 const GB: u64 = 1 << 30;
 
 /// "6,2" and "6.2", without a decimal from 10 on.
