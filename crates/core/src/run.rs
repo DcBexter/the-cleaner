@@ -228,7 +228,7 @@ fn start(program: &Path, args: &[&str], bound: bool) -> Result<(Child, Tree), Ru
 #[cfg(windows)]
 const ELEVATION_REQUIRED: i32 = 740;
 /// What was to go is gone, but something still runs: the rest of the files, or a browser with a farewell page.
-const AFTERWARDS: Duration = Duration::from_secs(10);
+const AFTERWARDS: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
 /// A launcher such as Steam stays open, so its end says nothing. Time to confirm it in its window.
 const LAUNCHER: Duration = Duration::from_secs(120);
 
@@ -649,15 +649,19 @@ mod tests {
     /// A browser with a farewell page stays open, but the program is gone.
     #[test]
     fn what_stays_open_after_the_work_does_not_hold_us_up() {
+        const OPEN: Duration = Duration::from_secs(7);
         let (program, args) = if cfg!(windows) {
-            let ping = "start /b ping -n 60 127.0.0.1 >nul";
+            let ping = "start /b ping -n 8 127.0.0.1 >nul";
             (Path::new(&std::env::var("SystemRoot").unwrap()).join(r"System32\cmd.exe"), ["/C", ping])
         } else {
-            ("/bin/sh".into(), ["-c", "sleep 60 & exit 0"])
+            ("/bin/sh".into(), ["-c", "sleep 7 & exit 0"])
         };
         let started = Instant::now();
         run_and_wait(&program, &args, Some(&|| true), &AtomicBool::new(false)).unwrap();
-        assert!(started.elapsed() >= AFTERWARDS && started.elapsed() < Duration::from_secs(40));
+        let waited = started.elapsed();
+        // Nothing of the test stays behind.
+        thread::sleep((OPEN + Duration::from_secs(1)).saturating_sub(waited));
+        assert!(waited >= AFTERWARDS && waited < OPEN, "{waited:?}");
     }
 
     #[test]
