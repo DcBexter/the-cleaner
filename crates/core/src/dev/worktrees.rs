@@ -913,9 +913,25 @@ impl Round<'_> {
             .map(|part| (Watch::new(self.cx, &project, part), offered.contains(&key(&part.folder))))
             .collect();
         let part_of = |folder: &Path| watches.iter().find(|(watch, _)| folder.starts_with(&watch.part.folder));
+        let inside = |path: &Path| path.strip_prefix(top).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        // Build folders with files Git has in them, like a `.gitkeep`. Those files are sources like all others.
+        let names =
+            watches.iter().map(|(watch, _)| (comparable(&inside(&watch.part.folder)) + "/", &watch.part.folder));
+        let names: Vec<(String, &PathBuf)> = names.collect();
+        let mut mixed: HashSet<PathBuf> = HashSet::new();
+        for name in tracked.keys() {
+            mixed.extend(
+                names.iter().filter(|(folder, _)| name.starts_with(folder)).map(|(_, folder)| (*folder).clone()),
+            );
+        }
         let seen = Seen::default();
         let look = Look { top, tracked: &tracked, last: self.last };
-        let look = |entry: &Entry| look.at(entry, part_of(entry.folder).map(|(watch, _)| watch), &seen);
+        let look = |entry: &Entry| {
+            let watch = part_of(entry.folder).map(|(watch, _)| watch);
+            let is_source =
+                |watch: &&Watch| mixed.contains(&watch.part.folder) && look.is_tracked(entry) != Some(false);
+            look.at(entry, watch.filter(|watch| !is_source(watch)), &seen);
+        };
         let kind = |entry: &Entry| match part_of(entry.folder) {
             None => SOURCES,
             Some((_, false)) => BUILT,
@@ -939,7 +955,6 @@ impl Round<'_> {
         if !rests(step, quiet) || self.now - seen.built.into_inner() < BUILDING {
             return Err(No::recent());
         }
-        let inside = |path: &Path| path.strip_prefix(top).unwrap_or(path).to_string_lossy().replace('\\', "/");
         let mut touched: Vec<String> = into_inner(seen.touched).iter().map(|path| inside(path)).collect();
         touched.sort();
         let changed = really_changed(&repo, &tracked, &touched)?;
@@ -987,7 +1002,14 @@ impl Round<'_> {
             }
             // What proves that a build made it goes last. Without it the rest would look like files of the user.
             let proof = part.rule.proof.iter().filter_map(|proof| proof.rsplit('/').next()).map(str::to_owned);
-            built.push(FileSet { keep: proof.collect(), ..proven(&part.folder, newest) });
+            let keep: Vec<String> = proof.collect();
+            if mixed.contains(&part.folder) {
+                let names = ignored.iter().filter(|path| path.starts_with(&part.folder));
+                let sets = names.filter_map(|path| one_or_all(path, newest));
+                built.extend(sets.map(|set| FileSet { keep: keep.clone(), ..set }));
+            } else {
+                built.push(FileSet { keep, ..proven(&part.folder, newest) });
+            }
         }
         notes.sort_by(|a, b| a.de.cmp(&b.de));
         notes.dedup();
@@ -1044,15 +1066,17 @@ struct Look<'a> {
 }
 
 impl Look<'_> {
-    /// One entry. `built`: it lies in this build folder.
+    /// Two names that are no UTF-8 may look the same here, so there is no answer for them.
+    fn is_tracked(&self, entry: &Entry) -> Option<bool> {
+        let path = entry.folder.join(entry.name);
+        let name = path.strip_prefix(self.top).ok()?.to_str().map(comparable)?;
+        Some(self.tracked.contains_key(&if cfg!(windows) { name.replace('\\', "/") } else { name }))
+    }
+
+    /// One entry. `built`: it lies in this build folder, and Git does not have it.
     fn at(&self, entry: &Entry, built: Option<&Watch>, seen: &Seen) {
         let at_top = entry.folder == self.top;
         let path = || entry.folder.join(entry.name);
-        let is_tracked = || {
-            // Two names that are no UTF-8 may look the same here, so there is no answer for them.
-            let name = path().strip_prefix(self.top).ok()?.to_str().map(comparable)?;
-            Some(self.tracked.contains_key(&if cfg!(windows) { name.replace('\\', "/") } else { name }))
-        };
         // What cannot be deleted or read would be left over, and nobody knows what it is.
         if entry.denied || entry.is_cloud || entry.special() {
             seen.odd.store(true, Relaxed);
@@ -1061,7 +1085,7 @@ impl Look<'_> {
         // It goes as it is, and what it leads to stays.
         if entry.is_link {
             seen.newest.fetch_max(entry.touched(), Relaxed);
-            match is_tracked() {
+            match self.is_tracked(entry) {
                 _ if built.is_some() => {}
                 Some(true) => {}
                 Some(false) => lock(&seen.links).push(path()),
@@ -1095,7 +1119,7 @@ impl Look<'_> {
             Some(_) => !entry.name.to_str().is_some_and(places::is_secret),
             // Written by the system
             None if [".DS_Store", "Thumbs.db", "desktop.ini"].iter().any(|name| entry.name == *name) => true,
-            None => match is_tracked() {
+            None => match self.is_tracked(entry) {
                 Some(true) if entry.touched() > entry.modified + 1 => {
                     lock(&seen.touched).push(path());
                     true

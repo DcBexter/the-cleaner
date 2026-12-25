@@ -763,6 +763,86 @@ mod tests {
         }
     }
 
+    /// `.gitkeep` and the like. They are sources, so they go last or not at all.
+    #[test]
+    fn files_git_has_in_a_build_folder_go_with_the_sources() {
+        const MANY: u64 = 2000;
+        let variants = [("target/*\n!target/.gitkeep\n", "target/.gitkeep"), ("target/\n", "target/debug/deps/a.txt")];
+        for (ignore, kept) in variants {
+            let bed = Bed::new();
+            plant(&bed.shop, ".gitignore", ignore);
+            plant(&bed.shop, kept, "kept\n");
+            git(&bed.shop, &["add", "."]);
+            git(&bed.shop, &["add", "-f", kept]);
+            git(&bed.shop, &["commit", "-q", "-m", "kept"]);
+            let tree = bed.tree("fix-7");
+            let status = || git(&tree, &["status", "--porcelain"]);
+            let offer = || {
+                let one = bed.offer();
+                assert_eq!(one.risk, Risk::Costs, "only what a build made and what Git has");
+                one
+            };
+            let fill = || {
+                build(&tree, 5);
+                (0..MANY).for_each(|number| plant(&tree, &format!("target/debug/deps/{number}.rlib"), "x"));
+            };
+
+            fill();
+            let one = offer();
+            let (progress, over) = (Progress::new(), AtomicBool::new(false));
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while progress.files() < MANY / 2 && !over.load(Relaxed) {}
+                    progress.cancel();
+                });
+                bed.clean_with(&one, &progress);
+                over.store(true, Relaxed);
+            });
+            assert!(progress.files() >= MANY / 2);
+            // Where exactly it was cancelled is up to the system.
+            if !tree.exists() {
+                git(&bed.shop, &["worktree", "add", "-q", tree.to_str().unwrap(), "fix-7"]);
+            }
+            assert_eq!(status(), "", "cancelled");
+
+            // A library somebody loaded, and then the file of Git itself
+            #[cfg(windows)]
+            for (file, all_stays) in [("target/debug/deps/libshop.rlib", false), (kept, true)] {
+                use std::os::windows::fs::OpenOptionsExt;
+                fill();
+                let one = offer();
+                let open = fs::OpenOptions::new().read(true).share_mode(1).open(tree.join(file)).unwrap();
+                assert_eq!(bed.clean(&one).open.len(), 1);
+                assert_eq!(tree.join("target/debug/deps/7.rlib").exists(), all_stays);
+                drop(open);
+                assert_eq!(status(), "", "open");
+            }
+
+            fill();
+            let Plan::Worktrees(list) = offer().plan else { panic!() };
+            let checked = still(&list[0], &Progress::new()).ok().unwrap();
+            a_moment();
+            plant(&tree, "src/new.txt", "mine");
+            assert!(carry_out(&checked, &Progress::new()).open.is_some());
+            assert!(!tree.join("target/debug/deps/7.rlib").exists());
+            assert_eq!(status(), "?? src/new.txt\n");
+            fs::remove_file(tree.join("src/new.txt")).unwrap();
+
+            // Changed behind the back of Git: the same size, and the old date again
+            let file = tree.join(kept);
+            let before = fs::metadata(&file).unwrap().modified().unwrap();
+            a_moment();
+            fs::write(&file, "mine\n").unwrap();
+            fs::OpenOptions::new().write(true).open(&file).unwrap().set_modified(before).unwrap();
+            bed.stays("without a commit");
+            fs::write(&file, "kept\n").unwrap();
+
+            fill();
+            bed.is_clean(&offer());
+            assert!(!tree.exists() && !bed.entry("fix-7").exists());
+        }
+    }
+
     /// An earlier version or somebody else deleted half of it.
     #[test]
     fn a_folder_without_its_link_to_the_repository_is_told() {
