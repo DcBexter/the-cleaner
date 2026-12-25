@@ -4,7 +4,7 @@
 
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -54,9 +54,14 @@ struct Tree(u32);
 
 #[cfg(unix)]
 impl Tree {
-    fn adopt(child: &std::process::Child) -> std::io::Result<Self> {
+    fn adopt(child: &std::process::Child, _bound: bool) -> std::io::Result<Self> {
         // process_group(0) made the process the leader of its group, so its ID is the group.
         Ok(Self(child.id()))
+    }
+
+    fn is_empty(&self) -> bool {
+        // SAFETY: signal 0 is never sent, the call only says whether the group still has a process.
+        unsafe { libc::killpg(self.0 as libc::pid_t, 0) != 0 }
     }
 
     fn kill(&self) {
@@ -73,7 +78,9 @@ struct Tree(windows::Win32::Foundation::HANDLE);
 
 #[cfg(windows)]
 impl Tree {
-    fn adopt(child: &std::process::Child) -> std::io::Result<Self> {
+    /// Takes in a child that was created asleep and wakes it, so it cannot start anything that we would not see.
+    /// `bound`: the tree ends with us.
+    fn adopt(child: &std::process::Child, bound: bool) -> std::io::Result<Self> {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::System::JobObjects::{
@@ -85,7 +92,9 @@ impl Tree {
         let job = unsafe { CreateJobObjectW(None, windows::core::PCWSTR::null()) }.map_err(io)?;
         let tree = Self(job);
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if bound {
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        }
         // SAFETY: `info` lives during the call and has the size we pass.
         unsafe {
             SetInformationJobObject(
@@ -98,7 +107,26 @@ impl Tree {
         .map_err(io)?;
         // SAFETY: the handle of the child lives as long as the child, which the caller holds.
         unsafe { AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())) }.map_err(io)?;
+        wake(child.id())?;
         Ok(tree)
+    }
+
+    fn is_empty(&self) -> bool {
+        use windows::Win32::System::JobObjects::{
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation, QueryInformationJobObject,
+        };
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: `info` is valid memory of the size that is passed, the handle is ours while `self` lives.
+        let asked = unsafe {
+            QueryInformationJobObject(
+                Some(self.0),
+                JobObjectBasicAccountingInformation,
+                (&raw mut info).cast(),
+                size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                None,
+            )
+        };
+        asked.is_err() || info.ActiveProcesses == 0
     }
 
     fn kill(&self) {
@@ -117,13 +145,46 @@ impl Drop for Tree {
     }
 }
 
-/// Starts `program` with `args`. When the time is up or `stop` is set, the whole tree ends.
-pub fn run(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> Result<Output, RunError> {
+/// Lets a process run that was created asleep. It has only this one thread, and `std` does not hand out its handle.
+#[cfg(windows)]
+fn wake(process: u32) -> std::io::Result<()> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+    let io = |e: windows::core::Error| std::io::Error::other(e.message());
+    // SAFETY: no pointers are passed. The handle is ours and closed below.
+    let threads = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }.map_err(io)?;
+    let mut entry = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
+    let mut woken = false;
+    // SAFETY: `entry` is valid memory and `dwSize` holds its size, as the call demands.
+    let mut more = unsafe { Thread32First(threads, &mut entry) };
+    while more.is_ok() && !woken {
+        if entry.th32OwnerProcessID == process {
+            // SAFETY: the thread belongs to our child, which cannot end while it sleeps.
+            if let Ok(thread) = unsafe { OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID) } {
+                // SAFETY: the handle was just opened with this right and is closed only here.
+                woken = unsafe { ResumeThread(thread) } != u32::MAX;
+                let _ = unsafe { CloseHandle(thread) };
+            }
+        }
+        // SAFETY: as above.
+        more = unsafe { Thread32Next(threads, &mut entry) };
+    }
+    // SAFETY: the handle comes from the call above and is closed only here.
+    let _ = unsafe { CloseHandle(threads) };
+    if woken { Ok(()) } else { Err(std::io::Error::other("the program could not be woken")) }
+}
+
+/// Starts the program as the root of a tree. `bound`: without a window, and it ends with us.
+fn start(program: &Path, args: &[&str], bound: bool) -> Result<(Child, Tree), RunError> {
     if !program.is_absolute() {
         return Err(RunError::NotAbsolute);
     }
     let mut command = Command::new(program);
-    command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    command.args(args).stdin(Stdio::null()).stderr(Stdio::null());
+    command.stdout(if bound { Stdio::piped() } else { Stdio::null() });
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -132,19 +193,46 @@ pub fn run(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> 
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: a console window would flash up
-        command.creation_flags(0x0800_0000);
+        // CREATE_SUSPENDED, see `Tree::adopt`. CREATE_NO_WINDOW: a console window would flash up.
+        command.creation_flags(if bound { 0x0800_0004 } else { 0x4 });
     }
     let mut child = command.spawn().map_err(RunError::Spawn)?;
-    let tree = match Tree::adopt(&child) {
-        Ok(tree) => tree,
+    match Tree::adopt(&child, bound) {
+        Ok(tree) => Ok((child, tree)),
         Err(e) => {
             // Without the tree we do not go on, a grandchild would be left alone.
             let _ = child.kill();
             let _ = child.wait();
-            return Err(RunError::Spawn(e));
+            Err(RunError::Spawn(e))
         }
-    };
+    }
+}
+
+/// For programs with a window of their own, such as uninstallers: no time limit, and nothing is ever killed, half an
+/// uninstall is worse than none. Waits for the whole tree, because many go on in a copy of themselves and the first
+/// process ends at once. `stop` only ends the waiting. The code is the one of the first process.
+// ponytail: A browser that the uninstaller opens for a farewell page belongs to the tree as well. Then the user has to
+// close it or cancel. Leaving out browsers by name is the way out if that turns up often.
+pub fn run_and_wait(program: &Path, args: &[&str], stop: &AtomicBool) -> Result<Output, RunError> {
+    let (mut child, tree) = start(program, args, false)?;
+    let mut code = None;
+    loop {
+        if code.is_none() {
+            code = child.try_wait().map_err(RunError::Spawn)?.map(|status| status.code().unwrap_or(-1));
+        }
+        if code.is_some() && tree.is_empty() {
+            return Ok(Output { code, ..Output::default() });
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Ok(Output { stopped: true, ..Output::default() });
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Starts `program` with `args`. When the time is up or `stop` is set, the whole tree ends.
+pub fn run(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> Result<Output, RunError> {
+    let (mut child, tree) = start(program, args, true)?;
     let pipe = child.stdout.take();
     let max = limits.max_output;
     // The output is always read, a full pipe would block. That happens in a thread of its own.
@@ -207,6 +295,25 @@ mod tests {
     fn a_relative_program_is_refused() {
         let stop = AtomicBool::new(false);
         assert!(matches!(run(Path::new("sleep"), &[], limits(1000), &stop), Err(RunError::NotAbsolute)));
+    }
+
+    /// Like an uninstaller that goes on in a copy of itself: the first process ends at once, the second one works on.
+    #[test]
+    fn waiting_ends_with_the_last_process_of_the_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join("mark");
+        let system = std::env::var("SystemRoot").unwrap_or_default();
+        let (program, args) = if cfg!(windows) {
+            let ping = format!(r"start /b cmd /c ping -n 3 127.0.0.1 ^>nul ^& echo x^>{}", mark.display());
+            (Path::new(&system).join("System32").join("cmd.exe"), ["/C".to_owned(), ping])
+        } else {
+            ("/bin/sh".into(), ["-c".to_owned(), format!("(sleep 2; echo x > '{}') & exit 0", mark.display())])
+        };
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = run_and_wait(&program, &args, &AtomicBool::new(false)).unwrap();
+        assert_eq!(out.code, Some(0));
+        assert!(mark.exists(), "did not wait for the second process");
+        assert!(run_and_wait(&program, &args, &AtomicBool::new(true)).unwrap().stopped);
     }
 
     #[cfg(unix)]

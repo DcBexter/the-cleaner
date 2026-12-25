@@ -146,7 +146,7 @@ pub enum Start {
 /// `sweep::registry`, not a matter of the caller.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
-    /// Never replaces a file that is already there.
+    /// Moves a file, or a link itself. Never replaces a file that is already there, and stays on the same drive.
     MoveFile { from: PathBuf, to: PathBuf },
     /// Replaces a text file. `before` is the content from the search, `None` when there was no file.
     WriteText { path: PathBuf, before: Option<String>, after: String },
@@ -158,11 +158,12 @@ pub enum Change {
     RegKey { key: String },
     /// Sets how a service starts, through the service manager.
     Service { name: String, start: Start },
-    /// Removes a service whose program is gone.
+    /// Removes a service whose program is gone. `sweep` looks for the program again, and refuses a service with a
+    /// password of its own, because that cannot be saved.
     ServiceGone { name: String },
     /// Switches a scheduled task on or off. `path` as in the task scheduler: `\Folder\Name`.
     Task { path: String, on: bool },
-    /// Removes a scheduled task whose program is gone.
+    /// Removes a scheduled task whose program is gone, with the same two checks.
     TaskGone { path: String },
     /// Switches a systemd unit on or off, of the user or of the system.
     Unit { name: String, user: bool, on: bool },
@@ -186,6 +187,7 @@ pub(crate) enum Plan {
     #[allow(dead_code, reason = "built by the areas regeln, system, programme and entwickler")]
     Command(Vec<Fixed>),
     Rows(Rows),
+    /// Each one whole or not at all. One that is not possible does not hold up the others.
     Changes(Vec<Change>),
 }
 

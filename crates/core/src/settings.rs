@@ -4,6 +4,7 @@
 
 use crate::browsers::Keep;
 use crate::finding::Finding;
+use crate::journal;
 use crate::scan::Wanted;
 use rust_bausteine::settings;
 pub use rust_bausteine::settings::Problem;
@@ -60,15 +61,35 @@ impl Settings {
         settings::save(file, self)
     }
 
+    /// Changes the file: read, change, write, with nobody in between. Window, terminal and schedule may run at the
+    /// same time, and whoever saved a copy from some minutes ago would take back what the others have set. A damaged
+    /// file was put aside by [`Settings::load`], this starts a new one.
+    pub fn change(file: &Path, work: impl FnOnce(&mut Self)) -> io::Result<Self> {
+        if let Some(folder) = file.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let _lock = journal::lock(&file.with_extension("lock"))?;
+        let mut settings = match Self::load(file) {
+            Err(Problem::Unreadable(e)) => return Err(e),
+            other => other.unwrap_or_default(),
+        };
+        work(&mut settings);
+        settings.save(file)?;
+        Ok(settings)
+    }
+
     /// The fields of an interface, such as `rust_bausteine::update::Settings`.
     pub fn extra<T: DeserializeOwned + Default>(&self) -> T {
         serde_json::from_value(Value::Object(self.rest.clone())).unwrap_or_default()
     }
 
-    /// Takes over the fields of an interface. Fields with other names stay.
+    /// Takes over the fields of an interface. Fields with other names stay. One with the name of a field up here is
+    /// left out: twice in the file it would make all of it unreadable.
     pub fn set_extra(&mut self, fields: &impl Serialize) {
-        if let Ok(Value::Object(fields)) = serde_json::to_value(fields) {
-            self.rest.extend(fields);
+        if let (Ok(Value::Object(fields)), Ok(Value::Object(own))) =
+            (serde_json::to_value(fields), serde_json::to_value(Self::default()))
+        {
+            self.rest.extend(fields.into_iter().filter(|(name, _)| !own.contains_key(name)));
         }
     }
 
@@ -112,5 +133,26 @@ mod tests {
         let window = Settings::load(&file).unwrap();
         assert!(window.extra::<Window>().dark);
         assert_eq!(window.wanted().keep.sites, ["example.com"]);
+    }
+
+    #[test]
+    fn changes_at_the_same_time_all_arrive() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("new").join("settings.json");
+        std::thread::scope(|scope| {
+            for n in 0..8 {
+                let file = &file;
+                scope.spawn(move || Settings::change(file, |s| _ = s.ignored.insert(format!("own:{n}"))).unwrap());
+            }
+        });
+        assert_eq!(Settings::load(&file).unwrap().ignored.len(), 8);
+    }
+
+    #[test]
+    fn a_field_of_an_interface_never_stands_twice() {
+        let mut settings = Settings::default();
+        settings.set_extra(&serde_json::json!({ "log": false, "dark": true }));
+        let text = serde_json::to_string(&settings).unwrap();
+        assert!(serde_json::from_str::<Settings>(&text).unwrap().log && text.contains("dark"));
     }
 }
