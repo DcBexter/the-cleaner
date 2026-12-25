@@ -4,19 +4,22 @@
 // checks (owner, who may write). They must never be read from a folder of the user then.
 
 use crate::context::Context;
-use crate::finding::{Change, Done, Open, Report};
+use crate::finding::{Change, Done, Open, Report, WayBack};
 use crate::sweep::{self, Before};
 use crate::text::{Text, t};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How long the log and the backups stay.
 pub const KEEP_DAYS: i64 = 90;
 const DAY: i64 = 24 * 60 * 60;
+/// Nobody holds the lock for long. Who still waits after this goes on without the log or says so.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// One finding in the log.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +38,9 @@ pub struct Entry {
     /// Why something stayed, `None` when everything worked
     #[serde(default)]
     pub open: Option<Text>,
+    /// What is left to get it back, so the history can say it
+    #[serde(default)]
+    pub back: WayBack,
 }
 
 /// One run for the history, from log and backups.
@@ -50,6 +56,8 @@ pub struct Run {
     pub undoable: usize,
     /// Everything that could be undone was
     pub undone: bool,
+    /// Undoing needs administrator rights, that is `elevate::undo`
+    pub admin: bool,
 }
 
 /// A change with the state from before it, one file each.
@@ -159,6 +167,7 @@ impl Journal {
             entries: Vec::new(),
             undoable: 0,
             undone: false,
+            admin: false,
         };
         for entry in self.entries() {
             let run = runs.entry(entry.run).or_insert_with(|| empty(entry.run));
@@ -258,6 +267,21 @@ impl Journal {
     }
 }
 
+/// Holds a file so that only one of us works at a time, over all programs. Ends when the result goes out of scope,
+/// also after a crash.
+pub(crate) fn lock(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
+    let end = Instant::now() + PATIENCE;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if Instant::now() < end => thread::sleep(Duration::from_millis(5)),
+            Err(TryLockError::WouldBlock) => return Err(io::ErrorKind::TimedOut.into()),
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+    }
+}
+
 /// Replaces a file of our own whole: first a second one beside it, then swap. For places of the user, never for a
 /// folder of others.
 pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -304,6 +328,7 @@ mod tests {
             bytes: 3,
             count: 2,
             open: None,
+            back: WayBack::None,
         }
     }
 

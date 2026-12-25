@@ -108,7 +108,13 @@ fn build(area: Area, risk: Risk, rows: &[Row]) -> Vec<Finding> {
     let one = |&(id, de, en, kind, kb, count, place, flags): &Row| {
         let title = t(de, en);
         let (what, after) = sentences(kind, &title);
-        let plan = if area == Area::Orphans { Plan::Changes(Vec::new()) } else { Plan::Files(Vec::new()) };
+        // Without any files a plan counts as one for the recycle bin, a command is for good.
+        let plan = match id.split(':').next() {
+            Some("orphan") => Plan::Changes(Vec::new()),
+            Some("winapp2" | "version") => Plan::Files(Vec::new()),
+            Some("own") if risk == Risk::Touchy => Plan::Files(Vec::new()),
+            _ => Plan::Command(Vec::new()),
+        };
         let folder = path(place);
         // Three examples that add up to the whole
         let bytes = kb * KB;
@@ -117,7 +123,7 @@ fn build(area: Area, risk: Risk, rows: &[Row]) -> Vec<Finding> {
             .iter()
             .zip([bytes / 2, bytes / 3, bytes - bytes / 2 - bytes / 3])
             .take(count.min(3) as usize)
-            .map(|(name, bytes)| Part { name: folder.join(name).display().to_string(), bytes })
+            .map(|(name, bytes)| Part::new(folder.join(name).display().to_string(), bytes))
             .collect();
         let mut finding = Finding::new(id, area, risk, title, what, after, plan).measured(bytes, count, parts);
         finding.source = Some(match id.split_once(':') {
@@ -483,7 +489,7 @@ pub fn runs() -> Vec<Run> {
     // days ago, IDs, undoable, undone
     let rows: [(i64, &[&str], usize, bool); 6] = [
         (0, &["own:temp", "browser:chrome:cache", "own:npm-cache", "orphan:links"], 7, false),
-        (6, &["own:temp", "generic:chromium:Teams", "own:crash-dumps", "own:system-temp"], 0, false),
+        (6, &["own:temp", "winapp2:Kastanie Foto *#cache", "own:crash-dumps", "own:system-temp"], 0, false),
         (14, &["orphan:open-with", "orphan:path-dead"], 0, true),
         (27, &["project:rust:wetterstation", "own:gradle-cache", "image:docker"], 0, false),
         (41, &["browser:firefox:history", "browser:firefox:cookies"], 0, false),
@@ -504,11 +510,12 @@ pub fn runs() -> Vec<Run> {
                 bytes: if open.is_some() { 0 } else { finding.bytes },
                 count: if open.is_some() { 0 } else { finding.count },
                 open,
+                back: finding.way_back(),
             })
         };
         let entries: Vec<Entry> = ids.iter().filter_map(entry).collect();
         let (bytes, count) = entries.iter().fold((0, 0), |(bytes, count), e| (bytes + e.bytes, count + e.count));
-        Run { run, time, bytes, count, entries, undoable, undone }
+        Run { run, time, bytes, count, entries, undoable, undone, admin: false }
     };
     rows.iter().map(run).collect()
 }
@@ -564,7 +571,7 @@ pub fn leftovers(program: &Program) -> Vec<Finding> {
     let title = Text::same(&program.title);
     let id = format!("leftover:{}", program.id);
     let plan = Plan::Files(Vec::new());
-    let parts = vec![Part { name: folder.display().to_string(), bytes: 3 * MB }];
+    let parts = vec![Part::new(folder.display().to_string(), 3 * MB)];
     vec![Finding::new(&id, Area::Programs, Risk::Touchy, title, what, after, plan).measured(3 * MB, 41, parts)]
 }
 

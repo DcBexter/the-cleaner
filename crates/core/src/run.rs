@@ -204,6 +204,8 @@ pub enum Shown<'a> {
     Text(&'a Path),
     /// A page of the Windows settings, `ms-settings:…`
     Settings(&'a str),
+    /// The recycle bin, in the file manager
+    Bin,
 }
 
 /// Opens something for the person and does not wait for it.
@@ -219,6 +221,7 @@ pub fn show(what: Shown) -> std::io::Result<()> {
         Shown::Text(_) => return Err(ErrorKind::NotFound.into()),
         Shown::Settings(page) if cfg!(windows) && page.starts_with("ms-settings:") => page.as_ref(),
         Shown::Settings(_) => return Err(ErrorKind::Unsupported.into()),
+        Shown::Bin => (if cfg!(windows) { "shell:RecycleBinFolder" } else { "trash:///" }).as_ref(),
     };
     #[cfg(windows)]
     let mut command = {

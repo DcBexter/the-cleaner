@@ -40,7 +40,7 @@ pub(crate) fn measure_all(sets: Vec<FileSet>) -> Measured {
             [one] => set.folder.join(one),
             _ => set.folder.clone(),
         };
-        all.parts.push(Part { name: name.display().to_string(), bytes });
+        all.parts.push(Part::new(name.display().to_string(), bytes));
         all.bytes += bytes;
         all.count += count;
         all.sets.push(set);

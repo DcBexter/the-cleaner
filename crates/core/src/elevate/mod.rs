@@ -19,6 +19,16 @@ pub fn undo(_run: u64) -> Result<Report, Text> {
     Err(not_built())
 }
 
+/// Empties the history of the runs with administrator rights.
+pub fn clear() -> Result<(), Text> {
+    Err(not_built())
+}
+
+/// The ID for [`sweep`] that switches an entry of `background` on or off, whatever it is right now.
+pub fn switch_to(id: &str, on: bool) -> String {
+    format!("{id}={}", if on { "on" } else { "off" })
+}
+
 /// The other side: what `the-cleaner-cli helper` does, with the arguments after `helper`.
 pub fn helper(_args: &[String]) -> ExitCode {
     eprintln!("{}", not_built().en);

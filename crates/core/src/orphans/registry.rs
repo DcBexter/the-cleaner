@@ -94,7 +94,7 @@ fn emit(found: &(dyn Fn(Finding) + Sync), id: &str, title: Text, what: Text, aft
     }
     let admin = hits.iter().any(|hit| hit.admin);
     let count = hits.len() as u64;
-    let parts = hits.iter().map(|hit| Part { name: hit.label.clone(), bytes: 0 }).collect();
+    let parts = hits.iter().map(|hit| Part::new(hit.label.clone(), 0)).collect();
     let plan = Plan::Changes(hits.into_iter().map(|hit| hit.change).collect());
     // Riskant, aber nie vorausgewählt: Ein Dienst oder Autostart kann auch Eigenes enthalten.
     let mut finding = Finding::new(id, Area::Orphans, Risk::Touchy, title, what, after, plan).measured(0, count, parts);

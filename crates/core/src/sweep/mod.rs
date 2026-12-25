@@ -67,6 +67,7 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
                 bytes,
                 count,
                 open: open.clone(),
+                back: finding.way_back(),
             };
             // The log must not hold up the work, a failure there is passed over.
             let _ = journal.record(&entry);
