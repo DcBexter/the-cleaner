@@ -288,22 +288,20 @@ fn active_plan() -> Option<(bool, u32)> {
     let mut plan: *mut GUID = std::ptr::null_mut();
     // SAFETY: `plan` is valid memory for the result. Windows allocates the GUID, it is freed below.
     let rc = unsafe { PowerGetActiveScheme(None, &mut plan) };
-    if rc.0 != 0 || plan.is_null() {
-        return None;
-    }
+    // SAFETY: after a success `plan` points to that GUID, otherwise it is null.
+    let guid = unsafe { plan.as_ref() }.filter(|_| rc.0 == 0).copied()?;
+    // SAFETY: Windows allocated it, `guid` is a copy, nobody uses `plan` after this.
+    unsafe { LocalFree(Some(HLOCAL(plan.cast()))) };
     let mut most = 100;
-    // SAFETY: `plan` points to the GUID from above, the others are constants, `most` is valid memory.
-    let (guid, rc) = unsafe {
-        let guid = *plan;
-        let rc = PowerReadACValueIndex(
+    // SAFETY: all of them live during the call, `most` is valid memory for the result.
+    let rc = unsafe {
+        PowerReadACValueIndex(
             None,
-            Some(plan),
+            Some(&guid),
             Some(&GUID_PROCESSOR_SETTINGS_SUBGROUP),
             Some(&GUID_PROCESSOR_THROTTLE_MAXIMUM),
             &mut most,
-        );
-        LocalFree(Some(HLOCAL(plan.cast())));
-        (guid, rc)
+        )
     };
     Some((guid == GUID_MAX_POWER_SAVINGS, if rc.0 == 0 { most } else { 100 }))
 }
