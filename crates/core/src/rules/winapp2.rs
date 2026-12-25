@@ -919,8 +919,8 @@ mod tests {
         use crate::finding::Finding;
         use crate::journal::write_fixture;
 
-        /// A made up computer with these files, and what a list with this text finds there.
-        fn found(files: &[&str], text: &str) -> (Vec<Finding>, tempfile::TempDir) {
+        /// A made up computer with these files, and what a list with this text would do there.
+        fn drafts(files: &[&str], text: &str) -> (Vec<Draft>, tempfile::TempDir) {
             let dir = tempfile::tempdir().unwrap();
             for file in files {
                 let path = dir.path().join(file);
@@ -940,9 +940,18 @@ mod tests {
             let hits = fitting(&cx, &list);
             let registry = Registry::default();
             let plans = hits.iter().flat_map(|entry| plan(&cx, &registry, rules().unwrap(), *entry, false));
-            let mut found: Vec<_> = plans.flat_map(|draft| draft.findings()).collect();
-            found.sort_by(|a, b| a.id.cmp(&b.id));
-            (found, dir)
+            let mut drafts: Vec<_> = plans.collect();
+            drafts.sort_by(|a, b| a.id.cmp(&b.id));
+            (drafts, dir)
+        }
+
+        fn found(files: &[&str], text: &str) -> (Vec<Finding>, tempfile::TempDir) {
+            let (mut drafts, dir) = drafts(files, text);
+            if context::is_elevated() {
+                // As administrator nothing goes from here into the recycle bin. That is not what these tests are about.
+                drafts.iter_mut().flat_map(|draft| &mut draft.sets).for_each(|set| set.way = Way::ForGood);
+            }
+            (drafts.iter().flat_map(Draft::findings).collect(), dir)
         }
 
         fn count(files: &[&str], text: &str) -> u64 {
@@ -1065,8 +1074,8 @@ mod tests {
             let ids: Vec<&str> = found.iter().map(|f| f.id.strip_suffix("@admin").unwrap_or(&f.id)).collect();
             assert_eq!(ids, ["winapp2:App *#cache", "winapp2:App *#logs", "winapp2:App *#recent"], "never the key4.db");
             assert!(found.iter().all(|f| f.title.de == "App" && !f.what.de.contains('*') && !f.ticked && !f.fresh));
-            let ways: Vec<Way> = found.iter().map(|f| f.plan_files().unwrap()[0].way).collect();
-            assert_eq!(ways, [Way::Bin, Way::Bin, Way::ForGood], "not reviewed, and traces are kept nowhere");
+            assert!(drafts(&files, text).0.iter().flat_map(|draft| &draft.sets).all(|set| set.way == Way::Bin));
+            assert_eq!(found[2].plan_files().unwrap()[0].way, Way::ForGood, "traces are kept nowhere");
         }
 
         #[test]

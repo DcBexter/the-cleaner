@@ -214,8 +214,14 @@ fn split(key: &str) -> Option<Vec<String>> {
     Some(parts)
 }
 
-/// `HKU\.DEFAULT\Software\…` as `HKCU\Software\…`
-fn of_a_system_account(key: &str) -> Option<String> {
+/// Where Windows puts what an old program without rights wrote to `HKLM\Software`.
+const VIRTUAL_STORE: &str = r"HKCU\Software\Classes\VirtualStore\MACHINE\";
+
+/// `HKU\.DEFAULT\Software\…` as `HKCU\Software\…`, and so for a program in the virtual store.
+fn seen_as_user(key: &str) -> Option<String> {
+    if key.get(..VIRTUAL_STORE.len()).is_some_and(|start| start.eq_ignore_ascii_case(VIRTUAL_STORE)) {
+        return Some(format!(r"HKCU\{}", &key[VIRTUAL_STORE.len()..]));
+    }
     let mut parts = key.splitn(3, '\\');
     let hive = parts.next()?.eq_ignore_ascii_case("HKU");
     let known = SYSTEM_ACCOUNTS.contains(&parts.next()?.to_lowercase().as_str());
@@ -308,7 +314,7 @@ fn may_set(key: &str, name: &str, before: Option<&RegData>, after: &RegData) -> 
 
 fn may_delete_value(key: &str, name: &str) -> bool {
     let name = name.to_lowercase();
-    if let Some(key) = of_a_system_account(key) {
+    if let Some(key) = seen_as_user(key) {
         let ours = |parts: Vec<String>| of_a_program(&parts, false) || is_trace(&parts, Some(&name));
         return !name.is_empty() && !name.contains('\0') && split(&key).is_some_and(ours);
     }
@@ -323,7 +329,7 @@ fn may_delete_value(key: &str, name: &str) -> bool {
 }
 
 fn may_delete_key(key: &str) -> bool {
-    if let Some(key) = of_a_system_account(key) {
+    if let Some(key) = seen_as_user(key) {
         return split(&key).is_some_and(|parts| of_a_program(&parts, true) || is_trace(&parts, None));
     }
     let Some(parts) = split(key) else { return false };
@@ -1063,6 +1069,7 @@ mod tests {
             r"HKCU\Software\Some Viewer",
             r"HKCU\Software\Microsoft\Office\16.0\Word\File MRU",
             r"HKU\.DEFAULT\Software\Some Viewer",
+            r"HKCU\Software\Classes\VirtualStore\MACHINE\Software\WOW6432Node\Some Vendor\App\Recent",
         ] {
             assert!(allowed(&value_in(place)).is_ok(), "{place}");
         }
@@ -1094,6 +1101,9 @@ mod tests {
             r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
             r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\SharedDLLs",
             r"HKU\.DEFAULT\Environment",
+            r"HKCU\Software\Classes\VirtualStore\MACHINE\Software",
+            r"HKCU\Software\Classes\VirtualStore\MACHINE\Software\Microsoft",
+            r"HKCU\Software\Classes\VirtualStore",
             r"HKU\S-1-5-21-1-2-3-1001\Software\Some Viewer",
             "HKCU",
             "",

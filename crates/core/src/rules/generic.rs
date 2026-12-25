@@ -328,7 +328,9 @@ mod tests {
                 let count = || {
                     let name = if cfg!(windows) { name.to_uppercase() } else { name.to_owned() };
                     let cx = Context::fake(&[(&name, dir.path().to_str().unwrap())], &[]);
-                    let rule = Rule { windows: vec![raw.clone()], linux: vec![raw.clone()], ..rule.clone() };
+                    // As administrator nothing goes from a folder of the user into the recycle bin.
+                    let bin = rule.bin && !crate::context::is_elevated();
+                    let rule = Rule { windows: vec![raw.clone()], linux: vec![raw.clone()], bin, ..rule.clone() };
                     let found: Vec<_> = drafts_of(&cx, &rule).iter().flat_map(Draft::findings).collect();
                     found.iter().map(|f| f.count).sum::<u64>()
                 };
