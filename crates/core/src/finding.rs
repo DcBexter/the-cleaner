@@ -183,8 +183,10 @@ pub(crate) enum Rows {
 pub(crate) enum Plan {
     Files(Vec<FileSet>),
     /// One after the other, the first failure stops the rest.
-    #[allow(dead_code, reason = "built by the areas regeln, system, programme and entwickler")]
     Command(Vec<Fixed>),
+    /// Parts of the disk cleanup of Windows, by their names in the registry.
+    #[cfg_attr(unix, allow(dead_code, reason = "only Windows has it"))]
+    DiskCleanup(Vec<&'static str>),
     Rows(Rows),
     Changes(Vec<Change>),
 }

@@ -597,6 +597,7 @@ mod tests {
             let empty = match &finding.plan {
                 Plan::Files(sets) => sets.is_empty(),
                 Plan::Command(list) => list.is_empty(),
+                Plan::DiskCleanup(list) => list.is_empty(),
                 Plan::Changes(list) => list.is_empty(),
                 Plan::Rows(_) => false,
             };

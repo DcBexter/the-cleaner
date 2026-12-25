@@ -6,6 +6,7 @@
 
 mod changes;
 mod command;
+mod disk_cleanup;
 pub(crate) mod files;
 pub(crate) mod registry;
 mod rows;
@@ -92,6 +93,7 @@ fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, pr
     match &finding.plan {
         Plan::Files(sets) => files::clean(sets, progress),
         Plan::Command(list) => command::run_all(list, finding.bytes, progress),
+        Plan::DiskCleanup(parts) => disk_cleanup::run(parts, progress),
         Plan::Rows(rows) => rows::clean(rows),
         Plan::Changes(list) => {
             // Traces are never saved, a copy would be the same trace again.
@@ -112,6 +114,7 @@ fn first_path(finding: &Finding) -> String {
     match &finding.plan {
         Plan::Files(sets) => sets.first().map(|set| set.folder.display().to_string()),
         Plan::Command(list) => list.first().map(|fixed| fixed.program.display().to_string()),
+        Plan::DiskCleanup(parts) => parts.first().map(|part| (*part).to_owned()),
         Plan::Rows(Rows::Clear { db, .. } | Rows::Unkept { db, .. }) => Some(db.display().to_string()),
         Plan::Changes(list) => list.first().map(|change| match change {
             Change::MoveFile { from, .. } => from.display().to_string(),

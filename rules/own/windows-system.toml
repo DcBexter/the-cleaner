@@ -224,17 +224,6 @@ admin = true
 source = "winapp2"
 
 [[rule]]
-id = "delivery-optimization-cache"
-title = "Übermittlungsoptimierung (Zwischenspeicher)"
-area = "system"
-risk = "costs"
-what = ["Teile von Updates, die Windows an andere Geräte weitergibt", "Parts of updates that Windows shares with other devices"]
-after = ["Windows lädt sie bei Bedarf neu.", "Windows loads them again when needed."]
-windows = ["%WinDir%/ServiceProfiles/NetworkService/AppData/Local/Microsoft/Windows/DeliveryOptimization/Cache"]
-admin = true
-source = "https://learn.microsoft.com/en-us/windows/deployment/do/delivery-optimization-overview"
-
-[[rule]]
 id = "nvidia-installer-leftovers"
 title = "NVIDIA-Installer-Reste"
 area = "system"

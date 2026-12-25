@@ -1,0 +1,532 @@
+//! What Linux says about itself: `/proc` and `/sys` first, and a few programs that every user may ask.
+
+use super::{Card, Help, Level, card, drive_full, drive_sick, hard_disk, is_virtual, memory_full, nvme_health};
+use super::{power_saving, remedy, restart_due, runs_file, trim_off};
+use crate::background::Item;
+use crate::context::Context;
+use crate::finding::{Change, Fixed, Plan};
+use crate::run::{self, Limits};
+use crate::text::{Text, t};
+use serde_json::Value;
+use std::collections::HashSet;
+use std::ffi::CString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::thread;
+use std::time::Duration;
+
+/// Everything here only reads small files of the kernel.
+pub(super) fn quick(_cx: &Context, found: &(dyn Fn(Card) + Sync)) {
+    let mounts = mounts(&read("/proc/self/mountinfo"));
+    full_drives(&mounts, found);
+    // The drives of a virtual computer say nothing about the real ones.
+    if !read("/proc/cpuinfo").contains(" hypervisor")
+        && let Some(root) = mounts.iter().find(|mount| mount.point == "/")
+        && let Some(volume) = block_device(root)
+    {
+        let disk = real_disk(&volume);
+        let model = read(disk.join("device/model"));
+        if number(disk.join("queue/rotational")) == Some(1) {
+            if !is_virtual(&model) {
+                found(hard_disk(model.trim()));
+            }
+        } else {
+            trim(root, &volume).map(found);
+        }
+    }
+    memory(&read("/proc/meminfo"), &read("/proc/pressure/memory")).map(found);
+}
+
+/// Everything that asks a program, side by side.
+pub(super) fn slow(_cx: &Context, found: &(dyn Fn(Card) + Sync)) {
+    thread::scope(|scope| {
+        scope.spawn(|| restart().map(found));
+        scope.spawn(|| power().map(found));
+        scope.spawn(|| health().into_iter().for_each(found));
+        start_time().map(found);
+    });
+}
+
+fn read(path: impl AsRef<Path>) -> String {
+    fs::read_to_string(path).unwrap_or_default()
+}
+
+fn number(path: impl AsRef<Path>) -> Option<u64> {
+    read(path).trim().parse().ok()
+}
+
+/// The answer of a program, or `None` when it is missing, fails or takes too long.
+fn ask(program: &str, args: &[&str]) -> Option<String> {
+    let limits = Limits { timeout: Duration::from_millis(400), max_output: 4 << 20 };
+    // In English, so numbers and units can be read.
+    let args: Vec<&str> = ["LC_ALL=C", program].iter().chain(args).copied().collect();
+    let out = Path::new(program)
+        .exists()
+        .then(|| run::run(Path::new("/usr/bin/env"), &args, limits, &AtomicBool::new(false)))?
+        .ok()?;
+    out.success().then_some(out.stdout)
+}
+
+pub(super) fn uptime() -> Duration {
+    let seconds = read("/proc/uptime").split(['.', ' ']).next().and_then(|s| s.parse().ok());
+    Duration::from_secs(seconds.unwrap_or(0))
+}
+
+// --- drives ---
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Mount {
+    /// `8:1`
+    device: String,
+    point: String,
+    options: String,
+    kind: String,
+    source: String,
+}
+
+/// Lines of `/proc/self/mountinfo` that lie on a drive of this computer. Spaces in names are written as `\040`.
+fn mounts(text: &str) -> Vec<Mount> {
+    let line = |line: &str| {
+        let (left, right) = line.split_once(" - ")?;
+        let left: Vec<&str> = left.split(' ').collect();
+        let right: Vec<&str> = right.split(' ').collect();
+        let source = (*right.get(1)?).to_owned();
+        let kind = (*right.first()?).to_owned();
+        let on_drive = source.starts_with("/dev/") && !source.starts_with("/dev/loop");
+        (on_drive || kind == "zfs").then(|| Mount {
+            device: (*left.get(2).unwrap_or(&"")).to_owned(),
+            point: left.get(4).unwrap_or(&"").replace("\\040", " "),
+            options: format!("{},{}", left.get(5).unwrap_or(&""), right.get(2).unwrap_or(&"")),
+            kind,
+            source,
+        })
+    };
+    text.lines().filter_map(line).collect()
+}
+
+impl Mount {
+    fn has(&self, option: &str) -> bool {
+        self.options.split(',').any(|own| own.split('=').next() == Some(option))
+    }
+}
+
+fn full_drives(mounts: &[Mount], found: &(dyn Fn(Card) + Sync)) {
+    const SYSTEM: &[&str] = &["/", "/boot", "/home", "/usr", "/var"];
+    // One drive can be mounted many times, with btrfs even at every start.
+    let mut seen = HashSet::new();
+    for mount in mounts {
+        let small_or_fixed = matches!(mount.kind.as_str(), "vfat" | "squashfs" | "erofs" | "iso9660" | "udf");
+        if small_or_fixed || mount.has("ro") || !seen.insert(&mount.source) {
+            continue;
+        }
+        if let Some((free, total)) = space(&mount.point) {
+            drive_full(&mount.point, SYSTEM.contains(&mount.point.as_str()), free, total).map(found);
+        }
+    }
+}
+
+/// Free for this user, and the whole size.
+fn space(point: &str) -> Option<(u64, u64)> {
+    let point = CString::new(point).ok()?;
+    // SAFETY: zero is a valid value for every field of this structure.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `point` ends with zero, `stat` is valid memory for the result.
+    if unsafe { libc::statvfs(point.as_ptr(), &mut stat) } != 0 {
+        return None;
+    }
+    // The types differ between processors.
+    #[allow(clippy::unnecessary_cast, reason = "32 bits elsewhere")]
+    let (size, free, total) = (stat.f_frsize as u64, stat.f_bavail as u64, stat.f_blocks as u64);
+    Some((free * size, total * size))
+}
+
+/// The folder in `/sys` of the drive or volume a mount lies on.
+fn block_device(mount: &Mount) -> Option<PathBuf> {
+    // btrfs and zfs have no device number of their own, there the name has to do.
+    if !mount.device.starts_with("0:") {
+        return fs::canonicalize(format!("/sys/dev/block/{}", mount.device)).ok();
+    }
+    let device = fs::canonicalize(&mount.source).ok()?;
+    fs::canonicalize(Path::new("/sys/class/block").join(device.file_name()?)).ok()
+}
+
+/// Goes from an encrypted or joined volume and from a partition down to the drive itself.
+fn real_disk(volume: &Path) -> PathBuf {
+    let mut at = volume.to_path_buf();
+    // Nobody stacks this many layers.
+    for _ in 0..8 {
+        let below = fs::read_dir(at.join("slaves")).ok().and_then(|mut dir| dir.next()).and_then(Result::ok);
+        if let Some(real) = below.and_then(|entry| fs::canonicalize(entry.path()).ok()) {
+            at = real;
+        } else if at.join("partition").exists() {
+            at.pop();
+        } else {
+            break;
+        }
+    }
+    at
+}
+
+/// Without the weekly timer and without the option `discard` nobody tells the SSD what is free.
+fn trim(root: &Mount, volume: &Path) -> Option<Card> {
+    const TIMER: &str = "fstrim.timer";
+    const UNITS: [&str; 2] = ["/usr/lib/systemd/system", "/lib/systemd/system"];
+    let queue = if volume.join("partition").exists() { volume.join("../queue") } else { volume.join("queue") };
+    let works = number(queue.join("discard_granularity")).is_some_and(|size| size > 0);
+    let there = UNITS.iter().any(|folder| Path::new(folder).join(TIMER).exists());
+    let on = UNITS
+        .iter()
+        .chain(&["/etc/systemd/system"])
+        .any(|folder| Path::new(folder).join("timers.target.wants").join(TIMER).symlink_metadata().is_ok());
+    let by_cron = Path::new("/etc/cron.weekly/fstrim").exists();
+    if !works || !there || on || by_cron || root.has("discard") {
+        return None;
+    }
+    let help = remedy(
+        "trim",
+        t("TRIM einschalten", "Switch on TRIM"),
+        t("Meldet der SSD einmal in der Woche, was frei ist", "Tells the SSD once a week what is free"),
+        t(
+            "Gelöschte Dateien lassen sich danach kaum noch zurückholen.",
+            "Deleted files can hardly be recovered after that.",
+        ),
+        true,
+        Plan::Changes(vec![Change::Unit { name: TIMER.to_owned(), user: false, on: true }]),
+    );
+    Some(trim_off(t("fstrim.timer ist aus", "fstrim.timer is off"), help))
+}
+
+/// What the drives say about themselves, through the service that asks them as root anyway.
+fn health() -> Vec<Card> {
+    // Without `--auto-start=no` the question alone would start the service on a server.
+    let args = [
+        "--system",
+        "--auto-start=no",
+        "--json=short",
+        "call",
+        "org.freedesktop.UDisks2",
+        "/org/freedesktop/UDisks2",
+        "org.freedesktop.DBus.ObjectManager",
+        "GetManagedObjects",
+    ];
+    ask("/usr/bin/busctl", &args).map(|text| sick_drives(&text)).unwrap_or_default()
+}
+
+fn sick_drives(json: &str) -> Vec<Card> {
+    let Ok(all) = serde_json::from_str::<Value>(json) else { return Vec::new() };
+    let Some(objects) = all["data"][0].as_object() else { return Vec::new() };
+    let drive = |(path, about): (&String, &Value)| {
+        let get = |part: &str, name: &str| about[format!("org.freedesktop.UDisks2.{part}")][name]["data"].clone();
+        let id = path.rsplit('/').next().unwrap_or(path);
+        let model = get("Drive", "Model").as_str().unwrap_or(id).to_owned();
+        if get("Drive.Ata", "SmartFailing") == Value::Bool(true) {
+            let sign = t("sagt einen Ausfall voraus (SMART)", "predicts a failure (SMART)");
+            return Some(drive_sick(id, &model, sign));
+        }
+        let warnings = get("NVMe.Controller", "SmartCriticalWarning");
+        let bit = |warning: &Value| match warning.as_str() {
+            Some("spare") => 0b0001,
+            Some("degraded") => 0b0100,
+            Some("readonly" | "pmr_readonly") => 0b1000,
+            Some("volatile_mem") => 0b1_0000,
+            _ => 0,
+        };
+        let warning = warnings.as_array()?.iter().map(bit).fold(0, |all, one| all | one);
+        nvme_health(id, &model, warning, 0)
+    };
+    objects.iter().filter_map(drive).collect()
+}
+
+// --- memory ---
+
+/// `pressure` says for how much of the last five minutes programs had to wait for memory. Some systems switch it off,
+/// then what was moved to the drive has to do.
+fn memory(info: &str, pressure: &str) -> Option<Card> {
+    let field = |name: &str| {
+        let line = info.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))?;
+        line.split_whitespace().next()?.parse::<u64>().ok().map(|kb| kb * 1024)
+    };
+    let (total, free) = (field("MemTotal")?, field("MemAvailable")?);
+    let swapped = field("SwapTotal")?.saturating_sub(field("SwapFree")?);
+    let waited = pressure
+        .lines()
+        .find(|line| line.starts_with("some "))
+        .and_then(|line| line.split("avg300=").nth(1)?.split(' ').next()?.parse::<f64>().ok());
+    let full = match waited {
+        Some(percent) => percent >= 10.0,
+        None => free < total / 10 && swapped > total / 4,
+    };
+    full.then(|| memory_full(free, total, swapped))
+}
+
+// --- power ---
+
+fn power() -> Option<Card> {
+    if on_battery() {
+        return None;
+    }
+    // The new name first, then the one of older systems. tuned answers to both as well.
+    let services = [
+        ("org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles"),
+        ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles"),
+    ];
+    let profile = services.iter().find_map(|(name, path)| {
+        ask("/usr/bin/busctl", &["--system", "--auto-start=no", "get-property", name, path, name, "ActiveProfile"])
+    });
+    let cpu = |file: &str| read(format!("/sys/devices/system/cpu/cpu0/cpufreq/{file}")).trim().to_owned();
+    let measured = saving(
+        profile.as_deref(),
+        read("/etc/tuned/active_profile").trim(),
+        (&cpu("scaling_driver"), &cpu("scaling_governor")),
+        (cpu("scaling_max_freq").parse().ok(), cpu("cpuinfo_max_freq").parse().ok()),
+    )?;
+    let tool = PathBuf::from("/usr/bin/powerprofilesctl");
+    let help = (profile.is_some_and(|text| text.contains("power-saver")) && tool.exists()).then(|| {
+        let args = ["set", "balanced"].map(str::to_owned).to_vec();
+        remedy(
+            "power",
+            t("Energieprofil „Ausgewogen“", "Power profile “Balanced”"),
+            t("Der Prozessor darf wieder schneller laufen", "The processor may run faster again"),
+            t("Der Computer braucht unter Last mehr Strom.", "The computer uses more power under load."),
+            false,
+            Plan::Command(vec![Fixed { program: tool, args, interactive: false }]),
+        )
+    });
+    Some(power_saving(measured, help))
+}
+
+/// Is there a battery, and is nothing plugged in?
+fn on_battery() -> bool {
+    let supplies: Vec<PathBuf> =
+        fs::read_dir("/sys/class/power_supply").into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+    let is = |supply: &PathBuf, kind: &str| read(supply.join("type")).trim() == kind;
+    // The batteries of a mouse say "Device".
+    let own = |supply: &PathBuf| is(supply, "Battery") && read(supply.join("scope")).trim() != "Device";
+    supplies.iter().any(own)
+        && !supplies.iter().any(|supply| !is(supply, "Battery") && number(supply.join("online")) == Some(1))
+}
+
+/// `speeds` is what the processor is allowed and what it could do.
+fn saving(
+    profile: Option<&str>,
+    tuned: &str,
+    (driver, governor): (&str, &str),
+    speeds: (Option<u64>, Option<u64>),
+) -> Option<Text> {
+    if profile.is_some_and(|answer| answer.contains("\"power-saver\"")) {
+        return Some(t("Energieprofil „Energiesparen“", "Power profile “Power saver”"));
+    }
+    if tuned.contains("powersave") {
+        return Some(t(&format!("tuned-Profil {tuned}"), &format!("tuned profile {tuned}")));
+    }
+    // The drivers of Intel and AMD call their normal setting "powersave" too.
+    if governor == "powersave" && !driver.contains("pstate") {
+        return Some(t("Der Regler des Prozessors steht auf „powersave“", "The processor governor is “powersave”"));
+    }
+    let (allowed, possible) = (speeds.0?, speeds.1?);
+    let percent = allowed * 100 / possible.max(1);
+    (percent < 90).then(|| {
+        t(
+            &format!("Der Prozessor darf höchstens {percent} Prozent"),
+            &format!("The processor may use {percent} percent at most"),
+        )
+    })
+}
+
+// --- restart and start ---
+
+fn restart() -> Option<Card> {
+    // Debian and Ubuntu, openSUSE, and Fedora Silverblue and its relatives leave a mark.
+    let marks = ["/run/reboot-required", "/run/reboot-needed", "/run/ostree/staged-deployment"];
+    let marked = marks.iter().any(|mark| Path::new(mark).exists());
+    if !marked && !kernel_gone() && !updated_since_start() {
+        return None;
+    }
+    let why = t(
+        "Ein Update ist erst nach dem Neustart fertig. Bis dahin laufen die alten Teile weiter.",
+        "An update is only finished after the restart. Until then the old parts keep running.",
+    );
+    Some(restart_due(uptime(), why, None))
+}
+
+/// Arch replaces the kernel on the spot. Until the restart new drivers can no longer be loaded.
+fn kernel_gone() -> bool {
+    let running = read("/proc/sys/kernel/osrelease");
+    let modules = Path::new("/usr/lib/modules");
+    let others = fs::read_dir(modules).into_iter().flatten().flatten().any(|e| e.path().join("kernel").is_dir());
+    // The kernel of WSL comes from Windows.
+    others && !running.contains("microsoft") && !running.trim().is_empty() && !modules.join(running.trim()).exists()
+}
+
+/// The same question `dnf needs-restarting -r` asks, but in milliseconds: was one of the parts that only a restart
+/// replaces installed after the start?
+fn updated_since_start() -> bool {
+    let started = read("/proc/stat").lines().find_map(|line| line.strip_prefix("btime ")?.trim().parse::<u64>().ok());
+    let Some(started) = started.filter(|_| !Path::new("/run/ostree-booted").exists()) else { return false };
+    let format = "--qf=%{INSTALLTIME}\\n";
+    let parts = [
+        "kernel",
+        "kernel-core",
+        "kernel-default",
+        "kernel-rt-core",
+        "glibc",
+        "linux-firmware",
+        "systemd",
+        "dbus-broker",
+    ];
+    // rpm reports a failure as soon as one of them is missing, so the exit code does not help.
+    let args: Vec<&str> = ["LC_ALL=C", "/usr/bin/rpm", "-q", format].into_iter().chain(parts).collect();
+    let limits = Limits { timeout: Duration::from_millis(400), max_output: 64 * 1024 };
+    let out = Path::new("/usr/bin/rpm")
+        .exists()
+        .then(|| run::run(Path::new("/usr/bin/env"), &args, limits, &AtomicBool::new(false)));
+    let Some(Ok(out)) = out else { return false };
+    out.stdout.lines().filter_map(|line| line.trim().parse::<u64>().ok()).any(|time| time > started)
+}
+
+fn start_time() -> Option<Card> {
+    let took = until_ready(&ask("/usr/bin/systemd-analyze", &["time"])?)?;
+    // Up to here nothing is wrong, servers with many services need it.
+    if took < Duration::from_secs(45) {
+        return None;
+    }
+    let seconds = took.as_secs();
+    let blame = ask("/usr/bin/systemd-analyze", &["blame", "--no-pager"]).unwrap_or_default();
+    let slowest = blame.lines().next().and_then(|line| line.trim().rsplit_once(' '));
+    let measured = match slowest {
+        Some((longest, unit)) => t(
+            &format!("{seconds} Sekunden, am längsten {unit} ({longest})"),
+            &format!("{seconds} seconds, longest {unit} ({longest})"),
+        ),
+        None => t(&format!("{seconds} Sekunden"), &format!("{seconds} seconds")),
+    };
+    Some(card(
+        "start",
+        Level::Hint,
+        t("Der Start dauert lange", "Starting takes long"),
+        t(
+            "Dienste starten gleichzeitig und warten aufeinander, der langsamste ist deshalb nur ein Hinweis. Schalten Sie ab, was Sie nicht brauchen.",
+            "Services start at the same time and wait for each other, so the slowest one is only a hint. Switch off what you do not need.",
+        ),
+        Some(measured),
+        Some(Help::Tab("background")),
+    ))
+}
+
+/// From "graphical.target reached after 1min 4.298s in userspace." The sum in the first line also counts services that
+/// were only started much later, so it is of no use.
+fn until_ready(text: &str) -> Option<Duration> {
+    let took = text.split(" reached after ").nth(1)?.split(" in userspace").next()?;
+    let mut seconds = 0.0;
+    for piece in took.split_whitespace() {
+        let units = [("min", 60.0), ("ms", 0.001), ("h", 3600.0), ("s", 1.0)];
+        let (value, unit) = units.iter().find_map(|(name, unit)| Some((piece.strip_suffix(name)?, unit)))?;
+        seconds += value.parse::<f64>().ok()? * unit;
+    }
+    Duration::try_from_secs_f64(seconds).ok()
+}
+
+// --- build folders ---
+
+pub(super) fn project_roots(cx: &Context) -> Vec<PathBuf> {
+    cx.var("HOME").map(PathBuf::from).into_iter().collect()
+}
+
+pub(super) fn has_dev_drive() -> bool {
+    false
+}
+
+/// The search of GNOME and KDE leaves out most build folders by itself, so only what it really used counts.
+pub(super) fn search_index(_cx: &Context, items: &[Item], _folders: &[PathBuf]) -> Option<Card> {
+    const INDEXERS: &[&str] = &[
+        "baloo_file",
+        "baloo_file_extractor",
+        "tracker-miner-fs-3",
+        "tracker-extract-3",
+        "localsearch-3",
+        "localsearch-extractor-3",
+    ];
+    let cpu: Duration = items.iter().filter(|item| runs_file(item, INDEXERS)).map(|item| item.cpu).sum();
+    if cpu < Duration::from_secs(600) || cpu * 50 < uptime() {
+        return None;
+    }
+    let minutes = cpu.as_secs() / 60;
+    Some(card(
+        "search-index",
+        Level::Hint,
+        t("Die Suche im Hintergrund arbeitet viel", "The search in the background works a lot"),
+        t(
+            "Sie liest jede geänderte Datei neu. Nehmen Sie Ordner mit vielen Änderungen in den Einstellungen der Suche aus, zum Beispiel Ihre Projekte.",
+            "It reads every changed file again. Exclude folders with many changes in the settings of the search, such as your projects.",
+        ),
+        Some(t(
+            &format!("{minutes} Minuten Rechenzeit seit dem Start"),
+            &format!("{minutes} minutes of processor time since the start"),
+        )),
+        Some(Help::Tab("background")),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MOUNTS: &str = "28 1 8:1 / / rw,relatime shared:1 - ext4 /dev/root rw,discard,errors=remount-ro\n\
+        30 28 0:25 / /proc rw,nosuid shared:5 - proc proc rw\n\
+        52 50 8:15 / /mnt/my\\040disk rw,relatime - xfs /dev/sdb1 rw\n\
+        60 28 7:4 / /snap/jq/32 ro,nodev - squashfs /dev/loop4 ro\n";
+
+    #[test]
+    fn mounts_on_drives_are_told_from_the_rest() {
+        let all = mounts(MOUNTS);
+        assert_eq!(all.iter().map(|mount| mount.point.as_str()).collect::<Vec<_>>(), ["/", "/mnt/my disk"]);
+        assert!(all[0].has("discard") && all[0].has("errors") && !all[1].has("discard"));
+    }
+
+    #[test]
+    fn memory_is_full_when_programs_wait_for_it() {
+        let info = "MemTotal: 16000000 kB\nMemAvailable: 1000000 kB\nSwapTotal: 8000000 kB\nSwapFree: 2000000 kB\n";
+        let waits = |percent: &str| format!("some avg10=0.00 avg60=0.00 avg300={percent} total=0\nfull avg10=0.00\n");
+        assert!(memory(info, &waits("23.51")).is_some());
+        assert!(memory(info, &waits("0.40")).is_none(), "full, but nobody waits");
+        assert!(memory(info, "").is_some(), "the kernel does not tell, so swap decides");
+        assert!(memory(&info.replace("SwapFree: 2", "SwapFree: 7"), "").is_none());
+    }
+
+    #[test]
+    fn drives_of_udisks_are_judged_by_their_own_word() {
+        let json = r#"{"type":"a{oa{sa{sv}}}","data":[{
+            "/org/freedesktop/UDisks2/drives/Good":{"org.freedesktop.UDisks2.Drive":{"Model":{"type":"s","data":"Good"}},
+                "org.freedesktop.UDisks2.Drive.Ata":{"SmartFailing":{"type":"b","data":false}}},
+            "/org/freedesktop/UDisks2/drives/Old":{"org.freedesktop.UDisks2.Drive":{"Model":{"type":"s","data":"Old"}},
+                "org.freedesktop.UDisks2.Drive.Ata":{"SmartFailing":{"type":"b","data":true}}},
+            "/org/freedesktop/UDisks2/drives/Warm":{"org.freedesktop.UDisks2.Drive":{"Model":{"type":"s","data":"Warm"}},
+                "org.freedesktop.UDisks2.NVMe.Controller":{"SmartCriticalWarning":{"type":"as","data":["temperature"]}}},
+            "/org/freedesktop/UDisks2/drives/Spent":{"org.freedesktop.UDisks2.Drive":{"Model":{"type":"s","data":"Spent"}},
+                "org.freedesktop.UDisks2.NVMe.Controller":{"SmartCriticalWarning":{"type":"as","data":["temperature","spare"]}}}
+        }]}"#;
+        let ids: Vec<String> = sick_drives(json).into_iter().map(|card| card.id).collect();
+        assert_eq!(ids, ["speed:disk-health:Old", "speed:disk-health:Spent"]);
+        assert!(sick_drives("Call failed: Unit not found").is_empty());
+    }
+
+    #[test]
+    fn the_normal_setting_of_intel_and_amd_is_no_saving() {
+        let full = (Some(4_000_000), Some(4_000_000));
+        assert_eq!(saving(Some("s \"balanced\"\n"), "", ("intel_pstate", "powersave"), full), None);
+        assert!(saving(Some("s \"power-saver\"\n"), "", ("intel_pstate", "powersave"), full).is_some());
+        assert!(saving(None, "", ("acpi-cpufreq", "powersave"), full).is_some());
+        assert!(saving(None, "powersave", ("", ""), (None, None)).is_some());
+        let half = saving(None, "balanced", ("amd-pstate-epp", "powersave"), (Some(2_000_000), Some(4_000_000)));
+        assert!(half.is_some_and(|text| text.en.contains("50 percent")));
+    }
+
+    #[test]
+    fn the_start_is_measured_until_the_computer_is_ready() {
+        let text = "Startup finished in 1.079s (kernel) + 1min 38.494s (userspace) = 1min 39.574s \n\
+                    graphical.target reached after 1min 11.298s in userspace.\n";
+        assert_eq!(until_ready(text), Some(Duration::from_millis(71_298)));
+        assert_eq!(until_ready("Bootup is not yet finished.\n"), None);
+    }
+}
