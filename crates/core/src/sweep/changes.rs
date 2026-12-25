@@ -3,14 +3,16 @@
 //! `units`.
 
 use super::registry::SavedKey;
-use super::{Outcome, failed, registry, rights, services, tasks, units};
-use crate::context;
+use super::units::Link;
+use super::{Outcome, explain, failed, missing, registry, rights, services, tasks, units};
 use crate::finding::{Change, RegData, Start};
 use crate::text::{Text, t};
+use crate::{context, places};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Write};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 /// The state before a change, enough to bring it back. Goes into the journal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,8 +24,13 @@ pub(crate) enum Before {
     /// The value or the whole key. Empty: there was no value.
     Registry(Vec<SavedKey>),
     Service(Start),
-    /// A task or unit was on
+    /// A task was on
     Switch(bool),
+    /// A unit was on, and the links that made it so
+    Unit {
+        on: bool,
+        links: Vec<Link>,
+    },
     /// A removed service or task, in the format of its module.
     Definition(String),
 }
@@ -41,7 +48,7 @@ pub(crate) struct Backup {
 
 /// Where the states from before are kept.
 pub(super) trait Keeper {
-    /// Is anything saved at all? Traces are not, and then a key may be of any size.
+    /// Is anything saved at all? Traces are not.
     fn saves(&self) -> bool;
     /// Keeps all of them before the first change is made. Once for the whole finding: every save waits for the disk.
     fn save(&mut self, backups: &[Backup]) -> io::Result<()>;
@@ -49,46 +56,125 @@ pub(super) trait Keeper {
     fn keep_only(&mut self, backups: &[Backup]);
 }
 
+/// Is this change possible? Only reads. Sources ask it while searching, so nothing is offered that is refused later. For
+/// long lists of registry keys [`registry::allowed`] is the quick first question.
+pub fn possible(change: &Change) -> Result<(), Text> {
+    // Outside of the profile it is made with administrator rights, even when this process has none.
+    if let Change::MoveFile { from: path, .. } | Change::WriteText { path, .. } = change.plain()
+        && places::needs_admin(path)
+    {
+        check_place(path, true)?;
+    }
+    look(change).map(|_| ())
+}
+
+/// The change under the condition that everything is still as it is now, and that `missing` is still missing. An error
+/// when it is not allowed anyway.
+#[allow(dead_code, reason = "the areas orphans and background make their changes with it")]
+pub(crate) fn if_still(change: Change, missing: Option<PathBuf>) -> Result<Change, Text> {
+    let before = look(&change)?.ok_or_else(|| t("Hier ist nichts mehr zu tun", "There is nothing left to do here"))?;
+    Ok(Change::IfStill { seen: state(&change, before), change: Box::new(change), missing })
+}
+
+/// What the search and `sweep` compare, as a fingerprint. The same with and without administrator rights, so nothing
+/// that only one of them can read.
+fn state(change: &Change, before: Before) -> String {
+    let text = match (change, before) {
+        // Installed again it has another date or leads somewhere else.
+        (Change::MoveFile { from, .. }, _) => {
+            let about = fs::symlink_metadata(from).and_then(|meta| Ok((meta.len(), meta.modified()?)));
+            format!("{:?} {:?}", about.ok(), fs::read_link(from).ok())
+        }
+        // The key itself says it all, the rights and what is below only administrators can read.
+        (Change::ServiceGone { .. }, Before::Definition(json)) => {
+            let first = serde_json::from_str::<Vec<SavedKey>>(&json).ok().and_then(|tree| tree.into_iter().next());
+            format!("{:?}", first.map(|key| key.values))
+        }
+        (_, Before::Registry(keys)) => {
+            format!("{:?}", keys.into_iter().map(|key| (key.key, key.values)).collect::<Vec<_>>())
+        }
+        (_, before) => format!("{before:?}"),
+    };
+    Sha256::digest(text).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Without the changes in a key that goes as a whole anyway. Lists of winapp2 name a key and then those below it.
+fn without_nested(list: &[Change]) -> Vec<&Change> {
+    let whole = list.iter().filter(|change| registry::allowed(change).is_ok());
+    let whole: Vec<String> = whole
+        .filter_map(|change| match change.plain() {
+            Change::RegKey { key } => Some(key.to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    let covered = |key: &str, itself: bool| {
+        let key = key.to_lowercase();
+        let rest = |other: &String| key.strip_prefix(other.as_str());
+        whole.iter().filter_map(rest).any(|rest| rest.starts_with('\\') || (itself && rest.is_empty()))
+    };
+    list.iter()
+        .filter(|change| match change.plain() {
+            Change::RegKey { key } => !covered(key, false),
+            Change::RegValue { key, .. } => !covered(key, true),
+            _ => true,
+        })
+        .collect()
+}
+
 /// Makes the changes in order. They must not build on each other: all are looked at before the first is made.
 ///
 /// Every change is made whole or not at all. One that is not possible does not hold up the others: a finding of the
 /// orphans has many entries that know nothing of each other. Only when the backup fails nothing happens at all.
 pub(super) fn apply_all(list: &[Change], keeper: &mut dyn Keeper) -> Outcome {
+    let list = without_nested(list);
     let mut done = Outcome::default();
     let mut left: Vec<Text> = Vec::new();
-    let mut backups = Vec::new();
-    for change in list {
-        match look(change, keeper.saves()) {
-            Ok(Some(before)) => backups.push(Backup { change: change.clone(), before }),
+    let mut ready = Vec::new();
+    for &change in &list {
+        if !keeper.saves() {
+            match forget(change) {
+                Ok(()) => done.count += 1,
+                Err(why) => left.push(why),
+            }
+            continue;
+        }
+        match look(change) {
+            Ok(Some(before)) => ready.push((change, Backup { change: change.plain().clone(), before })),
             // Someone was faster. It is as wanted, and undoing would undo their work.
             Ok(None) => done.count += 1,
             Err(why) => left.push(why),
         }
     }
-    if !backups.is_empty()
-        && let Err(e) = keeper.save(&backups)
+    let all: Vec<Backup> = ready.iter().map(|(_, backup)| backup.clone()).collect();
+    if !all.is_empty()
+        && let Err(e) = keeper.save(&all)
     {
+        let why = explain(&e);
         return Outcome::stuck(t(
-            &format!("Sicherung ging nicht, nichts geändert: {e}"),
-            &format!("Backup failed, nothing changed: {e}"),
+            &format!("Sicherung ging nicht, nichts geändert: {}", why.de),
+            &format!("Backup failed, nothing changed: {}", why.en),
         ));
     }
-    let saved = backups.len();
-    let saves = keeper.saves();
-    backups.retain(|backup| match change_now(&backup.change, &backup.before, saves) {
-        Ok(()) => {
-            done.count += 1;
-            true
+    let mut kept = Vec::new();
+    for (change, backup) in ready {
+        let stays = match change_now(change, &backup.before) {
+            Ok(made) => {
+                done.count += 1;
+                made
+            }
+            Err((why, untouched)) => {
+                left.push(why);
+                !untouched
+            }
+        };
+        if stays {
+            kept.push(backup);
         }
-        Err((why, untouched)) => {
-            left.push(why);
-            !untouched
-        }
-    });
-    if backups.len() < saved {
-        keeper.keep_only(&backups);
     }
-    if backups.iter().any(|backup| registry::in_environment(&backup.change)) {
+    if kept.len() < all.len() {
+        keeper.keep_only(&kept);
+    }
+    if kept.iter().any(|backup| registry::in_environment(&backup.change)) {
         registry::announce();
     }
     done.open = match left.as_slice() {
@@ -105,29 +191,56 @@ pub(super) fn apply_all(list: &[Change], keeper: &mut dyn Keeper) -> Outcome {
     done
 }
 
-/// The change itself. The error also says whether everything is as before.
-fn change_now(change: &Change, before: &Before, saves: bool) -> Result<(), (Text, bool)> {
+/// A change to traces: nothing is saved, so nothing is compared or brought back either. A key goes with whatever is in
+/// it at that moment, programs write to such keys all the time.
+fn forget(change: &Change) -> Result<(), Text> {
+    match change {
+        // The keys of classes have to be looked at first.
+        Change::RegKey { key } if !registry::is_class(key) => {
+            registry::allowed(change)?;
+            registry::delete_all(key)
+        }
+        _ => match look(change)? {
+            Some(before) => make(change.plain(), &before),
+            None => Ok(()),
+        },
+    }
+}
+
+/// The change itself, `false` when somebody else just made it. The error also says whether everything is as before.
+fn change_now(change: &Change, before: &Before) -> Result<bool, (Text, bool)> {
     // Saving waits for the disk. What an installer has changed in the meantime, such as PATH, must not be lost.
     // ponytail: a moment is left between this look and the change. The registry and files offer nothing that closes it
     // without locking everybody else out.
-    match look(change, saves) {
+    match look(change) {
         Ok(Some(now)) if now == *before => {}
+        Ok(None) => return Ok(false),
         Ok(_) => return Err((moved_on(), true)),
         Err(why) => return Err((why, true)),
     }
-    make(change, before).map_err(|why| (why, bring_back(change, before).is_ok()))
+    let change = change.plain();
+    make(change, before).map(|()| true).map_err(|why| (why, bring_back(change, before).is_ok()))
 }
 
 /// Is this change allowed, and is everything as the search saw it? Then the state before it. `None` when it is
 /// already as wanted.
-fn look(change: &Change, saves: bool) -> Result<Option<Before>, Text> {
-    let switched = |now: bool, on: bool| (now != on).then_some(Before::Switch(now));
+fn look(change: &Change) -> Result<Option<Before>, Text> {
+    let elevated = context::is_elevated();
     match change {
+        Change::IfStill { change, seen, missing } => {
+            if missing.as_ref().is_some_and(|path| !missing::path_is_missing(path)) {
+                return Err(t("Das Programm dazu ist wieder da", "Its program is there again"));
+            }
+            match look(change)? {
+                Some(before) if state(change, before.clone()) != *seen => Err(moved_on()),
+                now => Ok(now),
+            }
+        }
         Change::MoveFile { from, to } => {
-            check_place(from)?;
-            check_place(to)?;
+            check_place(from, elevated)?;
+            check_place(to, elevated)?;
             if !is_file_or_link(from) {
-                return Err(moved_on());
+                return if exists(from)? { Err(moved_on()) } else { Ok(None) };
             }
             // A target that is there would be replaced, and undoing could not bring it back.
             if fs::symlink_metadata(to).is_ok() {
@@ -138,17 +251,24 @@ fn look(change: &Change, saves: bool) -> Result<Option<Before>, Text> {
             }
             Ok(Some(Before::Nothing))
         }
-        Change::WriteText { path, before, .. } => {
-            check_place(path)?;
+        Change::WriteText { path, before, after } => {
+            check_place(path, elevated)?;
             let now = read(path)?;
+            if now.as_deref() == Some(after.as_bytes()) {
+                return Ok(None);
+            }
             if now.as_deref() != before.as_ref().map(String::as_bytes) {
                 return Err(moved_on());
             }
             Ok(Some(Before::File(now)))
         }
-        Change::RegSet { key, name, before, .. } => {
+        Change::RegSet { key, name, before, after } => {
             registry::allowed(change)?;
+            registry::is_reachable(key)?;
             let now = registry::value(key, name)?;
+            if now.as_ref() == Some(after) {
+                return Ok(None);
+            }
             if now != *before {
                 return Err(moved_on());
             }
@@ -156,32 +276,50 @@ fn look(change: &Change, saves: bool) -> Result<Option<Before>, Text> {
         }
         Change::RegValue { key, name } => {
             registry::allowed(change)?;
-            let now = registry::value(key, name)?.ok_or_else(moved_on)?;
+            if !registry::is_reachable(key)? {
+                return Ok(None);
+            }
+            let Some(now) = registry::value(key, name)? else { return Ok(None) };
+            #[cfg(windows)]
+            if registry::program_of_rule(key, &now).is_some_and(|program| !missing::program_is_missing(&program, false))
+            {
+                return Err(t(
+                    "Das Programm dieser Regel ist da oder nicht eindeutig",
+                    "The program of this rule exists or is not clear",
+                ));
+            }
             Ok(Some(one_value(key, name, Some(now))))
         }
         Change::RegKey { key } => {
             registry::allowed(change)?;
-            let tree = if saves { registry::tree(key)? } else { registry::tree_of_any_size(key)? };
-            let tree = tree.ok_or_else(moved_on)?;
-            if registry::serves_windows(&tree) {
+            let tree = registry::tree(key)?;
+            if tree.as_ref().is_some_and(|tree| registry::serves_windows(tree)) {
                 return Err(t(&format!("{key} gehört zu Windows"), &format!("{key} belongs to Windows")));
             }
-            Ok(Some(Before::Registry(tree)))
+            Ok(tree.map(Before::Registry))
         }
         Change::Service { name, start } => {
+            services::may_start(name, *start)?;
             let now = services::start(name)?;
             Ok((now != *start).then_some(Before::Service(now)))
         }
-        Change::ServiceGone { name } => services::definition(name).map(|old| Some(Before::Definition(old))),
-        Change::Task { path, on } => tasks::is_on(path).map(|now| switched(now, *on)),
-        Change::TaskGone { path } => tasks::definition(path).map(|old| Some(Before::Definition(old))),
-        Change::Unit { name, user, on } => units::is_on(name, *user).map(|now| switched(now, *on)),
+        Change::ServiceGone { name } => Ok(services::definition(name)?.map(Before::Definition)),
+        Change::Task { path, on } => {
+            tasks::may_switch(path)?;
+            let now = tasks::is_on(path)?;
+            Ok((now != *on).then_some(Before::Switch(now)))
+        }
+        Change::TaskGone { path } => Ok(tasks::definition(path)?.map(Before::Definition)),
+        Change::Unit { name, user, on } => {
+            let now = units::before(name, *user, *on)?;
+            Ok((now.on != *on).then_some(Before::Unit { on: now.on, links: now.links }))
+        }
     }
 }
 
 fn one_value(key: &str, name: &str, data: Option<RegData>) -> Before {
     let values = data.into_iter().map(|data| (name.to_owned(), data)).collect();
-    Before::Registry(vec![SavedKey { key: key.to_owned(), values }])
+    Before::Registry(vec![SavedKey { key: key.to_owned(), values, rights: None }])
 }
 
 fn make(change: &Change, before: &Before) -> Result<(), Text> {
@@ -201,14 +339,32 @@ fn make(change: &Change, before: &Before) -> Result<(), Text> {
     }
 }
 
-/// Brings back the states before these changes, the last one first. Returns the ones that are stuck, with the reason.
-pub(crate) fn undo(backups: Vec<Backup>) -> Vec<(Backup, Text)> {
+/// Is this about the settings of one user? For somebody else the same change means something else.
+fn is_of_a_user(change: &Change) -> bool {
+    match change.plain() {
+        Change::RegSet { key, .. } | Change::RegValue { key, .. } | Change::RegKey { key } => {
+            key.get(..4).is_some_and(|hive| hive.eq_ignore_ascii_case("HKCU"))
+        }
+        Change::Unit { user, .. } => *user,
+        _ => false,
+    }
+}
+
+/// Brings back the states before these changes, the last one first. `account` made them, see [`rights::account`].
+/// Returns the ones that are stuck, with the reason.
+pub(crate) fn undo(backups: Vec<Backup>, account: &str) -> Vec<(Backup, Text)> {
+    let bring_back = |backup: &Backup| {
+        if account != rights::account() && is_of_a_user(&backup.change) {
+            return Err(t(
+                "Gehört einem anderen Benutzer und lässt sich nur in seinem Konto zurückholen",
+                "Belongs to another user and can only be undone in that account",
+            ));
+        }
+        bring_back(&backup.change, &backup.before)
+    };
     let environment = backups.iter().any(|backup| registry::in_environment(&backup.change));
-    let mut stuck: Vec<_> = backups
-        .into_iter()
-        .rev()
-        .filter_map(|backup| bring_back(&backup.change, &backup.before).err().map(|why| (backup, why)))
-        .collect();
+    let mut stuck: Vec<_> =
+        backups.into_iter().rev().filter_map(|backup| bring_back(&backup).err().map(|why| (backup, why))).collect();
     stuck.reverse();
     if environment {
         registry::announce();
@@ -220,10 +376,11 @@ pub(crate) fn undo(backups: Vec<Backup>) -> Vec<(Backup, Text)> {
 /// before already, that is fine too: a crash may have come between saving and changing, or between undoing and the
 /// note about it.
 fn bring_back(change: &Change, before: &Before) -> Result<(), Text> {
+    let elevated = context::is_elevated();
     match (change, before) {
         (Change::MoveFile { from, to }, Before::Nothing) => {
-            check_place(from)?;
-            check_place(to)?;
+            check_place(from, elevated)?;
+            check_place(to, elevated)?;
             match (is_file_or_link(from), is_file_or_link(to)) {
                 (false, true) => move_file(to, from),
                 (true, false) => Ok(()),
@@ -231,7 +388,7 @@ fn bring_back(change: &Change, before: &Before) -> Result<(), Text> {
             }
         }
         (Change::WriteText { path, after, .. }, Before::File(old)) => {
-            check_place(path)?;
+            check_place(path, elevated)?;
             let now = read(path)?;
             if now == *old {
                 return Ok(());
@@ -245,7 +402,7 @@ fn bring_back(change: &Change, before: &Before) -> Result<(), Text> {
             }
         }
         (Change::RegSet { key, name, after, .. }, Before::Registry(keys)) => {
-            let [SavedKey { key: saved, values }] = keys.as_slice() else { return Err(misfit()) };
+            let [SavedKey { key: saved, values, .. }] = keys.as_slice() else { return Err(misfit()) };
             let old = values.first().map(|(_, data)| data.clone());
             // Checked with the old value: that is the one that is written now.
             let back =
@@ -293,10 +450,7 @@ fn bring_back(change: &Change, before: &Before) -> Result<(), Text> {
             _ => Err(moved_on()),
         },
         (Change::TaskGone { path }, Before::Definition(old)) => tasks::restore(path, old),
-        (Change::Unit { name, user, .. }, Before::Switch(old)) => match units::is_on(name, *user)? {
-            now if now == *old => Ok(()),
-            _ => units::switch(name, *user, *old),
-        },
+        (Change::Unit { name, user, .. }, Before::Unit { on, links }) => units::restore(name, *user, *on, links),
         _ => Err(misfit()),
     }
 }
@@ -307,23 +461,24 @@ fn misfit() -> Text {
 
 /// What the log and messages call a change.
 pub(super) fn name_of(change: &Change) -> String {
-    match change {
+    match change.plain() {
         Change::MoveFile { from: path, .. } | Change::WriteText { path, .. } => path.display().to_string(),
         Change::RegSet { key, .. } | Change::RegValue { key, .. } | Change::RegKey { key } => key.clone(),
         Change::Task { path, .. } | Change::TaskGone { path } => path.clone(),
         Change::Service { name, .. } | Change::ServiceGone { name } | Change::Unit { name, .. } => name.clone(),
+        Change::IfStill { .. } => String::new(),
     }
 }
 
-/// May a file be changed here? With administrator rights only where nobody without them can write. There nobody can
-/// put a link in the way between our look and the change, so working with paths is safe.
-fn check_place(path: &Path) -> Result<(), Text> {
+/// May a file be changed here? With administrator rights (`elevated`) only where nobody without them can write. There
+/// nobody can put a link in the way between our look and the change, so working with paths is safe.
+fn check_place(path: &Path, elevated: bool) -> Result<(), Text> {
     let odd = || t(&format!("{}: kein klarer Pfad", path.display()), &format!("{}: not a clear path", path.display()));
     let folder = path.parent().ok_or_else(odd)?;
     if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
         return Err(odd());
     }
-    if !context::is_elevated() {
+    if !elevated {
         return Ok(());
     }
     // A folder that is still missing is created in the nearest one there is.
@@ -335,6 +490,14 @@ fn check_place(path: &Path) -> Result<(), Text> {
         &format!("{}: Mit Adminrechten nur in Ordnern, in die sonst niemand schreibt", folder.display()),
         &format!("{}: With administrator rights only in folders nobody else can write to", folder.display()),
     ))
+}
+
+fn exists(path: &Path) -> Result<bool, Text> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(failed(&e)),
+    }
 }
 
 fn is_file_or_link(path: &Path) -> bool {
@@ -372,7 +535,15 @@ fn write_file(path: &Path, bytes: &[u8], replace: bool) -> Result<(), Text> {
         fs::create_dir_all(folder)?;
         // Not the name with an ending: folders such as autostart read every *.desktop.
         let part = folder.join(format!(".the-cleaner-{}.tmp", crate::journal::new_run()));
-        let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&part)?;
+        let mut options = fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        if replace {
+            use std::os::unix::fs::OpenOptionsExt;
+            // The old file may be for its owner only. Nobody shall read along until the new one has its rights.
+            options.mode(0o600);
+        }
+        let mut file = options.open(&part)?;
         let done = file.write_all(bytes).and_then(|()| file.sync_all());
         drop(file);
         done.and_then(|()| if replace { sys::replace(&part, path) } else { sys::move_new(&part, path) }).inspect_err(
@@ -381,11 +552,12 @@ fn write_file(path: &Path, bytes: &[u8], replace: bool) -> Result<(), Text> {
             },
         )
     };
-    work().map_err(|e| failed(&e))
+    work().map_err(|e| explain(&e))
 }
 
 #[cfg(unix)]
 mod sys {
+    use crate::sweep::said;
     use std::ffi::CString;
     use std::fs;
     use std::io;
@@ -418,7 +590,11 @@ mod sys {
     pub(super) fn replace(part: &Path, path: &Path) -> io::Result<()> {
         let (old, new) = (fs::metadata(path)?, fs::metadata(part)?);
         if old.nlink() > 1 {
-            return Err(io::Error::other("the file has a second name, replacing it would separate the two"));
+            return Err(said(
+                io::ErrorKind::Other,
+                "Die Datei hat noch einen zweiten Namen (harter Link), Ersetzen würde beide trennen",
+                "The file has a second name (hard link), replacing it would separate the two",
+            ));
         }
         if (old.uid(), old.gid()) != (new.uid(), new.gid()) {
             chown(part, Some(old.uid()), Some(old.gid()))?;
@@ -432,36 +608,20 @@ mod sys {
 mod sys {
     use crate::sweep::rights::io_error;
     use std::io;
-    use std::os::windows::ffi::OsStrExt;
     use std::path::Path;
     use windows::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW, REPLACE_FILE_FLAGS, ReplaceFileW};
-    use windows::core::PCWSTR;
-
-    fn wide(path: &Path) -> Vec<u16> {
-        path.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
-    }
+    use windows::core::{HSTRING, PCWSTR};
 
     pub(super) fn move_new(from: &Path, to: &Path) -> io::Result<()> {
-        let (from, to) = (wide(from), wide(to));
-        // SAFETY: both texts end with zero. Without the flag to replace Windows refuses a target that is there.
-        unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), MOVEFILE_WRITE_THROUGH) }.map_err(io_error)
+        // SAFETY: only reads the texts. Without the flag to replace Windows refuses a target that is there.
+        unsafe { MoveFileExW(&HSTRING::from(from), &HSTRING::from(to), MOVEFILE_WRITE_THROUGH) }.map_err(io_error)
     }
 
     /// The new file takes over rights, owner and attributes of the old one.
     pub(super) fn replace(part: &Path, path: &Path) -> io::Result<()> {
-        let (part, path) = (wide(part), wide(path));
-        // SAFETY: both texts end with zero, no backup is wanted.
-        unsafe {
-            ReplaceFileW(
-                PCWSTR(path.as_ptr()),
-                PCWSTR(part.as_ptr()),
-                PCWSTR::null(),
-                REPLACE_FILE_FLAGS(0),
-                None,
-                None,
-            )
-        }
-        .map_err(io_error)
+        let (part, path) = (HSTRING::from(part), HSTRING::from(path));
+        // SAFETY: only reads the texts, no backup is wanted.
+        unsafe { ReplaceFileW(&path, &part, PCWSTR::null(), REPLACE_FILE_FLAGS(0), None, None) }.map_err(io_error)
     }
 }
 
@@ -473,12 +633,14 @@ mod tests {
     #[derive(Default)]
     struct Memory<'a> {
         kept: Vec<Backup>,
+        /// As for traces
+        nothing: bool,
         on_save: Option<&'a dyn Fn() -> io::Result<()>>,
     }
 
     impl Keeper for Memory<'_> {
         fn saves(&self) -> bool {
-            true
+            !self.nothing
         }
 
         fn save(&mut self, backups: &[Backup]) -> io::Result<()> {
@@ -499,7 +661,7 @@ mod tests {
 
     /// Undoes, and says whether all of it worked.
     fn back(saved: &[Backup]) -> bool {
-        undo(saved.to_vec()).is_empty()
+        undo(saved.to_vec(), rights::account()).is_empty()
     }
 
     fn write(path: &Path, before: Option<&str>, after: &str) -> Change {
@@ -574,6 +736,45 @@ mod tests {
     }
 
     #[test]
+    fn a_change_with_a_condition_only_happens_when_nothing_has_moved_on() {
+        let dir = rights::test_dir();
+        let [entry, away, program] = ["entry.lnk", "away", "tool"].map(|name| dir.path().join(name));
+        fs::write(&entry, "to the tool").unwrap();
+        let change = Change::MoveFile { from: entry.clone(), to: away.clone() };
+        let change = if_still(change, Some(program.clone())).unwrap();
+
+        fs::write(&program, "installed again").unwrap();
+        let (outcome, saved) = apply(std::slice::from_ref(&change));
+        assert!(outcome.open.unwrap().en.contains("there again") && saved.is_empty() && entry.exists());
+        fs::remove_file(&program).unwrap();
+
+        fs::write(&entry, "another entry with the same name").unwrap();
+        assert!(apply(std::slice::from_ref(&change)).0.open.is_some() && entry.exists());
+
+        let change = Change::MoveFile { from: entry.clone(), to: away.clone() };
+        let (outcome, saved) = apply(&[if_still(change, Some(program)).unwrap()]);
+        assert!(outcome.open.is_none() && away.exists());
+        assert!(back(&saved) && entry.exists());
+    }
+
+    #[test]
+    fn the_units_and_keys_of_a_user_are_only_undone_in_the_same_account() {
+        let key = r"HKCU\Software\The Cleaner Test\account".to_owned();
+        let list = [
+            (Change::RegValue { key, name: "App".into() }, Before::Registry(vec![])),
+            (
+                Change::Unit { name: "a.service".into(), user: true, on: false },
+                Before::Unit { on: true, links: vec![] },
+            ),
+        ];
+        for (change, before) in list {
+            let stuck = undo(vec![Backup { change, before }], "somebody else");
+            assert!(stuck.len() == 1 && stuck[0].1.en.contains("another user"));
+        }
+        assert!(!is_of_a_user(&Change::RegKey { key: r"HKLM\Software\Old".into() }));
+    }
+
+    #[test]
     fn one_entry_that_is_stuck_does_not_hold_up_the_others() {
         let dir = rights::test_dir();
         let [a, b, c] = ["a", "b", "c"].map(|name| dir.path().join(name));
@@ -622,6 +823,173 @@ mod tests {
         }
     }
 
+    /// A branch for one test, with nothing in it but what the test puts there.
+    #[cfg(windows)]
+    struct Branch(String);
+
+    #[cfg(windows)]
+    impl Branch {
+        fn new(name: &str) -> Self {
+            Self(format!(r"HKCU\Software\The Cleaner Test\{name} {}", crate::journal::new_run()))
+        }
+
+        /// The full name of a key in it, with one value.
+        fn key(&self, name: &str) -> String {
+            let key = format!(r"{}\{name}", self.0);
+            registry::set_value(&key, "File", &RegData { kind: 3, data: vec![1, 2, 3] }).unwrap();
+            key
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Branch {
+        fn drop(&mut self) {
+            let _ = registry::delete_all(&self.0);
+            let _ = registry::delete_tree(&[SavedKey {
+                key: r"HKCU\Software\The Cleaner Test".into(),
+                ..SavedKey::default()
+            }]);
+        }
+    }
+
+    #[cfg(windows)]
+    fn gone(key: &str) -> bool {
+        registry::is_there(key) == Ok(false)
+    }
+
+    /// Any program of the user may put a link in the place of a key while we are at work. In HKLM that could lead to
+    /// the program of a service.
+    #[cfg(windows)]
+    #[test]
+    fn a_link_that_comes_in_between_leads_nowhere() {
+        let branch = Branch::new("link");
+        let [one, two, victim] = ["one", "two", r"victim\sub"].map(|name| branch.key(name));
+        let whole = |key: &str| Change::RegKey { key: key.to_owned() };
+        let trap = || {
+            registry::delete_all(&two).unwrap();
+            registry::plant_link(&two, &victim);
+            Ok(())
+        };
+        let before = registry::tree(&victim).unwrap();
+        let mut memory = Memory { on_save: Some(&trap), ..Memory::default() };
+        let outcome = apply_all(&[whole(&one), whole(&two)], &mut memory);
+        assert!(outcome.count == 1 && outcome.open.is_some() && gone(&one));
+        assert_eq!(registry::tree(&victim).unwrap(), before, "deleted or written through the link");
+
+        // The same for a single value, for undoing, and for traces.
+        let value = Change::RegValue { key: two.clone(), name: "File".into() };
+        assert_eq!(apply(&[value]).0.count, 0);
+        registry::plant_link(&one, &victim);
+        assert!(!back(&memory.kept), "undone into the target");
+        assert!(registry::delete_all(&one).is_err() && registry::delete_all(&format!(r"{one}\below")).is_err());
+        assert_eq!(registry::tree(&victim).unwrap(), before);
+        // A link into nowhere: Windows would create its target.
+        let nowhere = format!(r"{}\nowhere", branch.0);
+        registry::remove_link(&one);
+        registry::plant_link(&one, &nowhere);
+        assert!(registry::create_over(&one).is_err() && !back(&memory.kept));
+        assert!(gone(&nowhere), "created through the link");
+        registry::remove_link(&one);
+        registry::remove_link(&two);
+        assert!(back(&memory.kept));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_key_comes_back_with_its_rights_also_when_deleting_fails() {
+        let branch = Branch::new("rights");
+        let [key, sub] = ["secret", r"secret\sub"].map(|name| branch.key(name));
+        let me = rights::account();
+        // Only for SYSTEM and me, and the key below takes it over
+        registry::set_rules(&key, &format!("D:P(A;OICI;KA;;;SY)(A;OICI;KA;;;{me})"));
+        let before = registry::tree(&key).unwrap().unwrap();
+        let (outcome, saved) = apply(&[Change::RegKey { key: key.clone() }]);
+        assert!(outcome.open.is_none() && gone(&key), "{:?}", outcome.open);
+        assert!(back(&saved));
+        assert_eq!(registry::tree(&key).unwrap().unwrap(), before);
+
+        // The last one is locked: then the others are not even touched.
+        registry::set_rules(&key, &format!("D:P(D;;SD;;;{me})(A;OICI;KA;;;{me})"));
+        let before = registry::tree(&key).unwrap().unwrap();
+        let (outcome, saved) = apply(&[Change::RegKey { key: key.clone() }]);
+        assert!(outcome.open.is_some() && saved.is_empty());
+        assert_eq!(registry::tree(&key).unwrap().unwrap(), before);
+        assert!(!gone(&sub));
+        registry::set_rules(&key, &format!("D:P(A;OICI;KA;;;{me})"));
+    }
+
+    /// Winapp2 names a key and then the ones below it, in either order.
+    #[cfg(windows)]
+    #[test]
+    fn a_key_inside_of_another_one_is_done_with_it() {
+        for turned in [false, true] {
+            for traces in [false, true] {
+                let branch = Branch::new("nested");
+                let [upper, lower] = ["upper", r"upper\lower"].map(|name| branch.key(name));
+                let mut list = vec![
+                    Change::RegKey { key: upper.clone() },
+                    Change::RegKey { key: lower },
+                    Change::RegValue { key: upper.to_uppercase(), name: "File".into() },
+                ];
+                if turned {
+                    list.reverse();
+                }
+                let mut memory = Memory { nothing: traces, ..Memory::default() };
+                let outcome = apply_all(&list, &mut memory);
+                assert!(outcome.open.is_none() && outcome.count == 1 && gone(&upper), "{:?}", outcome.open);
+                // Gone already is as wanted.
+                let again = apply_all(&list, &mut Memory { nothing: traces, ..Memory::default() });
+                assert!(again.open.is_none(), "{:?}", again.open);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_entry_that_was_renewed_since_the_search_stays() {
+        let branch = Branch::new("still");
+        let key = branch.key("Run");
+        let change = Change::RegValue { key: key.clone(), name: "File".into() };
+        let still = if_still(change.clone(), None).unwrap();
+        let whole = if_still(Change::RegKey { key: key.clone() }, None).unwrap();
+        let new = RegData { kind: 3, data: vec![9] };
+        registry::set_value(&key, "File", &new).unwrap();
+        for change in [&still, &whole] {
+            let (outcome, saved) = apply(std::slice::from_ref(change));
+            assert!(outcome.count == 0 && outcome.open.is_some() && saved.is_empty());
+        }
+        assert_eq!(registry::value(&key, "File").unwrap(), Some(new));
+        let (outcome, saved) = apply(&[if_still(change, None).unwrap()]);
+        assert!(outcome.count == 1 && back(&saved));
+    }
+
+    /// Windows and programs write to such keys all the time.
+    #[cfg(windows)]
+    #[test]
+    fn traces_go_although_somebody_is_writing() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let branch = Branch::new("busy");
+        let key = branch.key("Recent");
+        for n in 0..300 {
+            registry::set_value(&key, &n.to_string(), &RegData { kind: 4, data: vec![0; 4] }).unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        let outcome = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                // Only while the key is there: it writes to it and does not make it again.
+                while !stop.load(Ordering::Relaxed) && !gone(&key) {
+                    let count = RegData { kind: 4, data: (crate::journal::new_run() as u32).to_le_bytes().to_vec() };
+                    let _ = registry::write_if_there(&key, "Counter", &count);
+                }
+            });
+            let mut memory = Memory { nothing: true, ..Memory::default() };
+            let outcome = apply_all(&[Change::RegKey { key: key.clone() }], &mut memory);
+            stop.store(true, Ordering::Relaxed);
+            outcome
+        });
+        assert!(outcome.open.is_none() && gone(&key), "{:?}", outcome.open);
+    }
+
     /// In a branch of its own that carries a run number, so nothing real is touched.
     #[cfg(windows)]
     #[test]
@@ -649,12 +1017,13 @@ mod tests {
         assert!(!back(&saved));
         assert_eq!(registry::value(&sub, "File").unwrap().unwrap().data, [9]);
         // A backup of another key is never written.
-        let other = Before::Registry(vec![SavedKey { key: r"HKCU\Software\Other".into(), values: vec![] }]);
+        let other = Before::Registry(vec![SavedKey { key: r"HKCU\Software\Other".into(), ..SavedKey::default() }]);
         assert!(!back(&[Backup { change: whole, before: other }]));
 
         registry::delete_tree(&registry::tree(&key).unwrap().unwrap()).unwrap();
         // Fails while another test still has a branch here, and that is fine.
-        let _ = registry::delete_tree(&[SavedKey { key: r"HKCU\Software\The Cleaner Test".into(), values: vec![] }]);
+        let _ =
+            registry::delete_tree(&[SavedKey { key: r"HKCU\Software\The Cleaner Test".into(), ..SavedKey::default() }]);
     }
 
     /// A link to a target that does not exist. In the system test run (administrator) it has to work, otherwise the

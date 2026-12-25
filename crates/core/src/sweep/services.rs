@@ -2,9 +2,9 @@
 //! everything: so a removed service comes back with all it had, down to the last byte.
 
 #[cfg(not(windows))]
-pub(super) use none::{definition, remove, restore, set_start, start};
+pub(super) use none::{definition, may_start, remove, restore, set_start, start};
 #[cfg(windows)]
-pub(super) use win::{definition, program_is_missing, remove, restore, set_start, start};
+pub(super) use win::{definition, may_start, remove, restore, set_start, start};
 
 /// What Windows needs to start, to sign in, to be safe and to be reached. Never switched off, never removed.
 #[cfg(any(windows, test))]
@@ -92,7 +92,7 @@ const NEVER: &[&str] = &[
 ];
 
 #[cfg(any(windows, test))]
-fn is_needed(name: &str) -> bool {
+pub(super) fn is_needed(name: &str) -> bool {
     NEVER.iter().any(|needed| needed.eq_ignore_ascii_case(name))
 }
 
@@ -113,7 +113,11 @@ mod none {
         Err(no_services())
     }
 
-    pub(crate) fn definition(_name: &str) -> Result<String, Text> {
+    pub(crate) fn may_start(_name: &str, _start: Start) -> Result<(), Text> {
+        Err(no_services())
+    }
+
+    pub(crate) fn definition(_name: &str) -> Result<Option<String>, Text> {
         Err(no_services())
     }
 
@@ -129,18 +133,16 @@ mod none {
 #[cfg(windows)]
 mod win {
     use super::is_needed;
+    use crate::context;
     use crate::finding::{RegData, Start};
     use crate::sweep::failed;
+    use crate::sweep::missing::program_is_missing;
     use crate::sweep::registry::{self, SavedKey, text_of};
     use crate::text::{Text, t};
-    use std::fs;
-    use std::io::ErrorKind;
-    use std::path::Path;
     use std::thread;
     use std::time::Duration;
     use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SERVICE_EXISTS, ERROR_SERVICE_MARKED_FOR_DELETE};
     use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
-    use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
     use windows::Win32::System::Services::{
         ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, CreateServiceW, DeleteService,
         ENUM_SERVICE_STATUSW, ENUM_SERVICE_TYPE, EnumDependentServicesW, OpenSCManagerW, OpenServiceW,
@@ -150,7 +152,7 @@ mod win {
         SERVICE_ERROR, SERVICE_NO_CHANGE, SERVICE_QUERY_STATUS, SERVICE_START_TYPE, SERVICE_STATE_ALL, SERVICE_STATUS,
         SERVICE_STOPPED, SetServiceObjectSecurity,
     };
-    use windows::core::PCWSTR;
+    use windows::core::{HSTRING, PCWSTR};
 
     /// The right to delete an object, the same for all kinds
     const DELETE: u32 = 0x1_0000;
@@ -176,9 +178,8 @@ mod win {
 
     fn open(name: &str, access: u32) -> Result<Handle, Text> {
         let manager = manager(SC_MANAGER_CONNECT)?;
-        let name = wide(name);
-        // SAFETY: `name` ends with zero and lives during the call, `manager` is open.
-        unsafe { OpenServiceW(manager.0, PCWSTR(name.as_ptr()), access) }.map(Handle).map_err(|e| failed(&e))
+        // SAFETY: `manager` is open.
+        unsafe { OpenServiceW(manager.0, &HSTRING::from(name), access) }.map(Handle).map_err(|e| failed(&e))
     }
 
     fn key(name: &str) -> Result<String, Text> {
@@ -235,14 +236,18 @@ mod win {
         }
     }
 
+    /// May this service start that way from now on? Only reads. Going back to how it was needs no such question.
+    pub(crate) fn may_start(name: &str, start: Start) -> Result<(), Text> {
+        check(name)?;
+        // Started on demand they would fail from now on. "Manual" does no harm to them.
+        match if start == Start::Disabled { needed_by(name)? } else { None } {
+            Some(other) => Err(t(&format!("{other} braucht {name}"), &format!("{other} needs {name}"))),
+            None => Ok(()),
+        }
+    }
+
     pub(crate) fn set_start(name: &str, start: Start) -> Result<(), Text> {
         check(name)?;
-        if start == Start::Disabled {
-            // Started on demand they would fail from now on. "Manual" does no harm to them.
-            if let Some(other) = needed_by(name)? {
-                return Err(t(&format!("{other} braucht {name}"), &format!("{other} needs {name}")));
-            }
-        }
         let service = open(name, SERVICE_CHANGE_CONFIG)?;
         let kind = match start {
             Start::Auto | Start::Delayed => SERVICE_AUTO_START,
@@ -314,12 +319,15 @@ mod win {
         Ok(None)
     }
 
-    /// The whole key of the service as JSON. Refuses what must not go or could not come back.
-    pub(crate) fn definition(name: &str) -> Result<String, Text> {
+    /// The whole key of the service as JSON, `None` when it is gone. Refuses what must not go or could not come back.
+    /// Without administrator rights only the first key: some of it is hidden then, and nothing can be removed anyway.
+    pub(crate) fn definition(name: &str) -> Result<Option<String>, Text> {
+        let own = key(name)?;
+        let Some(first) = registry::flat(&own)? else { return Ok(None) };
         check(name)?;
-        let tree = registry::tree(&key(name)?)?.unwrap_or_default();
+        let tree = if context::is_elevated() { registry::tree(&own)?.unwrap_or_default() } else { vec![first] };
         let config = Config::of(&tree)?;
-        if !program_is_missing(&config.program) {
+        if !program_is_missing(&config.program, false) {
             return Err(t(
                 &format!("Das Programm von {name} ist da oder nicht eindeutig"),
                 &format!("The program of {name} exists or is not clear"),
@@ -338,7 +346,7 @@ mod win {
                 &format!("{name} runs with a password of its own that cannot be saved"),
             ));
         }
-        serde_json::to_string(&tree).map_err(|e| failed(&e))
+        serde_json::to_string(&tree).map(Some).map_err(|e| failed(&e))
     }
 
     pub(crate) fn remove(name: &str) -> Result<(), Text> {
@@ -381,24 +389,24 @@ mod win {
         }
         let config = Config::of(&tree)?;
         let manager = manager(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)?;
-        let texts = [name, &config.title, &config.program, &config.group, &config.account].map(wide);
-        let [id, title, program, group, account] = &texts;
-        let or_none = |text: &Vec<u16>| if text.len() > 1 { PCWSTR(text.as_ptr()) } else { PCWSTR::null() };
-        // SAFETY: every text ends with zero, the list of dependencies with two, and all live during the call.
+        let texts = [&config.title, &config.group, &config.account].map(HSTRING::from);
+        let [title, group, account] =
+            texts.each_ref().map(|text| if text.is_empty() { PCWSTR::null() } else { PCWSTR(text.as_ptr()) });
+        // SAFETY: the texts live during the call, and the list of dependencies ends with two zeros.
         let made = unsafe {
             CreateServiceW(
                 manager.0,
-                PCWSTR(id.as_ptr()),
-                or_none(title),
+                &HSTRING::from(name),
+                title,
                 SERVICE_ALL_ACCESS,
                 ENUM_SERVICE_TYPE(config.kind),
                 SERVICE_START_TYPE(config.start),
                 SERVICE_ERROR(config.error),
-                PCWSTR(program.as_ptr()),
-                or_none(group),
+                &HSTRING::from(&config.program),
+                group,
                 None,
                 PCWSTR(config.needs.as_ptr()),
-                or_none(account),
+                account,
                 PCWSTR::null(),
             )
         };
@@ -465,7 +473,7 @@ mod win {
             let mut needs = Vec::new();
             for (list, mark) in [("DependOnService", ""), ("DependOnGroup", "+")] {
                 for one in text(list).split('\0').filter(|one| !one.is_empty()) {
-                    needs.extend(wide(&format!("{mark}{one}")));
+                    needs.extend(format!("{mark}{one}\0").encode_utf16());
                 }
             }
             needs.push(0);
@@ -492,73 +500,17 @@ mod win {
         }
     }
 
-    /// Is the program of this command line certainly gone? Asked again right before a service or task goes: it may have
-    /// been installed again. No for everything unclear: no full path, below Windows, on a drive that is not there.
-    pub(crate) fn program_is_missing(command: &str) -> bool {
-        let line = expand(command.trim());
-        let line = line.strip_prefix(r"\??\").unwrap_or(&line);
-        let mut places = Vec::new();
-        if let Some(rest) = line.strip_prefix('"') {
-            places.extend(rest.split('"').next().map(str::to_owned));
-        } else {
-            // Without quotes Windows tries every part up to a space, and one of them may be there.
-            let ends = line.match_indices(' ').map(|(at, _)| at).chain([line.len()]);
-            for part in ends.map(|end| &line[..end]) {
-                places.extend([part.to_owned(), format!("{part}.exe")]);
-            }
-        }
-        let windows = std::env::var("SystemRoot").unwrap_or_default().to_lowercase();
-        let Some(first) = places.first() else { return false };
-        let on_a_drive = Path::new(first).is_absolute()
-            && first.as_bytes().get(1) == Some(&b':')
-            && first.get(..3).is_some_and(|drive| Path::new(drive).is_dir());
-        on_a_drive
-            && !windows.is_empty()
-            && !line.contains("..")
-            && !line.trim_start_matches('"').to_lowercase().starts_with(&windows)
-            && places.iter().all(|place| fs::symlink_metadata(place).is_err_and(|e| e.kind() == ErrorKind::NotFound))
-    }
-
-    fn expand(text: &str) -> String {
-        let from = wide(text);
-        let mut to = vec![0u16; 32_768];
-        // SAFETY: `from` ends with zero, `to` is passed with its length.
-        match unsafe { ExpandEnvironmentStringsW(PCWSTR(from.as_ptr()), Some(&mut to)) } as usize {
-            len if len > 0 && len <= to.len() => String::from_utf16_lossy(&to[..len - 1]),
-            _ => text.to_owned(),
-        }
-    }
-
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
-
-        #[test]
-        fn only_a_clear_path_that_is_not_there_counts_as_missing() {
-            let dir = tempfile::tempdir().unwrap();
-            let here = dir.path().join("a b.exe");
-            fs::write(&here, "").unwrap();
-            let folder = dir.path().display();
-            assert!(program_is_missing(&format!(r#""{folder}\gone.exe" -k"#)));
-            assert!(program_is_missing(&format!(r"\??\{folder}\gone.exe -k")));
-            assert!(program_is_missing(r"%ProgramFiles%\Surely Not Here\x.exe"));
-            assert!(!program_is_missing(&format!(r#""{folder}\a b.exe""#)));
-            assert!(!program_is_missing(&format!(r"{folder}\a b.exe -k")));
-            assert!(!program_is_missing(&format!(r"{folder}\a b -k")), "Windows adds the .exe itself");
-            for unclear in ["", "\"", "gone.exe", r"\\server\share\x.exe", r"C:\Windows\gone.exe", r"system32\x.exe"] {
-                assert!(!program_is_missing(unclear), "{unclear}");
-            }
-        }
 
         /// Only reads. These two are part of every Windows.
         #[test]
         fn needed_services_and_drivers_are_refused_before_anything_happens() {
             assert!(set_start("RpcSs", Start::Disabled).is_err());
             assert!(definition("RpcSs").is_err() && remove("RpcSs").is_err());
+            assert!(may_start("RpcSs", Start::Disabled).is_err());
+            assert_eq!(definition("Surely Not A Service"), Ok(None), "gone already");
             assert!(check("Tcpip").is_err_and(|why| why.en.contains("driver")));
             assert!(check("Surely Not A Service").is_err() && check(r"a\b").is_err());
             assert_eq!(start("RpcSs"), Ok(Start::Auto));

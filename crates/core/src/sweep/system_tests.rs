@@ -60,7 +60,8 @@ mod windows {
     }
 
     fn saved(key: &str, values: Vec<(&str, RegData)>) -> SavedKey {
-        SavedKey { key: key.into(), values: values.into_iter().map(|(name, data)| (name.into(), data)).collect() }
+        let values = values.into_iter().map(|(name, data)| (name.into(), data)).collect();
+        SavedKey { key: key.into(), values, rights: None }
     }
 
     #[test]
@@ -113,8 +114,18 @@ mod windows {
             saved(&format!(r"{key}\Sub\Deep"), vec![("", RegData { kind: 3, data: (0..=255).collect() })]),
         ];
         registry::restore(&tree).unwrap();
+        // One part with rights of its own. The state has those too, with the owner.
+        registry::set_rules(&format!(r"{key}\Sub"), "D:P(A;OICI;KA;;;SY)(A;OICI;KA;;;BA)");
         there_and_back(Change::RegKey { key: key.clone() }, || registry::tree(&key).unwrap());
+
+        // Everybody may write to one part, so somebody could put a link there while we are at work.
+        registry::set_rules(&format!(r"{key}\Sub"), "D:P(A;OICI;KA;;;BA)(A;OICI;KRKW;;;BU)");
+        let refused = crate::sweep::possible(&Change::RegKey { key: key.clone() }).unwrap_err();
+        assert!(refused.en.contains("nobody else"), "{refused:?}");
+        registry::set_rules(&format!(r"{key}\Sub"), "D:P(A;OICI;KA;;;BA)");
         registry::delete_tree(&registry::tree(&key).unwrap().unwrap()).unwrap();
+        // Gone already is as wanted.
+        assert_eq!(crate::sweep::possible(&Change::RegKey { key }), Ok(()));
     }
 
     /// What the service manager itself says about a service, in all its parts.
@@ -197,7 +208,7 @@ mod windows {
 </Task>"#
             );
             tasks::restore(&path, &serde_json::json!({ "xml": xml, "rights": set }).to_string()).unwrap();
-            let state = || tasks::definition(&path).ok();
+            let state = || tasks::definition(&path).ok().flatten();
             assert!(state().is_some(), "{:?}", tasks::definition(&path));
             there_and_back(Change::Task { path: path.clone(), on: false }, state);
             there_and_back(Change::TaskGone { path: path.clone() }, state);
@@ -250,14 +261,16 @@ mod linux {
         assert!(out.status.success() && text.contains("1 passed"), "{text}{}", String::from_utf8_lossy(&out.stderr));
     }
 
-    /// Every link below a folder of units with its target.
-    fn links(folder: &Path, name: &str) -> Vec<(PathBuf, PathBuf)> {
+    /// Every link below a folder of units that belongs to the test, with its target.
+    fn links(folder: &Path, stem: &str) -> Vec<(PathBuf, PathBuf)> {
         let mut found = Vec::new();
         for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
             let path = entry.path();
             match fs::read_link(&path) {
-                Ok(target) if entry.file_name() == name => found.push((path, target)),
-                _ if entry.file_type().unwrap().is_dir() => found.extend(links(&path, name)),
+                Ok(target) if format!("{} {}", path.display(), target.display()).contains(stem) => {
+                    found.push((path, target));
+                }
+                _ if entry.file_type().unwrap().is_dir() => found.extend(links(&path, stem)),
                 _ => {}
             }
         }
@@ -266,18 +279,38 @@ mod linux {
     }
 
     fn unit(folder: &Path, user: bool, target: &str) {
-        let name = format!("{}.service", unique().to_lowercase().replace(' ', "-"));
+        let stem = unique().to_lowercase().replace(' ', "-");
+        let [name, also] = ["", "-also"].map(|end| format!("{stem}{end}.service"));
         let scope = if user { "--user" } else { "--system" };
         fs::create_dir_all(folder).unwrap();
-        let text = format!("[Service]\nExecStart=/opt/surely-not-here/x\n\n[Install]\nWantedBy={target}\n");
-        fs::write(folder.join(&name), text).unwrap();
+        // With the alias that everything has that talks over D-Bus, and with another unit it takes along
+        let text =
+            |rest: &str| format!("[Service]\nExecStart=/opt/surely-not-here/x\n\n[Install]\nWantedBy={target}\n{rest}");
+        fs::write(folder.join(&name), text(&format!("Alias=dbus-org.{stem}.service\nAlso={also}\n"))).unwrap();
+        fs::write(folder.join(&also), text("")).unwrap();
         call("/usr/bin/systemctl", &[scope, "daemon-reload"]);
         call("/usr/bin/systemctl", &[scope, "enable", &name]);
-        assert_eq!(links(folder, &name).len(), 1);
-        there_and_back(Change::Unit { name: name.clone(), user, on: false }, || links(folder, &name));
+        assert_eq!(links(folder, &stem).len(), 3);
+        let state = || links(folder, &stem);
+        there_and_back(Change::Unit { name: name.clone(), user, on: false }, state);
+        // Somebody has set one more by hand and removed a usual one.
+        let own = folder.join("surely-not-a.target.wants");
+        fs::create_dir_all(&own).unwrap();
+        std::os::unix::fs::symlink(format!("../{name}"), own.join(&name)).unwrap();
+        fs::remove_file(folder.join(format!("{target}.wants")).join(&also)).unwrap();
+        call("/usr/bin/systemctl", &[scope, "daemon-reload"]);
+        there_and_back(Change::Unit { name: name.clone(), user, on: false }, state);
         call("/usr/bin/systemctl", &[scope, "disable", &name]);
-        there_and_back(Change::Unit { name: name.clone(), user, on: true }, || links(folder, &name));
+        there_and_back(Change::Unit { name: name.clone(), user, on: true }, state);
+
+        // What a unit takes along has to be allowed too.
+        fs::write(folder.join(&name), text("Also=sshd.service\n")).unwrap();
+        call("/usr/bin/systemctl", &[scope, "daemon-reload"]);
+        let off = Change::Unit { name: name.clone(), user, on: false };
+        assert!(crate::sweep::possible(&off).unwrap_err().en.contains("sshd.service"));
+        let _ = fs::remove_dir_all(&own);
         fs::remove_file(folder.join(&name)).unwrap();
+        fs::remove_file(folder.join(&also)).unwrap();
         call("/usr/bin/systemctl", &[scope, "daemon-reload"]);
     }
 
@@ -356,6 +389,7 @@ mod linux {
     fn the_folder_for_backups() {
         if on_a_runner() && !context::is_elevated() {
             as_root("journal::tests::system_backups_of_administrators_are_out_of_reach_for_users");
+            as_root("sweep::rights::tests::system_every_link_on_the_way_counts");
         }
     }
 }

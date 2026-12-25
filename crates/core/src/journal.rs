@@ -6,11 +6,11 @@
 
 use crate::context::{self, Context};
 use crate::finding::{Done, Open, Report};
-use crate::sweep::{self, Backup, rights};
+use crate::sweep::{self, Backup, explain, rights, said};
 use crate::text::{Text, t};
 use rust_bausteine::settings;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -50,7 +50,7 @@ pub struct Run {
     pub time: i64,
     pub bytes: u64,
     pub count: u64,
-    /// Empty when the log was off
+    /// When the log was off only what can still be undone, without sizes
     pub entries: Vec<Entry>,
     /// So many changes can still be undone
     pub undoable: usize,
@@ -64,7 +64,16 @@ pub struct Run {
 #[derive(Serialize, Deserialize)]
 struct Saving {
     finding: String,
+    title: Text,
+    /// Who made them, see [`rights::account`]. The folder of the administrators holds those of all accounts.
+    account: String,
     changes: Vec<Backup>,
+}
+
+impl Saving {
+    fn read(file: &Path) -> Option<Self> {
+        serde_json::from_slice(&fs::read(file).ok()?).ok()
+    }
 }
 
 pub struct Journal {
@@ -156,9 +165,20 @@ impl Journal {
             }
             rights::admin_folder(self.own(), true)?;
             rights::admin_folder(&backups, false)?;
-            if !rights::only_admins(&backups)? || !rights::only_admins(self.own())? {
-                let why = format!("{} does not belong to the administrators alone", self.own().display());
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
+            for folder in [self.own().parent().filter(|_| cfg!(windows)), Some(self.own()), Some(&backups)] {
+                let Some(folder) = folder else { continue };
+                if !rights::only_admins(folder)? {
+                    let folder = folder.display();
+                    return Err(said(
+                        io::ErrorKind::PermissionDenied,
+                        &format!(
+                            "Der Ordner {folder} gehört nicht den Administratoren allein. Löschen Sie ihn und versuchen Sie es noch einmal"
+                        ),
+                        &format!(
+                            "The folder {folder} does not belong to the administrators alone. Delete it and try again"
+                        ),
+                    ));
+                }
             }
         } else {
             private_folder(&backups)?;
@@ -260,15 +280,38 @@ impl Journal {
                 undone: false,
                 admin,
             };
+            let mut logged = HashSet::new();
             for entry in Self::entries(&dir.join("history.jsonl")) {
+                logged.insert(entry.run);
                 let run = runs.entry((entry.run, admin)).or_insert_with(|| empty(entry.run));
                 run.bytes += entry.bytes;
                 run.count += entry.count;
                 run.entries.push(entry);
             }
-            for (id, kind, _) in Self::saved(&dir.join("backups")) {
+            for (id, kind, file) in Self::saved(&dir.join("backups")) {
                 match kind {
-                    Saved::Backup(_, many) => runs.entry((id, admin)).or_insert_with(|| empty(id)).undoable += many,
+                    Saved::Backup(_, many) => {
+                        let run = runs.entry((id, admin)).or_insert_with(|| empty(id));
+                        run.undoable += many;
+                        // Without the log the backup is the only one who knows what this was.
+                        if !logged.contains(&id)
+                            && let Some(Saving { finding, title, .. }) = Saving::read(&file)
+                        {
+                            let count = many as u64;
+                            let (path, time) = (String::new(), run.time);
+                            run.count += count;
+                            run.entries.push(Entry {
+                                time,
+                                run: id,
+                                finding,
+                                title,
+                                path,
+                                bytes: 0,
+                                count,
+                                open: None,
+                            });
+                        }
+                    }
                     Saved::Undone => runs.entry((id, admin)).or_insert_with(|| empty(id)).undone = true,
                     Saved::Unfinished => {}
                 }
@@ -281,16 +324,24 @@ impl Journal {
 
     /// Saves the changes of a finding before they are made. `n` counts the findings of a run. A second time with
     /// fewer changes replaces the first, with none it is gone.
-    pub(crate) fn backup(&self, run: u64, n: usize, finding: &str, changes: &[Backup]) -> io::Result<()> {
+    pub(crate) fn backup(&self, run: u64, n: usize, finding: &str, title: &Text, changes: &[Backup]) -> io::Result<()> {
+        self.save(run, n, changes.len(), || Saving {
+            finding: finding.to_owned(),
+            title: title.clone(),
+            account: rights::account().to_owned(),
+            changes: changes.to_vec(),
+        })
+    }
+
+    /// `n` and `many` are for the name of the file.
+    fn save(&self, run: u64, n: usize, many: usize, saving: impl FnOnce() -> Saving) -> io::Result<()> {
         self.prepare()?;
-        let name = format!("{run}-{n}-{}", changes.len());
-        if !changes.is_empty() {
-            let saving = Saving { finding: finding.to_owned(), changes: changes.to_vec() };
-            let path = self.backups().join(format!("{name}.json"));
+        if many > 0 {
+            let path = self.backups().join(format!("{run}-{n}-{many}.json"));
             // Under its real name only when it is whole, so a crash never leaves half a backup.
             let part = path.with_extension("tmp");
             let mut file = create(false).create_new(true).write(true).open(&part)?;
-            let done = file.write_all(&serde_json::to_vec(&saving)?).and_then(|()| file.sync_all());
+            let done = file.write_all(&serde_json::to_vec(&saving())?).and_then(|()| file.sync_all());
             done.and_then(|()| fs::rename(&part, &path)).inspect_err(|_| {
                 let _ = fs::remove_file(&part);
             })?;
@@ -301,7 +352,7 @@ impl Journal {
             file.sync_all()?;
         }
         for (id, kind, file) in Self::saved(&self.backups()) {
-            if id == run && matches!(kind, Saved::Backup(number, many) if number == n && many != changes.len()) {
+            if id == run && matches!(kind, Saved::Backup(number, other) if number == n && other != many) {
                 fs::remove_file(file)?;
             }
         }
@@ -314,7 +365,11 @@ impl Journal {
         let _lock = match self.lock() {
             Ok(lock) => lock,
             Err(e) => {
-                let why = t(&format!("Der Verlauf ist gesperrt: {e}"), &format!("No access to the history: {e}"));
+                let why = explain(&e);
+                let why = t(
+                    &format!("Kein Zugriff auf den Verlauf: {}", why.de),
+                    &format!("No access to the history: {}", why.en),
+                );
                 report.open.push(Open { id: run.to_string(), why });
                 return report;
             }
@@ -324,22 +379,21 @@ impl Journal {
             if id != run {
                 continue;
             }
-            let saving = fs::read(&file).ok().and_then(|bytes| serde_json::from_slice::<Saving>(&bytes).ok());
-            let Some(Saving { finding, changes }) = saving else {
+            let Some(Saving { finding, title, account, changes }) = Saving::read(&file) else {
                 let why = t("Die Sicherung ist nicht lesbar", "The backup cannot be read");
                 report.open.push(Open { id: file.display().to_string(), why });
                 continue;
             };
-            let stuck = sweep::undo(changes);
+            let stuck = sweep::undo(changes, &account);
             let count = many.saturating_sub(stuck.len()) as u64;
             if let Some((_, why)) = stuck.first() {
                 report.open.push(Open { id: finding.clone(), why: why.clone() });
             }
             if count > 0 {
-                let left: Vec<Backup> = stuck.into_iter().map(|(backup, _)| backup).collect();
+                let changes: Vec<Backup> = stuck.into_iter().map(|(backup, _)| backup).collect();
+                report.done.push(Done { id: finding.clone(), bytes: 0, count });
                 // If this fails, a second try finds everything as before already.
-                let _ = self.backup(run, n, &finding, &left);
-                report.done.push(Done { id: finding, bytes: 0, count });
+                let _ = self.save(run, n, changes.len(), || Saving { finding, title, account, changes });
             }
         }
         if report.open.is_empty() && !report.done.is_empty() {
@@ -452,7 +506,11 @@ pub(crate) fn lock(path: &Path) -> io::Result<File> {
             Ok(()) => return Ok(file),
             Err(TryLockError::WouldBlock) if Instant::now() < end => thread::sleep(Duration::from_millis(5)),
             Err(TryLockError::WouldBlock) => {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "The Cleaner is busy in another window"));
+                return Err(said(
+                    io::ErrorKind::TimedOut,
+                    "The Cleaner arbeitet gerade in einem anderen Fenster",
+                    "The Cleaner is busy in another window",
+                ));
             }
             Err(TryLockError::Error(e)) => return Err(e),
         }
@@ -503,7 +561,9 @@ mod tests {
     fn change(journal: &Journal, run: u64, path: &Path, old: &[u8], new: &str) {
         fs::write(path, new).unwrap();
         let change = Change::WriteText { path: path.to_path_buf(), before: None, after: new.into() };
-        journal.backup(run, 1, "own:x", &[Backup { change, before: Before::File(Some(old.to_vec())) }]).unwrap();
+        journal
+            .backup(run, 1, "own:x", &Text::same("x"), &[Backup { change, before: Before::File(Some(old.to_vec())) }])
+            .unwrap();
     }
 
     #[test]
@@ -512,6 +572,16 @@ mod tests {
         let journal = Journal::at(dir.path().join("h"), false);
         journal.record(&[entry(1, now())]).unwrap();
         assert!(!dir.path().join("h").exists() && journal.runs().is_empty());
+    }
+
+    #[test]
+    fn without_a_log_the_backups_still_say_what_can_be_undone() {
+        let dir = rights::test_dir();
+        let journal = Journal::at(dir.path().join("h"), false);
+        change(&journal, 7000, &dir.path().join("a"), b"old", "new");
+        let run = &journal.runs()[0];
+        assert_eq!((run.count, run.undoable, run.entries.len()), (1, 1, 1));
+        assert_eq!((run.entries[0].title.de.as_str(), run.entries[0].finding.as_str()), ("x", "own:x"));
     }
 
     #[test]
@@ -647,17 +717,23 @@ mod tests {
         journal(true).record(&[entry(run, now())]).unwrap();
         let change = Change::MoveFile { from: base.join("a"), to: base.join("b") };
         let saved = [Backup { change, before: Before::Nothing }];
-        journal(true).backup(run, 1, "own:x", &saved).unwrap();
+        journal(true).backup(run, 1, "own:x", &Text::same("x"), &saved).unwrap();
         assert!(rights::only_admins(&admin.join("backups")).unwrap());
         assert!(!base.join("must stay unused").exists());
         // Someone without the rights sees the run, and that it can be undone, but cannot do it.
         let seen = &journal(false).runs()[0];
         assert!(seen.admin && seen.undoable == 1 && seen.entries.len() == 1);
         assert_eq!(journal(false).undo(run).open[0].why.en, "Needs administrator rights");
+        // Only with the rights the history of the administrators can be emptied.
+        let other = journal(true).begin();
+        journal(true).backup(other, 1, "own:x", &Text::same("x"), &saved).unwrap();
+        journal(true).clear().unwrap();
+        assert!(journal(false).runs().is_empty());
+        journal(true).backup(run, 1, "own:x", &Text::same("x"), &saved).unwrap();
 
         // Someone else could write there: nothing is saved, and nothing is read.
         open_to_everybody(&admin);
-        assert!(journal(true).backup(run, 2, "own:x", &saved).is_err());
+        assert!(journal(true).backup(run, 2, "own:x", &Text::same("x"), &saved).is_err());
         assert!(journal(true).undo(run).done.is_empty());
         assert!(journal(false).runs().is_empty());
         fs::remove_dir_all(&base).unwrap();

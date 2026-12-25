@@ -1,9 +1,14 @@
 //! Scheduled tasks of Windows, through the COM interface of the task scheduler.
 
 #[cfg(not(windows))]
-pub(super) use none::{definition, is_on, remove, restore, switch};
+pub(super) use none::{definition, is_on, may_switch, remove, restore, switch};
 #[cfg(windows)]
-pub(super) use win::{definition, is_on, remove, restore, switch};
+pub(super) use win::{definition, is_on, may_switch, remove, restore, switch};
+
+/// COM for a thread, for everybody who needs it.
+#[cfg(windows)]
+#[allow(unused_imports, reason = "background and orphans talk to COM as well")]
+pub(crate) use win::Com;
 
 /// Tasks of Windows itself that may be switched off: they only collect and send. Everything else below
 /// `\Microsoft\Windows\` stays. `*` as in [`crate::finding::wildcard`].
@@ -24,7 +29,7 @@ const OPTIONAL: &[&str] = &[
 
 /// May this task be switched or, with `remove`, be deleted?
 #[cfg(any(windows, test))]
-fn may(path: &str, remove: bool) -> bool {
+pub(super) fn may(path: &str, remove: bool) -> bool {
     use crate::finding::wildcard;
     let whole = path.starts_with('\\') && path.len() > 1 && !path.contains(['/', '\0']);
     if !whole || path[1..].split('\\').any(|part| part.is_empty() || part == "." || part == "..") {
@@ -48,11 +53,15 @@ mod none {
         Err(no_tasks())
     }
 
+    pub(crate) fn may_switch(_path: &str) -> Result<(), Text> {
+        Err(no_tasks())
+    }
+
     pub(crate) fn switch(_path: &str, _on: bool) -> Result<(), Text> {
         Err(no_tasks())
     }
 
-    pub(crate) fn definition(_path: &str) -> Result<String, Text> {
+    pub(crate) fn definition(_path: &str) -> Result<Option<String>, Text> {
         Err(no_tasks())
     }
 
@@ -68,8 +77,8 @@ mod none {
 #[cfg(windows)]
 mod win {
     use super::may;
-    use crate::sweep::failed;
-    use crate::sweep::services::program_is_missing;
+    use crate::sweep::missing::program_is_missing;
+    use crate::sweep::{failed, rights};
     use crate::text::{Text, t};
     use serde::{Deserialize, Serialize};
     use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
@@ -88,10 +97,10 @@ mod win {
     const RIGHTS: i32 = 1 | 2 | 4;
 
     /// COM for this thread. Goes last, after everything that was created with it.
-    struct Com(bool);
+    pub(crate) struct Com(bool);
 
     impl Com {
-        fn start() -> Self {
+        pub(crate) fn start() -> Self {
             // SAFETY: nothing is passed. If the thread already runs COM another way that is fine too, then it is not
             // ours to end.
             Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
@@ -117,19 +126,27 @@ mod win {
         }
     }
 
-    /// Finds the task and does something with it.
-    fn with<T>(path: &str, work: impl FnOnce(&IRegisteredTask) -> Result<T, Text>) -> Result<T, Text> {
+    /// Finds the task and does something with it. `None` when there is no such task.
+    fn with<T>(path: &str, work: impl FnOnce(&IRegisteredTask) -> Result<T, Text>) -> Result<Option<T>, Text> {
         let _com = Com::start();
         let service = connect().map_err(|e| failed(&e))?;
         // SAFETY: `service` is connected.
         let task = unsafe { service.GetFolder(&BSTR::from("\\")).and_then(|root| root.GetTask(&BSTR::from(path))) };
         match task {
-            Ok(task) => work(&task),
+            Ok(task) => work(&task).map(Some),
             Err(e) if [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND].iter().any(|gone| e.code() == gone.to_hresult()) => {
-                Err(t(&format!("Die Aufgabe {path} gibt es nicht"), &format!("There is no task {path}")))
+                Ok(None)
             }
             Err(e) => Err(failed(&e)),
         }
+    }
+
+    fn no_such(path: &str) -> Text {
+        t(&format!("Die Aufgabe {path} gibt es nicht"), &format!("There is no task {path}"))
+    }
+
+    pub(crate) fn may_switch(path: &str) -> Result<(), Text> {
+        check(path, false)
     }
 
     fn check(path: &str, remove: bool) -> Result<(), Text> {
@@ -141,13 +158,14 @@ mod win {
 
     pub(crate) fn is_on(path: &str) -> Result<bool, Text> {
         // SAFETY: `task` is a task of the scheduler, valid during the call.
-        with(path, |task| unsafe { task.Enabled() }.map(bool::from).map_err(|e| failed(&e)))
+        with(path, |task| unsafe { task.Enabled() }.map(bool::from).map_err(|e| failed(&e)))?
+            .ok_or_else(|| no_such(path))
     }
 
     pub(crate) fn switch(path: &str, on: bool) -> Result<(), Text> {
         check(path, false)?;
         // SAFETY: as above.
-        with(path, |task| unsafe { task.SetEnabled(on.into()) }.map_err(|e| failed(&e)))
+        with(path, |task| unsafe { task.SetEnabled(on.into()) }.map_err(|e| failed(&e)))?.ok_or_else(|| no_such(path))
     }
 
     /// The task as the scheduler gives it out, and who may do what with it.
@@ -162,20 +180,22 @@ mod win {
         unsafe { Ok(Saved { xml: task.Xml()?.to_string(), rights: task.GetSecurityDescriptor(RIGHTS)?.to_string() }) }
     }
 
-    /// Refuses what could not come back, and a task whose program is there after all.
-    pub(crate) fn definition(path: &str) -> Result<String, Text> {
+    /// `None` when it is gone. Refuses what could not come back, and a task whose program is there after all.
+    pub(crate) fn definition(path: &str) -> Result<Option<String>, Text> {
         check(path, true)?;
         with(path, |task| {
-            let (logon, programs) = about(task).map_err(|e| failed(&e))?;
+            let (logon, user, programs) = about(task).map_err(|e| failed(&e))?;
             if [TASK_LOGON_PASSWORD, TASK_LOGON_INTERACTIVE_TOKEN_OR_PASSWORD].contains(&logon) {
                 return Err(t(
                     &format!("{path} läuft mit einem Kennwort, das sich nicht sichern lässt"),
                     &format!("{path} runs with a password that cannot be saved"),
                 ));
             }
+            // The task of another user means the folders of that user.
+            let own = rights::sid_of(&user).is_some_and(|sid| sid == rights::account());
             let missing = |program: &Option<String>| {
                 let quoted = |p: &String| format!("\"{}\"", p.trim().trim_matches('"'));
-                program.as_ref().is_some_and(|p| program_is_missing(&quoted(p)))
+                program.as_ref().is_some_and(|p| program_is_missing(&quoted(p), own))
             };
             if programs.is_empty() || !programs.iter().all(missing) {
                 return Err(t(
@@ -187,13 +207,15 @@ mod win {
         })
     }
 
-    /// How the task signs in, and the program of each action, `None` for one that is no program.
-    fn about(task: &IRegisteredTask) -> windows::core::Result<(TASK_LOGON_TYPE, Vec<Option<String>>)> {
+    /// How the task signs in, as whom, and the program of each action, `None` for one that is no program.
+    fn about(task: &IRegisteredTask) -> windows::core::Result<(TASK_LOGON_TYPE, String, Vec<Option<String>>)> {
         // SAFETY: `task` is a task of the scheduler; every pointer is valid memory for its result.
         unsafe {
             let definition = task.Definition()?;
-            let mut logon = TASK_LOGON_TYPE::default();
-            definition.Principal()?.LogonType(&mut logon)?;
+            let (mut logon, mut user) = (TASK_LOGON_TYPE::default(), BSTR::new());
+            let principal = definition.Principal()?;
+            principal.LogonType(&mut logon)?;
+            principal.UserId(&mut user)?;
             let actions = definition.Actions()?;
             let mut count = 0;
             actions.Count(&mut count)?;
@@ -210,7 +232,7 @@ mod win {
                 action.cast::<IExecAction>()?.Path(&mut program)?;
                 programs.push(Some(program.to_string()));
             }
-            Ok((logon, programs))
+            Ok((logon, user.to_string(), programs))
         }
     }
 
@@ -259,7 +281,7 @@ mod win {
             // Undone before, and only the note about it is missing
             Err(e) if e.code() == ERROR_ALREADY_EXISTS.to_hresult() => {
                 let same = with(path, |task| Ok(saved(task).is_ok_and(|now| now == old)))?;
-                if same { Ok(()) } else { Err(failed(&e)) }
+                if same == Some(true) { Ok(()) } else { Err(failed(&e)) }
             }
             Err(e) => Err(failed(&e)),
         }
@@ -281,6 +303,8 @@ mod win {
             let path = r"\Microsoft\Windows\Defrag\ScheduledDefrag";
             assert!(is_on(path).is_ok());
             assert!(switch(path, false).is_err() && definition(path).is_err() && remove(path).is_err());
+            assert!(may_switch(path).is_err());
+            assert_eq!(definition(r"\Surely Not\A Task"), Ok(None), "gone already");
             assert!(is_on(r"\Surely Not\A Task").is_err_and(|why| why.en.contains("no task")));
         }
     }

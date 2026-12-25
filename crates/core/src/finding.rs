@@ -111,15 +111,31 @@ pub(crate) fn wildcard(pattern: &str, name: &str) -> bool {
     p[pi..].iter().all(|&c| c == '*')
 }
 
-/// A fixed command from our code or our own rules. Never from winapp2, never through a shell.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A fixed command from our code or our own rules. Never from winapp2, never through a shell. Once started it is never
+/// ended: half an update or half an uninstall is worse than none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fixed {
     /// An absolute path, `run` refuses anything else.
     pub program: PathBuf,
-    /// Every argument on its own.
+    /// Every argument on its own. On Windows those of an interactive program go to it word for word, so its command
+    /// line from the registry stays as it is.
     pub args: Vec<String>,
-    /// For uninstallers: they open their own window, there is no time limit, and we wait for the end.
+    /// For uninstallers: they open their own window, and we wait for the end. They always start without our rights, so
+    /// the finding must not ask for them (`admin`). When the program wants some, Windows itself asks for it.
     pub interactive: bool,
+    /// What has to be gone afterwards. Uninstallers go on in a copy of themselves, so their exit code says nothing.
+    pub gone: Option<Gone>,
+    /// Folders and files that get smaller by it. They are measured before and after, and the difference is what counts
+    /// as freed. Empty: the size of the finding counts.
+    pub frees: Vec<PathBuf>,
+}
+
+/// The proof that a command did its work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Gone {
+    /// A key of the registry, such as the entry in the list of programs
+    Key(String),
+    Path(PathBuf),
 }
 
 /// The data of a registry value: type and bytes as Windows stores them.
@@ -142,8 +158,8 @@ pub enum Start {
 /// A change that can be undone. `sweep` saves the state from before in the journal and only then makes it. When the
 /// state is no longer the one from the search (`before`), nothing happens and the finding stays open.
 ///
-/// Keys are written with a short hive: `HKCU\Software\…`, `HKLM\…`. Which keys may be changed at all is a fixed list in
-/// `sweep::registry`, not a matter of the caller.
+/// Keys are written with a short hive: `HKCU\Software\…`, `HKLM\…`. What may be changed at all is a fixed list in `sweep`,
+/// not a matter of the caller: ask `sweep::possible` before you offer something.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Change {
     /// Moves a file, or a link itself. Never replaces a file that is already there, and stays on the same drive.
@@ -167,6 +183,20 @@ pub enum Change {
     TaskGone { path: String },
     /// Switches a systemd unit on or off, of the user or of the system.
     Unit { name: String, user: bool, on: bool },
+    /// One of the others, but only when everything is still as the search saw it, and `missing` is still missing. Made
+    /// by `sweep::if_still`. For everything that depends on what was found: a program may be installed again between
+    /// search and cleaning, and then its entry has to stay.
+    IfStill { change: Box<Change>, seen: String, missing: Option<PathBuf> },
+}
+
+impl Change {
+    /// The change itself, without the condition.
+    pub(crate) fn plain(&self) -> &Change {
+        match self {
+            Change::IfStill { change, .. } => change.plain(),
+            other => other,
+        }
+    }
 }
 
 /// Rows in an SQLite file of a browser. They are traces, so there is never a copy: one transaction, `secure_delete`,
@@ -183,7 +213,7 @@ pub(crate) enum Rows {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Plan {
     Files(Vec<FileSet>),
-    /// One after the other, the first failure stops the rest.
+    /// One after the other, the first failure stops the rest. Cancelling works before the next one.
     #[allow(dead_code, reason = "built by the areas regeln, system, programme and entwickler")]
     Command(Vec<Fixed>),
     Rows(Rows),

@@ -6,10 +6,13 @@ use crate::text::{Text, t};
 use serde::{Deserialize, Serialize};
 
 /// A key as it was, with its values (name, type and data). Restoring writes exactly that again.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SavedKey {
     pub key: String,
     pub values: Vec<(String, RegData)>,
+    /// Owner and rights as Windows stores them. Only set when the key itself goes: otherwise a password in it that only
+    /// administrators could read would come back for everybody.
+    pub rights: Option<Vec<u8>>,
 }
 
 // The list. Everything is lower case and without `WOW6432Node`, which `split` takes out. `*` stands for one key or a
@@ -28,7 +31,7 @@ const VALUES: &[&str] = &[
     USER_ENVIRONMENT,
     SYSTEM_ENVIRONMENT,
     // The one place under SYSTEM besides services: a rule for a program that is gone.
-    r"hklm\system\currentcontrolset\services\sharedaccess\parameters\firewallpolicy\firewallrules",
+    FIREWALL,
 ];
 
 /// Keys that may be deleted with everything below them.
@@ -76,11 +79,19 @@ const TRACES: &[&str] = &[
     r"hkcu\software\microsoft\windows\currentversion\photo aquisition\*",
     r"hkcu\software\microsoft\windows\currentversion\pushnotifications\wpnidm",
     r"hkcu\software\microsoft\windows\currentversion\contentdeliverymanager\su*",
+    r"hkcu\software\microsoft\windows\currentversion\action center\providers\eventlog",
+    r"software\microsoft\windows\currentversion\ufh\*",
+    r"hkcu\software\microsoft\phone\shellui\windowsizing",
+    r"hkcu\software\microsoft\userdata\uninstalltimes",
+    r"hkcu\software\microsoft\.netframework\sqm\apps",
+    r"hkcu\software\microsoft\multimedia\activemovie\filter cache*",
     r"hkcu\software\microsoft\windows nt\currentversion\appcompatflags\compatibility assistant\*",
     r"hkcu\software\classes\local settings\software\microsoft\windows\shell\bagmru",
     r"hkcu\software\classes\local settings\software\microsoft\windows\shell\bags",
     r"hkcu\software\classes\local settings\software\microsoft\windows\shell\muicache",
+    r"hkcu\software\classes\local settings\software\microsoft\windows\currentversion\appmodel\policycache",
     r"hkcu\software\classes\local settings\software\microsoft\windows\currentversion\appmodel\systemappdata\*\searchhistory",
+    r"hkcu\software\classes\local settings\software\microsoft\windows\currentversion\appmodel\systemappdata\*\searchhistory\*",
     r"hkcu\software\classes\local settings\software\microsoft\windows\currentversion\appmodel\systemappdata\*\persistedstorageitemtable\*",
     r"hkcu\software\classes\local settings\software\microsoft\windows\currentversion\appmodel\systemappdata\*\persistedpickerdata\**",
     r"hkcu\software\microsoft\edge*\blbeacon",
@@ -92,24 +103,51 @@ const TRACES: &[&str] = &[
     r"hkcu\software\microsoft\internet explorer\recovery\*",
     r"hkcu\software\microsoft\html help workshop\*",
     r"hkcu\software\microsoft\microsoft help workshop\*",
+    r"hkcu\software\microsoft\microsoft html help image editor\folders",
     r"hkcu\software\microsoft\intelli*\appspecific",
     r"hkcu\software\microsoft\mediaplayer\**",
     r"hkcu\software\microsoft\office\*\outlook\office finder",
     r"hkcu\software\microsoft\office\*\*\reading locations",
+    r"hkcu\software\microsoft\office\*\*\security\trusted documents\trustrecords",
+    r"hkcu\software\microsoft\office\*\common\officestart\web\templates",
     // Browsers that do not keep to `Software`
     r"hkcu\360\**",
     r"hkcu\aol\**",
     r"hkcu\norton\**",
     r"hklm\software\microsoft\direct*\mostrecentapplication",
     r"hklm\software\microsoft\microsoft sql server\*\tools\shell\*mrulist",
-    r"hklm\software\microsoft\tracing",
     r"hklm\software\microsoft\radar\heapleakdetection\diagnosedapplications",
+    r"hklm\software\microsoft\esent\process",
+    r"hklm\software\microsoft\windows\currentversion\installservice\state\categorycache",
+    r"hklm\software\microsoft\windows\windows error reporting\*livekernelreports\*",
 ];
+
+/// Traces in keys that hold more than that: key and name of the value. The whole key stays.
+const TRACE_VALUES: &[(&str, &str)] = &[
+    (r"hkcu\software\microsoft\windows\currentversion\explorer", "screenshotindex"),
+    (r"hkcu\software\microsoft\windows\currentversion\explorer\taskband", "favoriteschanges"),
+    (r"hkcu\software\microsoft\windows\currentversion\explorer\startpage*", "programscache*"),
+    (r"hkcu\software\microsoft\windows\currentversion\applets\regedit", "lastkey"),
+    (r"hkcu\software\microsoft\notepad", "iwindowpos*"),
+    (r"hkcu\software\microsoft\mpeg2demultiplexer", "writecapture*"),
+    (r"hkcu\software\microsoft\office\*\*", "fontinfocache"),
+    (r"hkcu\software\microsoft\office\common", "fontbmpcache"),
+    (r"hkcu\software\microsoft\office\*\mse", "lastloadedsolution"),
+    (r"hkcu\software\microsoft\office\*\common\internet", "userwhlinknavigation"),
+    (r"hkcu\software\microsoft\office\*\outlook\diagnostics\bootdiagnosticsdata", "bootdiagnosticslogfile"),
+    (r"software\microsoft\windows\windows error reporting\debug", "storelocation"),
+    (r"hklm\software\microsoft\windows\windows error reporting\fulllivekernelreports", "lastfulllivereport"),
+    (r"hklm\software\microsoft\*games\**", "zone"),
+];
+/// Hives of Windows itself, in which services leave the same traces as a user. The usual lists count there too, but
+/// only for programs and traces.
+const SYSTEM_ACCOUNTS: &[&str] = &[".default", "s-1-5-18", "s-1-5-19", "s-1-5-20"];
 
 /// How Windows and Office name what was opened last. In the last key or in the name of the value, and only below
 /// `Software\Microsoft`, that is enough.
 const TRACE_WORDS: &[&str] = &["mru", "recent", "history", "typedurl", "lastfile", "searchstring", "replacestring"];
 
+const FIREWALL: &str = r"hklm\system\currentcontrolset\services\sharedaccess\parameters\firewallpolicy\firewallrules";
 const USER_ENVIRONMENT: &str = r"hkcu\environment";
 const SYSTEM_ENVIRONMENT: &str = r"hklm\system\currentcontrolset\control\session manager\environment";
 /// On and off for autostart, as the task manager does it
@@ -176,6 +214,15 @@ fn split(key: &str) -> Option<Vec<String>> {
     Some(parts)
 }
 
+/// `HKU\.DEFAULT\Software\…` as `HKCU\Software\…`
+fn of_a_system_account(key: &str) -> Option<String> {
+    let mut parts = key.splitn(3, '\\');
+    let hive = parts.next()?.eq_ignore_ascii_case("HKU");
+    let known = SYSTEM_ACCOUNTS.contains(&parts.next()?.to_lowercase().as_str());
+    let rest = parts.next()?;
+    (hive && known).then(|| format!(r"HKCU\{rest}"))
+}
+
 fn listed(list: &[&str], parts: &[String]) -> bool {
     list.iter().any(|pattern| {
         let pattern: Vec<&str> = pattern.split('\\').collect();
@@ -195,8 +242,17 @@ fn is_environment(parts: &[String]) -> bool {
 
 /// Is this a variable of the user or of the computer? Then the running programs have to hear of the change.
 pub(crate) fn in_environment(change: &Change) -> bool {
-    matches!(change, Change::RegSet { key, .. } | Change::RegValue { key, .. }
+    matches!(change.plain(), Change::RegSet { key, .. } | Change::RegValue { key, .. }
         if split(key).is_some_and(|parts| is_environment(&parts)))
+}
+
+/// The program a firewall rule is for. `None` when this is no rule, and an empty text when it names no program.
+#[cfg(any(windows, test))]
+pub(crate) fn program_of_rule(key: &str, value: &RegData) -> Option<String> {
+    split(key).filter(|parts| listed(&[FIREWALL], parts))?;
+    // v2.31|Action=Allow|Dir=In|App=C:\Program Files\Tool\tool.exe|Name=Tool|
+    let rule = text_of(value);
+    Some(rule.split('|').find_map(|part| part.strip_prefix("App=")).unwrap_or_default().to_owned())
 }
 
 /// Belongs this key to a program that is not part of Windows? `whole`: the key goes with everything below it.
@@ -210,7 +266,10 @@ fn of_a_program(parts: &[String], whole: bool) -> bool {
 fn is_trace(parts: &[String], value: Option<&str>) -> bool {
     let named = |name: &str| TRACE_WORDS.iter().any(|word| name.contains(word));
     let of_microsoft = parts.len() > 3 && parts[..3] == ["hkcu", "software", "microsoft"].map(str::to_owned);
+    let single =
+        |name: &str| TRACE_VALUES.iter().any(|(key, pattern)| wildcard(pattern, name) && listed(&[key], parts));
     listed(TRACES, parts)
+        || value.is_some_and(single)
         || (of_microsoft
             // Rules of a company keep their own history there.
             && !parts.iter().any(|part| part == "group policy" || part == "policies")
@@ -224,6 +283,7 @@ pub(crate) fn allowed(change: &Change) -> Result<(), Text> {
         Change::RegSet { key, name, before, after } => (key, may_set(key, name, before.as_ref(), after)),
         Change::RegValue { key, name } => (key, may_delete_value(key, name)),
         Change::RegKey { key } => (key, may_delete_key(key)),
+        Change::IfStill { change, .. } => return allowed(change),
         _ => return Err(t("Keine Änderung der Registry", "Not a registry change")),
     };
     if ok { Ok(()) } else { Err(refused(key)) }
@@ -234,7 +294,8 @@ fn refused(key: &str) -> Text {
 }
 
 fn may_set(key: &str, name: &str, before: Option<&RegData>, after: &RegData) -> bool {
-    let Some(parts) = split(key) else { return false };
+    // Windows reads a name only up to a zero, so with one in it another value would be meant.
+    let Some(parts) = split(key).filter(|_| !name.contains('\0')) else { return false };
     if is_environment(&parts) {
         // PATH is only cleaned up: it was there, keeps its type, and something is left.
         return name.eq_ignore_ascii_case("path")
@@ -246,15 +307,25 @@ fn may_set(key: &str, name: &str, before: Option<&RegData>, after: &RegData) -> 
 }
 
 fn may_delete_value(key: &str, name: &str) -> bool {
-    let Some(parts) = split(key) else { return false };
     let name = name.to_lowercase();
-    if name.is_empty() || (is_environment(&parts) && VARIABLES.iter().any(|variable| wildcard(variable, &name))) {
+    if let Some(key) = of_a_system_account(key) {
+        let ours = |parts: Vec<String>| of_a_program(&parts, false) || is_trace(&parts, Some(&name));
+        return !name.is_empty() && !name.contains('\0') && split(&key).is_some_and(ours);
+    }
+    let Some(parts) = split(key) else { return false };
+    if name.is_empty()
+        || name.contains('\0')
+        || (is_environment(&parts) && VARIABLES.iter().any(|variable| wildcard(variable, &name)))
+    {
         return false;
     }
     listed(VALUES, &parts) || of_a_program(&parts, false) || is_trace(&parts, Some(&name))
 }
 
 fn may_delete_key(key: &str) -> bool {
+    if let Some(key) = of_a_system_account(key) {
+        return split(&key).is_some_and(|parts| of_a_program(&parts, true) || is_trace(&parts, None));
+    }
     let Some(parts) = split(key) else { return false };
     if parts.len() > 3 && parts[1] == "software" && parts[2] == "classes" {
         let verb = &parts[parts.len() - 1];
@@ -268,13 +339,15 @@ fn may_delete_key(key: &str) -> bool {
     listed(KEYS, &parts) || of_a_program(&parts, true) || is_trace(&parts, None)
 }
 
-/// A COM class whose program is part of Windows. The key only has a number, so the saved tree has to tell.
+/// A COM class. The key only has a number, so [`serves_windows`] has to look inside.
+pub(crate) fn is_class(key: &str) -> bool {
+    split(key)
+        .is_some_and(|parts| parts.len() == 5 && parts[1..4] == ["software", "classes", "clsid"].map(str::to_owned))
+}
+
+/// A COM class whose program is part of Windows.
 pub(crate) fn serves_windows(tree: &[SavedKey]) -> bool {
-    let is_class = tree
-        .first()
-        .and_then(|first| split(&first.key))
-        .is_some_and(|parts| parts.len() == 5 && parts[1..4] == ["software", "classes", "clsid"].map(str::to_owned));
-    is_class
+    tree.first().is_some_and(|first| is_class(&first.key))
         && tree
             .iter()
             .filter(|saved| {
@@ -294,73 +367,110 @@ pub(crate) fn text_of(data: &RegData) -> String {
 }
 
 #[cfg(windows)]
-pub(crate) use win::{announce, delete_tree, delete_value, restore, set_value, tree, tree_of_any_size, value};
+pub(crate) use win::{
+    announce, delete_all, delete_tree, delete_value, flat, is_reachable, is_there, restore, set_value, tree, value,
+};
+
+/// To build traps and rights, the way somebody else would.
+#[cfg(all(test, windows))]
+pub(crate) use win::{create_over, plant_link, remove_link, set_rules, write_if_there};
 
 #[cfg(not(windows))]
-pub(crate) use none::{announce, delete_tree, delete_value, restore, set_value, tree, tree_of_any_size, value};
+pub(crate) use none::{
+    announce, delete_all, delete_tree, delete_value, is_reachable, is_there, restore, set_value, tree, value,
+};
 
 #[cfg(not(windows))]
 mod none {
     use super::*;
 
-    fn no_registry() -> Text {
-        t("Registry gibt es nur unter Windows", "Only Windows has a registry")
+    fn no_registry<T>() -> Result<T, Text> {
+        Err(t("Registry gibt es nur unter Windows", "Only Windows has a registry"))
     }
 
     pub(crate) fn value(_key: &str, _name: &str) -> Result<Option<RegData>, Text> {
-        Err(no_registry())
+        no_registry()
+    }
+
+    pub(crate) fn is_reachable(_key: &str) -> Result<bool, Text> {
+        no_registry()
+    }
+
+    pub(crate) fn is_there(_key: &str) -> Result<bool, Text> {
+        no_registry()
     }
 
     pub(crate) fn tree(_key: &str) -> Result<Option<Vec<SavedKey>>, Text> {
-        Err(no_registry())
-    }
-
-    pub(crate) fn tree_of_any_size(_key: &str) -> Result<Option<Vec<SavedKey>>, Text> {
-        Err(no_registry())
+        no_registry()
     }
 
     pub(crate) fn set_value(_key: &str, _name: &str, _data: &RegData) -> Result<(), Text> {
-        Err(no_registry())
+        no_registry()
     }
 
     pub(crate) fn delete_value(_key: &str, _name: &str) -> Result<(), Text> {
-        Err(no_registry())
+        no_registry()
     }
 
     pub(crate) fn delete_tree(_tree: &[SavedKey]) -> Result<(), Text> {
-        Err(no_registry())
+        no_registry()
+    }
+
+    pub(crate) fn delete_all(_key: &str) -> Result<(), Text> {
+        no_registry()
     }
 
     pub(crate) fn restore(_keys: &[SavedKey]) -> Result<(), Text> {
-        Err(no_registry())
+        no_registry()
     }
 
     pub(crate) fn announce() {}
 }
 
+/// Everything that changes something goes from key to key over open handles ([`reach`]), never by the text of a path. A
+/// program without administrator rights may put a link (`REG_LINK`) in the place of a key at any moment, and by path we
+/// would delete or write where it leads to.
 #[cfg(windows)]
 mod win {
     use super::{RegData, SavedKey};
+    use crate::sweep::rights;
     use crate::text::{Text, t};
+    use std::collections::HashMap;
+    use std::ffi::c_void;
+    use std::io;
+    use windows::Wdk::System::Registry::NtDeleteKey;
     use windows::Win32::Foundation::{
-        ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, LPARAM, WIN32_ERROR, WPARAM,
+        ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE, HLOCAL, LPARAM, LocalFree,
+        RtlNtStatusToDosError, STATUS_CANNOT_DELETE, WIN32_ERROR, WPARAM,
+    };
+    use windows::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
     };
     use windows::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_OPEN_CREATE_OPTIONS,
-        REG_OPTION_NON_VOLATILE, REG_OPTION_OPEN_LINK, REG_SAM_FLAGS, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW,
-        RegDeleteKeyW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryInfoKeyW,
-        RegQueryValueExW, RegSetValueExW,
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_CREATE_SUB_KEY, KEY_READ, KEY_SET_VALUE,
+        REG_CREATE_KEY_DISPOSITION, REG_CREATED_NEW_KEY, REG_OPEN_CREATE_OPTIONS, REG_OPTION_OPEN_LINK, REG_SAM_FLAGS,
+        REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumKeyExW, RegEnumValueW, RegGetKeySecurity,
+        RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW, RegSetKeySecurity, RegSetValueExW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
     };
-    use windows::core::{PCWSTR, PWSTR, w};
+    use windows::core::{HSTRING, PWSTR, w};
 
     /// More than this is refused, not saved by halves.
     const MAX_ENTRIES: usize = 5_000;
     const MAX_BYTES: usize = 4 * 1024 * 1024;
-    /// The type of a value that makes its key a link to another one
+    /// The type of the value that makes its key a link to another one, and the name of that value
     const REG_LINK: u32 = 6;
+    const LINK: &str = "SymbolicLinkValue";
+    const FOLLOW: REG_OPEN_CREATE_OPTIONS = REG_OPEN_CREATE_OPTIONS(0);
+    /// The standard rights: delete, and change the rights and the owner
+    const DELETE: REG_SAM_FLAGS = REG_SAM_FLAGS(0x1_0000);
+    const CHANGE_RIGHTS: u32 = 0x4_0000 | 0x8_0000;
 
     /// An open key, closed when it goes out of scope.
     struct Hkey(HKEY);
@@ -376,25 +486,30 @@ mod win {
         if rc == ERROR_SUCCESS {
             return Ok(());
         }
-        Err(t(&format!("{what}: Windows meldet Fehler {}", rc.0), &format!("{what}: Windows reports error {}", rc.0)))
+        Err(Text::same(format!("{what}: {}", io::Error::from_raw_os_error(rc.0 as i32))))
     }
 
-    /// Splits `HKLM\\path` into the root and the path below it. There are no other roots.
+    /// Splits `HKLM\path` into the root and the path below it. There are no other roots.
     fn split(key: &str) -> Result<(HKEY, &str), Text> {
         match key.split_once('\\') {
             Some((hive, path)) if hive.eq_ignore_ascii_case("HKLM") => Ok((HKEY_LOCAL_MACHINE, path)),
             Some((hive, path)) if hive.eq_ignore_ascii_case("HKCU") => Ok((HKEY_CURRENT_USER, path)),
+            Some((hive, path)) if hive.eq_ignore_ascii_case("HKU") => Ok((HKEY_USERS, path)),
             _ => Err(t(&format!("{key}: unbekannte Wurzel"), &format!("{key}: unknown root"))),
         }
     }
 
-    /// `None` when there is no such key.
-    fn open(key: &str, options: REG_OPEN_CREATE_OPTIONS, access: REG_SAM_FLAGS) -> Result<Option<Hkey>, Text> {
-        let (root, path) = split(key)?;
-        let wide = wide(path);
+    /// `None` when there is no such key below `parent`. `key` is only for the message.
+    fn open(
+        parent: HKEY,
+        name: &str,
+        options: REG_OPEN_CREATE_OPTIONS,
+        access: REG_SAM_FLAGS,
+        key: &str,
+    ) -> Result<Option<Hkey>, Text> {
         let mut out = HKEY::default();
-        // SAFETY: `wide` ends with zero and lives during the call, `out` is valid memory for the result.
-        let rc = unsafe { RegOpenKeyExW(root, PCWSTR(wide.as_ptr()), Some(options.0), access, &mut out) };
+        // SAFETY: `parent` is open, `out` is valid memory for the result.
+        let rc = unsafe { RegOpenKeyExW(parent, &HSTRING::from(name), Some(options.0), access, &mut out) };
         if rc == ERROR_FILE_NOT_FOUND {
             return Ok(None);
         }
@@ -402,16 +517,152 @@ mod win {
         Ok(Some(Hkey(out)))
     }
 
-    /// The value as it is now, `None` when there is no such value or key.
+    fn is_link(hkey: &Hkey) -> bool {
+        let mut kind = REG_VALUE_TYPE(0);
+        // SAFETY: without a buffer Windows only tells the type.
+        let rc = unsafe { RegQueryValueExW(hkey.0, &HSTRING::from(LINK), None, Some(&mut kind), None, None) };
+        rc == ERROR_SUCCESS && kind.0 == REG_LINK
+    }
+
+    fn a_link(key: &str) -> Text {
+        t(&format!("{key} ist ein Verweis"), &format!("{key} is a link"))
+    }
+
+    /// Keys outside of `HKCU` are changed with administrator rights. So only where nobody else can write, or for the keys
+    /// above (`strict` is off): nobody else can delete them.
+    fn guard(hkey: &Hkey, key: &str, strict: bool) -> Result<(), Text> {
+        let ours = key.get(..4).is_some_and(|hive| hive.eq_ignore_ascii_case("HKCU"));
+        if ours || rights::key_is_closed(hkey.0, strict).map_err(|e| super::super::failed(&e))? {
+            return Ok(());
+        }
+        Err(t(
+            &format!("{key}: Mit Adminrechten nur Schlüssel, in die sonst niemand schreibt"),
+            &format!("{key}: With administrator rights only keys nobody else can write to"),
+        ))
+    }
+
+    /// One key further down that is no link, with everything it has to be for a change. `None` when it is gone.
+    fn below(parent: HKEY, name: &str, access: REG_SAM_FLAGS, key: &str) -> Result<Option<Hkey>, Text> {
+        let Some(hkey) = open(parent, name, REG_OPTION_OPEN_LINK, access | KEY_READ, key)? else { return Ok(None) };
+        if is_link(&hkey) {
+            return Err(a_link(key));
+        }
+        guard(&hkey, key, true)?;
+        Ok(Some(hkey))
+    }
+
+    /// Opens a key level by level. `create`: makes what is missing. The bool says whether the last one is new.
+    ///
+    /// On the way two links are followed: the classes of the user, and those of the computer that only administrators
+    /// can change, such as `CurrentControlSet`. Everything else is somebody's trap or a mistake.
+    fn reach(key: &str, access: REG_SAM_FLAGS, create: Option<Rights>) -> Result<Option<(Hkey, bool)>, Text> {
+        let (root, path) = split(key)?;
+        let of_computer = root != HKEY_CURRENT_USER;
+        let mut here: Option<Hkey> = None;
+        let mut end = key.len() - path.len();
+        for name in path.split('\\') {
+            end += name.len();
+            let so_far = &key[..end];
+            let last = end == key.len();
+            end += 1;
+            let parent = here.as_ref().map_or(root, |hkey| hkey.0);
+            let there = if last {
+                below(parent, name, access, so_far)?
+            } else {
+                match open(parent, name, REG_OPTION_OPEN_LINK, KEY_READ, so_far)? {
+                    Some(link) if is_link(&link) => {
+                        if !of_computer && !so_far.eq_ignore_ascii_case(r"HKCU\Software\Classes") {
+                            return Err(a_link(so_far));
+                        }
+                        guard(&link, so_far, true)?;
+                        open(parent, name, FOLLOW, KEY_READ, so_far)?
+                    }
+                    other => other,
+                }
+            };
+            here = Some(match (there, create) {
+                (Some(hkey), _) => {
+                    if !last {
+                        guard(&hkey, so_far, false)?;
+                    }
+                    hkey
+                }
+                (None, None) => return Ok(None),
+                (None, Some(rights)) if last => return Ok(Some((fresh(parent, name, so_far, rights)?, true))),
+                (None, Some(_)) => fresh(parent, name, so_far, Rights::Inherited)?,
+            });
+        }
+        Ok(here.map(|hkey| (hkey, false)))
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Rights {
+        /// From the key above, as for any new key
+        Inherited,
+        /// Only for us, SYSTEM and administrators, until the saved ones are set. So nobody reads along in between.
+        Closed,
+    }
+
+    /// Creates a key that is not there. One that came in between, link or not, is an error.
+    fn fresh(parent: HKEY, name: &str, key: &str, rights: Rights) -> Result<Hkey, Text> {
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        if rights == Rights::Closed {
+            let rules = w!("D:P(A;;KA;;;OW)(A;;KA;;;SY)(A;;KA;;;BA)");
+            // SAFETY: the text is a constant, `descriptor` is valid memory for the result, freed below.
+            unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(rules, SDDL_REVISION_1, &mut descriptor, None)
+            }
+            .map_err(|e| super::super::failed(&e))?;
+        }
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor.0,
+            bInheritHandle: false.into(),
+        };
+        let access = KEY_READ | KEY_SET_VALUE | KEY_CREATE_SUB_KEY | REG_SAM_FLAGS(CHANGE_RIGHTS);
+        let (mut out, mut how) = (HKEY::default(), REG_CREATE_KEY_DISPOSITION::default());
+        // SAFETY: `parent` is open, `attributes` lives during the call, both results are valid memory.
+        let rc = unsafe {
+            RegCreateKeyExW(
+                parent,
+                &HSTRING::from(name),
+                None,
+                None,
+                REG_OPTION_OPEN_LINK,
+                access,
+                (rights == Rights::Closed).then_some(&raw const attributes),
+                &mut out,
+                Some(&mut how),
+            )
+        };
+        // SAFETY: the memory comes from the call above or is null, both are fine here.
+        let _ = unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
+        done(rc, key)?;
+        let hkey = Hkey(out);
+        if how == REG_CREATED_NEW_KEY { Ok(hkey) } else { Err(changing(key)) }
+    }
+
+    /// Is the key there? An error when it may not be changed by us: a link on the way, or others can write there.
+    pub(crate) fn is_reachable(key: &str) -> Result<bool, Text> {
+        Ok(reach(key, KEY_READ, None)?.is_some())
+    }
+
+    /// Is there such a key? Straight by path, for questions.
+    pub(crate) fn is_there(key: &str) -> Result<bool, Text> {
+        let (root, path) = split(key)?;
+        Ok(open(root, path, FOLLOW, KEY_READ, key)?.is_some())
+    }
+
+    /// The value as it is now, `None` when there is no such value or key. Straight by path: this only reads, and the
+    /// sources ask it thousands of times.
     pub(crate) fn value(key: &str, name: &str) -> Result<Option<RegData>, Text> {
-        let Some(hkey) = open(key, REG_OPEN_CREATE_OPTIONS(0), KEY_READ)? else { return Ok(None) };
-        let wide_name = wide(name);
+        let (root, path) = split(key)?;
+        let Some(hkey) = open(root, path, FOLLOW, KEY_READ, key)? else { return Ok(None) };
+        let name_wide = HSTRING::from(name);
         let mut kind = REG_VALUE_TYPE(0);
         let mut len = 0u32;
         // SAFETY: without a buffer Windows only tells type and length.
-        let rc = unsafe {
-            RegQueryValueExW(hkey.0, PCWSTR(wide_name.as_ptr()), None, Some(&mut kind), None, Some(&mut len))
-        };
+        let rc = unsafe { RegQueryValueExW(hkey.0, &name_wide, None, Some(&mut kind), None, Some(&mut len)) };
         if rc == ERROR_FILE_NOT_FOUND {
             return Ok(None);
         }
@@ -419,57 +670,96 @@ mod win {
         let mut data = vec![0u8; len as usize];
         // SAFETY: `data` has exactly the length Windows just told. If it has grown since, the call fails.
         let rc = unsafe {
-            RegQueryValueExW(
-                hkey.0,
-                PCWSTR(wide_name.as_ptr()),
-                None,
-                Some(&mut kind),
-                Some(data.as_mut_ptr()),
-                Some(&mut len),
-            )
+            RegQueryValueExW(hkey.0, &name_wide, None, Some(&mut kind), Some(data.as_mut_ptr()), Some(&mut len))
         };
         done(rc, name)?;
         data.truncate(len as usize);
         Ok(Some(RegData { kind: kind.0, data }))
     }
 
+    /// One key with its values, without what is below it.
+    pub(crate) fn flat(key: &str) -> Result<Option<SavedKey>, Text> {
+        let Some((hkey, _)) = reach(key, KEY_READ, None)? else { return Ok(None) };
+        let values = values(&hkey, key, MAX_BYTES)?.ok_or_else(|| too_large(key))?;
+        Ok(Some(SavedKey { key: key.to_owned(), values, rights: None }))
+    }
+
     /// The key with everything below it, a key always before its subkeys. `None` when it is gone. What cannot be saved
     /// whole is an error: too much, something unreadable, or a link that leads somewhere else.
-    // The rights of the keys are not in it: restored ones take over those of the key above, as any new key does.
     pub(crate) fn tree(key: &str) -> Result<Option<Vec<SavedKey>>, Text> {
-        read(key, MAX_ENTRIES, MAX_BYTES)
-    }
-
-    /// The same without a limit, for traces: they are not saved, and the folder views alone are often more.
-    pub(crate) fn tree_of_any_size(key: &str) -> Result<Option<Vec<SavedKey>>, Text> {
-        read(key, usize::MAX, usize::MAX)
-    }
-
-    fn read(key: &str, max_entries: usize, max_bytes: usize) -> Result<Option<Vec<SavedKey>>, Text> {
-        let too_large = || t(&format!("{key} ist zu groß zum Sichern"), &format!("{key} is too large to save"));
+        let Some((top, _)) = reach(key, KEY_READ, None)? else { return Ok(None) };
         let mut saved = Vec::new();
-        let mut waiting = vec![key.to_owned()];
+        let mut waiting = vec![(key.to_owned(), top)];
         let (mut entries, mut bytes) = (0, 0);
-        while let Some(path) = waiting.pop() {
-            let Some(hkey) = open(&path, REG_OPTION_OPEN_LINK, KEY_READ)? else {
-                // Gone while we were reading: then the tree is not whole.
-                return if saved.is_empty() { Ok(None) } else { Err(changing(key)) };
-            };
-            let values = values(&hkey, &path, max_bytes)?.ok_or_else(too_large)?;
-            let below = subkeys(&hkey, &path)?;
-            entries += values.len() + below.len();
+        while let Some((path, hkey)) = waiting.pop() {
+            let values = values(&hkey, &path, MAX_BYTES)?.ok_or_else(|| too_large(key))?;
+            let names = subkeys(&hkey, &path)?;
+            entries += values.len() + names.len();
             bytes += values.iter().map(|(name, data)| name.len() + data.data.len()).sum::<usize>();
-            if entries > max_entries || bytes > max_bytes {
-                return Err(too_large());
+            if entries > MAX_ENTRIES || bytes > MAX_BYTES {
+                return Err(too_large(key));
             }
-            waiting.extend(below.into_iter().map(|name| format!(r"{path}\{name}")));
-            saved.push(SavedKey { key: path, values });
+            for name in names {
+                let path = format!(r"{path}\{name}");
+                // Gone while we were reading: then the tree is not whole.
+                let sub = below(hkey.0, &name, KEY_READ, &path)?.ok_or_else(|| changing(key))?;
+                waiting.push((path, sub));
+            }
+            let rights = Some(rights_of(&hkey, &path)?);
+            saved.push(SavedKey { key: path, values, rights });
         }
         Ok(Some(saved))
     }
 
+    fn too_large(key: &str) -> Text {
+        t(&format!("{key} ist zu groß zum Sichern"), &format!("{key} is too large to save"))
+    }
+
     fn changing(key: &str) -> Text {
         t(&format!("{key} ändert sich gerade"), &format!("{key} is changing right now"))
+    }
+
+    const RIGHTS: OBJECT_SECURITY_INFORMATION = OBJECT_SECURITY_INFORMATION(
+        OWNER_SECURITY_INFORMATION.0 | GROUP_SECURITY_INFORMATION.0 | DACL_SECURITY_INFORMATION.0,
+    );
+
+    /// Owner, group and access list, in the format of Windows without pointers.
+    fn rights_of(hkey: &Hkey, key: &str) -> Result<Vec<u8>, Text> {
+        // Enough for nearly all of them, so it is one call.
+        let mut bytes = vec![0u8; 1024];
+        loop {
+            let mut len = bytes.len() as u32;
+            let descriptor = PSECURITY_DESCRIPTOR(bytes.as_mut_ptr().cast());
+            // SAFETY: the buffer is passed with its length.
+            let rc = unsafe { RegGetKeySecurity(hkey.0, RIGHTS, Some(descriptor), &mut len) };
+            if rc != ERROR_SUCCESS && len as usize > bytes.len() {
+                bytes.resize(len as usize, 0);
+                continue;
+            }
+            done(rc, key)?;
+            // The length only comes back when the buffer was too small, so the parts have to tell it.
+            // SAFETY: Windows just filled in this descriptor.
+            bytes.truncate(unsafe { windows::Win32::Security::GetSecurityDescriptorLength(descriptor) } as usize);
+            return Ok(bytes);
+        }
+    }
+
+    /// Without administrator rights an owner that is somebody else cannot be set. Then the key is ours, and only who
+    /// may do what with it is as before.
+    fn set_rights(hkey: &Hkey, rights: &[u8], key: &str) -> Result<(), Text> {
+        let mut bytes = rights.to_vec();
+        // Byte 3 has the upper half of the flags. Windows drops the note that entries come from above (0x04) unless it
+        // is asked to keep it (0x01).
+        if let Some(flags) = bytes.get_mut(3)
+            && *flags & 0x04 != 0
+        {
+            *flags |= 0x01;
+        }
+        rights::may_give_away();
+        let descriptor = PSECURITY_DESCRIPTOR(bytes.as_mut_ptr().cast::<c_void>());
+        // SAFETY: the descriptor has no pointers and lives during the call, Windows checks what is in it.
+        let set = |what| unsafe { RegSetKeySecurity(hkey.0, what, descriptor) };
+        if set(RIGHTS) == ERROR_SUCCESS { Ok(()) } else { done(set(DACL_SECURITY_INFORMATION), key) }
     }
 
     /// A name as text. One that cannot be written back the same way ends it all.
@@ -555,7 +845,7 @@ mod win {
             }
             done(rc, key)?;
             if kind == REG_LINK {
-                return Err(t(&format!("{key} ist ein Verweis"), &format!("{key} is a link")));
+                return Err(a_link(key));
             }
             let name = exact(&name[..name_len as usize], key)?;
             out.push((name, RegData { kind, data: data[..data_len as usize].to_vec() }));
@@ -564,60 +854,91 @@ mod win {
     }
 
     pub(crate) fn set_value(key: &str, name: &str, data: &RegData) -> Result<(), Text> {
-        restore(&[SavedKey { key: key.to_owned(), values: vec![(name.to_owned(), data.clone())] }])
+        restore(&[SavedKey { key: key.to_owned(), values: vec![(name.to_owned(), data.clone())], rights: None }])
     }
 
     pub(crate) fn delete_value(key: &str, name: &str) -> Result<(), Text> {
-        let Some(hkey) = open(key, REG_OPEN_CREATE_OPTIONS(0), KEY_SET_VALUE)? else { return Ok(()) };
-        let wide_name = wide(name);
-        // SAFETY: `wide_name` ends with zero and lives during the call.
-        done(unsafe { RegDeleteValueW(hkey.0, PCWSTR(wide_name.as_ptr())) }, name)
+        let Some((hkey, _)) = reach(key, KEY_SET_VALUE, None)? else { return Ok(()) };
+        // SAFETY: `hkey` is open for changes.
+        match unsafe { RegDeleteValueW(hkey.0, &HSTRING::from(name)) } {
+            ERROR_FILE_NOT_FOUND => Ok(()),
+            rc => done(rc, name),
+        }
     }
 
-    /// Deletes the keys of a tree, from the inside out. Windows refuses a key with a subkey that is not in it.
+    /// `false` when there is still a key below it. The key itself goes, never what a link leads to.
+    fn delete(hkey: &Hkey, key: &str) -> Result<bool, Text> {
+        // SAFETY: `hkey` is open with the right to delete it. The Win32 calls only delete by name and follow links.
+        let status = unsafe { NtDeleteKey(HANDLE(hkey.0.0)) };
+        if status == STATUS_CANNOT_DELETE {
+            return Ok(false);
+        }
+        // SAFETY: only turns one number into another.
+        done(WIN32_ERROR(unsafe { RtlNtStatusToDosError(status) }), key)?;
+        Ok(true)
+    }
+
+    /// Deletes the keys of a tree, from the inside out. All are opened before the first goes, so one that is locked
+    /// stops it while everything is still there. A subkey that is not in the tree stops it too.
     pub(crate) fn delete_tree(tree: &[SavedKey]) -> Result<(), Text> {
+        let mut open: HashMap<&str, Hkey> = HashMap::with_capacity(tree.len());
+        for saved in tree {
+            let (above, name) = saved.key.rsplit_once('\\').unwrap_or_default();
+            let hkey = match open.get(above) {
+                Some(parent) => below(parent.0, name, DELETE, &saved.key)?,
+                None => reach(&saved.key, DELETE, None)?.map(|(hkey, _)| hkey),
+            };
+            open.insert(&saved.key, hkey.ok_or_else(|| changing(&saved.key))?);
+        }
         for saved in tree.iter().rev() {
-            let (root, path) = split(&saved.key)?;
-            let wide_path = wide(path);
-            // SAFETY: `wide_path` ends with zero and lives during the call.
-            done(unsafe { RegDeleteKeyW(root, PCWSTR(wide_path.as_ptr())) }, &saved.key)?;
+            if let Some(hkey) = open.get(saved.key.as_str())
+                && !delete(hkey, &saved.key)?
+            {
+                return Err(changing(&saved.key));
+            }
         }
         Ok(())
     }
 
-    /// Creates the keys if they are missing and writes the saved values with type and data.
+    /// Deletes a key with everything below it, however much and whatever is changing in it right now. Nothing is read
+    /// or kept, that is for traces. What is stuck does not hold up the rest.
+    pub(crate) fn delete_all(key: &str) -> Result<(), Text> {
+        reach(key, DELETE, None)?.map_or(Ok(()), |(hkey, _)| empty(&hkey, key))
+    }
+
+    fn empty(hkey: &Hkey, key: &str) -> Result<(), Text> {
+        let mut stuck = Ok(());
+        // A program may add a key while we are at it.
+        for _ in 0..3 {
+            stuck = Ok(());
+            for name in subkeys(hkey, key)? {
+                let path = format!(r"{key}\{name}");
+                let gone = below(hkey.0, &name, DELETE, &path).and_then(|sub| sub.map_or(Ok(()), |s| empty(&s, &path)));
+                stuck = stuck.and(gone);
+            }
+            if stuck.is_ok() && delete(hkey, key)? {
+                return Ok(());
+            }
+        }
+        stuck.and(Err(changing(key)))
+    }
+
+    /// Creates the keys if they are missing, with their rights, and writes the saved values with type and data.
     pub(crate) fn restore(keys: &[SavedKey]) -> Result<(), Text> {
+        let mut new = Vec::new();
         for saved in keys {
-            let (root, path) = split(&saved.key)?;
-            let wide_path = wide(path);
-            let mut out = HKEY::default();
-            // SAFETY: `wide_path` ends with zero, `out` is valid memory for the new handle.
-            let rc = unsafe {
-                RegCreateKeyExW(
-                    root,
-                    PCWSTR(wide_path.as_ptr()),
-                    None,
-                    None,
-                    REG_OPTION_NON_VOLATILE,
-                    KEY_SET_VALUE,
-                    None,
-                    &mut out,
-                    None,
-                )
-            };
-            done(rc, &saved.key)?;
-            let hkey = Hkey(out);
+            let rights = if saved.rights.is_some() { Rights::Closed } else { Rights::Inherited };
+            let Some((hkey, is_new)) = reach(&saved.key, KEY_SET_VALUE, Some(rights))? else { continue };
             for (name, value) in &saved.values {
-                let wide_name = wide(name);
                 // For a text without a zero at the end Windows looks one character further and takes a zero it finds
                 // there along. So something else stands there, and every byte comes back as it was.
                 let mut data = value.data.clone();
                 data.extend([0xFF; 2]);
-                // SAFETY: `wide_name` ends with zero, the data lives during the call.
+                // SAFETY: the data lives during the call.
                 let rc = unsafe {
                     RegSetValueExW(
                         hkey.0,
-                        PCWSTR(wide_name.as_ptr()),
+                        &HSTRING::from(name),
                         None,
                         REG_VALUE_TYPE(value.kind),
                         Some(&data[..value.data.len()]),
@@ -625,8 +946,12 @@ mod win {
                 };
                 done(rc, name)?;
             }
+            if let Some(rights) = saved.rights.as_ref().filter(|_| is_new) {
+                new.push((hkey, rights, &saved.key));
+            }
         }
-        Ok(())
+        // Last, because the old rights may not let us add the keys below.
+        new.iter().try_for_each(|(hkey, rights, key)| set_rights(hkey, rights, key))
     }
 
     /// Tells the running programs that the variables have changed, so a new prompt has the new PATH.
@@ -646,8 +971,65 @@ mod win {
         };
     }
 
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain(std::iter::once(0)).collect()
+    /// Puts a link in place of a key, as an attacker would. `target` below `HKCU\`.
+    #[cfg(test)]
+    pub(crate) fn plant_link(key: &str, target: &str) {
+        use windows::Win32::System::Registry::{KEY_CREATE_LINK, REG_OPTION_CREATE_LINK};
+        let (root, path) = split(key).unwrap();
+        let target = format!(r"\REGISTRY\USER\{}\{}", rights::account(), split(target).unwrap().1);
+        let target: Vec<u8> = target.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let mut out = HKEY::default();
+        // SAFETY: `out` is valid memory for the result, `target` lives during the call.
+        unsafe {
+            let access = KEY_SET_VALUE | KEY_CREATE_LINK;
+            let path = HSTRING::from(path);
+            RegCreateKeyExW(root, &path, None, None, REG_OPTION_CREATE_LINK, access, None, &mut out, None)
+                .ok()
+                .unwrap();
+            let link = Hkey(out);
+            RegSetValueExW(link.0, &HSTRING::from(LINK), None, REG_VALUE_TYPE(REG_LINK), Some(&target)).ok().unwrap();
+        }
+    }
+
+    /// Removes a link again, without what it leads to.
+    #[cfg(test)]
+    pub(crate) fn remove_link(key: &str) {
+        let (root, path) = split(key).unwrap();
+        let link = open(root, path, REG_OPTION_OPEN_LINK, DELETE, key).unwrap().unwrap();
+        assert!(delete(&link, key).unwrap());
+    }
+
+    /// What happens when a link comes in between the look and the creation.
+    #[cfg(test)]
+    pub(crate) fn create_over(key: &str) -> Result<(), Text> {
+        let (root, path) = split(key).unwrap();
+        fresh(root, path, key, Rights::Inherited).map(|_| ())
+    }
+
+    /// Writes as another program does that holds its key: never creates it.
+    #[cfg(test)]
+    pub(crate) fn write_if_there(key: &str, name: &str, data: &RegData) -> Option<()> {
+        let (root, path) = split(key).ok()?;
+        let hkey = open(root, path, FOLLOW, KEY_SET_VALUE, key).ok()??;
+        // SAFETY: the data lives during the call.
+        unsafe { RegSetValueExW(hkey.0, &HSTRING::from(name), None, REG_VALUE_TYPE(data.kind), Some(&data.data)) }
+            .ok()
+            .ok()
+    }
+
+    /// Sets the rights of a key from their short form.
+    #[cfg(test)]
+    pub(crate) fn set_rules(key: &str, rules: &str) {
+        let (root, path) = split(key).unwrap();
+        let hkey = open(root, path, FOLLOW, REG_SAM_FLAGS(CHANGE_RIGHTS), key).unwrap().unwrap();
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: `descriptor` is valid memory for the result, the few bytes are left to the end of the test.
+        unsafe {
+            let rules = HSTRING::from(rules);
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(&rules, SDDL_REVISION_1, &mut descriptor, None)
+                .unwrap();
+            RegSetKeySecurity(hkey.0, DACL_SECURITY_INFORMATION, descriptor).ok().unwrap();
+        }
     }
 }
 
@@ -680,6 +1062,7 @@ mod tests {
             r"HKCU\Software\Classes\.txt\OpenWithProgids",
             r"HKCU\Software\Some Viewer",
             r"HKCU\Software\Microsoft\Office\16.0\Word\File MRU",
+            r"HKU\.DEFAULT\Software\Some Viewer",
         ] {
             assert!(allowed(&value_in(place)).is_ok(), "{place}");
         }
@@ -693,9 +1076,14 @@ mod tests {
             r"HKCU\Software\Some Maker\Some Program",
             r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\RecentDocs",
             r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\TypedPaths",
+            r"HKU\S-1-5-18\Software\Microsoft\Windows\CurrentVersion\Explorer\RecentDocs",
         ] {
             assert!(key(place), "{place}");
         }
+        // One value of a key that also holds the pinned programs
+        let taskband = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband";
+        let value = |name: &str| allowed(&Change::RegValue { key: taskband.into(), name: name.into() }).is_ok();
+        assert!(value("FavoritesChanges") && !value("Favorites") && !key(taskband));
     }
 
     #[test]
@@ -705,7 +1093,8 @@ mod tests {
             r"HKLM\SYSTEM\CurrentControlSet\Services\Old",
             r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
             r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\SharedDLLs",
-            r"HKU\.DEFAULT\Software\Some Viewer",
+            r"HKU\.DEFAULT\Environment",
+            r"HKU\S-1-5-21-1-2-3-1001\Software\Some Viewer",
             "HKCU",
             "",
             "ä",
@@ -714,6 +1103,8 @@ mod tests {
         }
         let run = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
         assert!(allowed(&Change::RegValue { key: run.to_owned(), name: String::new() }).is_err(), "the default value");
+        let hidden = Change::RegValue { key: run.to_owned(), name: "App\0hidden".into() };
+        assert!(allowed(&hidden).is_err(), "Windows would delete `App`");
         for place in [
             r"HKLM",
             r"HKLM\SOFTWARE",
@@ -729,6 +1120,7 @@ mod tests {
             r"HKLM\SOFTWARE\Intel",
             r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer",
             r"HKLM\SYSTEM\CurrentControlSet\Services\Old",
+            r"HKLM\SOFTWARE\Microsoft\Tracing",
             r"HKCU\Software\\Some Maker",
             r"HKCU\Environment",
         ] {
@@ -769,11 +1161,39 @@ mod tests {
             let server = SavedKey {
                 key: format!(r"{key}\InprocServer32"),
                 values: vec![(String::new(), RegData { kind: 2, data })],
+                rights: None,
             };
-            serves_windows(&[SavedKey { key: key.into(), values: Vec::new() }, server])
+            serves_windows(&[SavedKey { key: key.into(), ..SavedKey::default() }, server])
         };
         assert!(class(r"%SystemRoot%\System32\shell32.dll") && class(r"C:\Windows\x.dll") && class("ole32.dll"));
         assert!(!class(r"C:\Program Files\Old\x.dll"));
+    }
+
+    #[test]
+    fn a_firewall_rule_names_its_program() {
+        let key = r"HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
+        let rule = |text: &str| RegData { kind: 1, data: text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let program = |text: &str| program_of_rule(key, &rule(text));
+        assert_eq!(program(r"v2.31|Action=Allow|App=C:\Old\x.exe|Name=Old|").as_deref(), Some(r"C:\Old\x.exe"));
+        assert_eq!(program("v2.31|Action=Allow|Name=Old|").as_deref(), Some(""));
+        assert_eq!(program_of_rule(r"HKCU\Software\Some Maker", &rule("App=x")), None);
+    }
+
+    /// Only reads. With administrator rights nothing is changed where everybody may put a link in the way.
+    #[cfg(windows)]
+    #[test]
+    fn keys_of_the_computer_have_to_be_closed_to_others() {
+        for closed in [
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
+            r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            r"HKLM\SOFTWARE\Classes\CLSID",
+            r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+            r"HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules",
+        ] {
+            assert_eq!(is_reachable(closed), Ok(true), "{closed}");
+        }
+        let open = is_reachable(r"HKLM\SOFTWARE\Microsoft\Tracing");
+        assert!(open.is_err_and(|why| why.en.contains("nobody else")));
     }
 
     /// Works in a branch of its own that carries a run number, so nothing real is touched.
@@ -785,6 +1205,7 @@ mod tests {
         let saved = |key: &str, values: Vec<(&str, u32, Vec<u8>)>| SavedKey {
             key: key.into(),
             values: values.into_iter().map(|(name, kind, data)| (name.to_owned(), RegData { kind, data })).collect(),
+            rights: None,
         };
         let keys = [
             // The default value, a text without its zero, half a number, an empty value, an unknown type
@@ -812,11 +1233,10 @@ mod tests {
         assert_eq!(tree(&branch).unwrap(), Some(before.clone()));
 
         let many = (0..5_001).map(|n| (n.to_string(), RegData { kind: 4, data: vec![0; 4] })).collect();
-        restore(&[SavedKey { key: sub.clone(), values: many }]).unwrap();
+        restore(&[SavedKey { key: sub.clone(), values: many, rights: None }]).unwrap();
         assert!(tree(&branch).is_err(), "too much is refused, not cut");
-        assert!(tree_of_any_size(&branch).is_ok_and(|tree| tree.is_some()));
-
-        delete_tree(&before).unwrap();
+        delete_all(&branch).unwrap();
+        assert_eq!(value(&branch, "").unwrap(), None);
         // Leaves nothing behind. Fails while another test run still has a branch here, and that is fine.
         let _ = delete_tree(&[saved(r"HKCU\Software\The Cleaner Test", vec![])]);
     }

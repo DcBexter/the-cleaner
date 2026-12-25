@@ -57,10 +57,6 @@ impl Settings {
         Ok(settings::load(file)?.unwrap_or_default())
     }
 
-    pub fn save(&self, file: &Path) -> io::Result<()> {
-        settings::save(file, self)
-    }
-
     /// Changes the file: read, change, write, with nobody in between. Window, terminal and schedule may run at the
     /// same time, and whoever saved a copy from some minutes ago would take back what the others have set. A damaged
     /// file was put aside by [`Settings::load`], this starts a new one.
@@ -74,7 +70,7 @@ impl Settings {
             other => other.unwrap_or_default(),
         };
         work(&mut settings);
-        settings.save(file)?;
+        settings::save(file, &settings)?;
         Ok(settings)
     }
 
@@ -121,14 +117,10 @@ mod tests {
     fn nobody_loses_what_the_others_have_set() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.json");
-        let mut window = Settings::load(&file).unwrap();
+        let window = Settings::load(&file).unwrap();
         assert!(window.log && window.update_rules);
-        window.set_extra(&Window { dark: true });
-        window.save(&file).unwrap();
-
-        let mut terminal = Settings::load(&file).unwrap();
-        terminal.keep_sites.push("example.com".into());
-        terminal.save(&file).unwrap();
+        Settings::change(&file, |window| window.set_extra(&Window { dark: true })).unwrap();
+        Settings::change(&file, |terminal| terminal.keep_sites.push("example.com".into())).unwrap();
 
         let window = Settings::load(&file).unwrap();
         assert!(window.extra::<Window>().dark);

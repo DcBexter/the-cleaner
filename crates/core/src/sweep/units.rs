@@ -1,25 +1,39 @@
-//! systemd units, of the user or of the system, through `systemctl`.
-// ponytail: `enable` and `disable` also take the units along that the unit names under `Also=`, and set the links from
-// its [Install] section. Someone who had set other links by hand gets the usual ones back. To keep every single link,
-// save them from /etc/systemd before.
+//! systemd units, of the user or of the system, through `systemctl`. Switching one on or off sets and removes links, for
+//! the units it names under `Also=` too. `systemctl` sets the usual ones from the [Install] section; somebody may have
+//! set others by hand, so all of them are saved and compared after undoing.
 
 use crate::finding::wildcard;
 use crate::run::{self, Limits};
 use crate::sweep::failed;
 use crate::text::{Text, t};
-use std::path::Path;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+/// A link that switches a unit on, and what it says.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct Link {
+    pub path: PathBuf,
+    pub target: PathBuf,
+}
+
 /// What a computer needs to start, to sign in, to be safe and to be reached. Never switched off. Without the ending.
 const NEVER: &[&str] = &[
-    "dbus*",
+    "dbus",
+    "dbus-broker",
+    "dbus-daemon",
     "polkit*",
     "systemd-*",
     "networkmanager",
     "networkd-dispatcher",
     "networking",
     "netplan*",
+    "cloud-*",
+    "wg-quick@*",
     "wpa_supplicant*",
     "iwd",
     "dhcpcd*",
@@ -45,6 +59,9 @@ const NEVER: &[&str] = &[
     "serial-getty@*",
     "autovt@*",
     "accounts-daemon",
+    "sssd*",
+    "winbind",
+    "nslcd",
     "cron",
     "crond",
     "cronie",
@@ -53,6 +70,7 @@ const NEVER: &[&str] = &[
     "ntpsec",
     "fstrim",
     "lvm2-*",
+    "zfs*",
     "multipathd",
     "iscsi*",
     "mdmonitor*",
@@ -73,60 +91,225 @@ const NEVER: &[&str] = &[
 /// Listed above by their beginning, but they only wait or collect
 const OPTIONAL: &[&str] = &["systemd-networkd-wait-online", "systemd-coredumpd"];
 
-/// May this unit be switched? What is off may always go on.
-fn may(name: &str, on: bool) -> bool {
+/// Is this the name of a unit that can be switched, and may it be, going by its name alone? What is off may always go
+/// on.
+pub(super) fn may(name: &str, on: bool) -> bool {
     let plain = !name.starts_with('-') && name.chars().all(|c| c.is_ascii_alphanumeric() || ":_.\\@-".contains(c));
     let Some((stem, "service" | "socket" | "timer" | "path")) = name.rsplit_once('.') else { return false };
     let is = |list: &[&str]| list.iter().any(|pattern| wildcard(pattern, stem));
     plain && !stem.is_empty() && (on || !is(NEVER) || is(OPTIONAL))
 }
 
-fn systemctl(user: bool, args: &[&str]) -> Result<String, Text> {
+fn program() -> Result<&'static Path, Text> {
     let program = ["/usr/bin/systemctl", "/bin/systemctl"].iter().map(Path::new).find(|path| path.is_file());
-    let program = program.ok_or_else(|| t("Hier läuft kein systemd", "There is no systemd here"))?;
-    let scope = if user { "--user" } else { "--system" };
-    let args: Vec<&str> = [scope, "--no-ask-password", "--quiet"].iter().chain(args).copied().collect();
-    let limits = Limits { timeout: Duration::from_secs(60), max_output: 64 * 1024 };
-    let out = run::run(program, &args, limits, &AtomicBool::new(false)).map_err(|e| failed(&e))?;
-    if !out.success() {
-        return Err(t("systemctl meldete einen Fehler", "systemctl reported an error"));
-    }
-    Ok(out.stdout)
+    program.ok_or_else(|| t("Hier läuft kein systemd", "There is no systemd here"))
 }
 
-/// Only what is simply on or off. Units without an [Install] section, generated, masked and linked ones have no such
-/// state, and switching them would do something else.
-pub(super) fn is_on(name: &str, user: bool) -> Result<bool, Text> {
+fn arguments<'a>(user: bool, args: &[&'a str]) -> Vec<&'a str> {
+    let scope = if user { "--user" } else { "--system" };
+    [scope, "--no-ask-password", "--quiet"].iter().chain(args).copied().collect()
+}
+
+/// Only for questions: this has a time limit.
+fn systemctl(user: bool, args: &[&str]) -> Result<String, Text> {
+    let limits = Limits { timeout: Duration::from_secs(60), max_output: 64 * 1024 };
+    let out = run::run(program()?, &arguments(user, args), limits, &AtomicBool::new(false)).map_err(|e| failed(&e))?;
+    if out.success() { Ok(out.stdout) } else { Err(reported("")) }
+}
+
+fn systemctl_change(user: bool, args: &[&str]) -> Result<(), Text> {
+    let out = run::finish(program()?, &arguments(user, args), &|| {}).map_err(|e| failed(&e))?;
+    if out.success() { Ok(()) } else { Err(reported(&out.stdout)) }
+}
+
+fn reported(said: &str) -> Text {
+    let said = if said.is_empty() { String::new() } else { format!(": {said}") };
+    t(&format!("systemctl meldete einen Fehler{said}"), &format!("systemctl reported an error{said}"))
+}
+
+/// What systemd knows about a unit.
+struct Shown {
+    /// `None` for one that is neither simply on nor off: without an [Install] section, generated, masked or linked.
+    on: Option<bool>,
+    names: Vec<String>,
+    /// The units under `Also=`
+    also: Vec<String>,
+}
+
+fn show(name: &str, user: bool) -> Result<Shown, Text> {
+    let what = "--property=UnitFileState,Names,FragmentPath,DropInPaths";
+    let shown = systemctl(user, &["show", what, "--", name])?;
+    let field = |field: &str| {
+        shown.lines().find_map(|line| line.strip_prefix(field)?.strip_prefix('=')).unwrap_or_default().to_owned()
+    };
+    let words = |text: String| text.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+    let files = [vec![field("FragmentPath")], words(field("DropInPaths"))].concat();
+    let texts = files.iter().filter_map(|file| fs::read_to_string(file).ok());
+    Ok(Shown {
+        on: match field("UnitFileState").as_str() {
+            "enabled" => Some(true),
+            "disabled" => Some(false),
+            _ => None,
+        },
+        names: words(field("Names")),
+        also: texts.flat_map(|text| also(&text)).collect(),
+    })
+}
+
+/// The units under `Also=` in the [Install] section of a unit file.
+fn also(text: &str) -> Vec<String> {
+    let text = text.replace("\\\n", " ");
+    let mut in_install = false;
+    let mut found = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_install = line == "[Install]";
+        } else if let Some((key, units)) = line.split_once('=')
+            && in_install
+            && key.trim() == "Also"
+        {
+            found.extend(units.split_whitespace().map(str::to_owned));
+        }
+    }
+    found
+}
+
+/// The unit with all it takes along: its other names, the units under `Also=`, and theirs.
+fn family(name: &str, user: bool) -> Result<(Option<bool>, BTreeSet<String>), Text> {
     if !may(name, true) {
         return Err(refused(name));
     }
-    let shown = systemctl(user, &["show", "--property=UnitFileState,Names", "--", name])?;
-    let field = |field: &str| shown.lines().find_map(|line| line.strip_prefix(field)?.strip_prefix('='));
-    // An alias must not get past the list: display-manager.service is the one that is running.
-    if field("Names").unwrap_or_default().split_whitespace().any(|other| !may(other, false)) && may(name, false) {
-        return Err(refused(name));
+    let mut on = None;
+    let (mut all, mut waiting) = (BTreeSet::new(), vec![name.to_owned()]);
+    while let Some(next) = waiting.pop() {
+        if !all.insert(next.clone()) {
+            continue;
+        }
+        // A name with a placeholder, which nobody could ask about. It stays in the list, and there it is refused.
+        if !may(&next, true) {
+            continue;
+        }
+        let shown = show(&next, user)?;
+        if next == name {
+            on = shown.on;
+        }
+        all.extend(shown.names);
+        waiting.extend(shown.also);
     }
-    match field("UnitFileState") {
-        Some("enabled") => Ok(true),
-        Some("disabled") => Ok(false),
-        _ => Err(t(&format!("{name} lässt sich nicht schalten"), &format!("{name} cannot be switched"))),
-    }
+    Ok((on, all))
 }
 
 fn refused(name: &str) -> Text {
     t(&format!("{name} bleibt, wie es ist"), &format!("{name} stays as it is"))
 }
 
+/// Is it on, and through which links?
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct State {
+    pub on: bool,
+    pub links: Vec<Link>,
+}
+
+/// The state before a switch, when that is allowed. For off, all it takes along has to be allowed as well: an alias such
+/// as `display-manager.service` or something under `Also=` must not get past the list.
+pub(super) fn before(name: &str, user: bool, on: bool) -> Result<State, Text> {
+    let (now, all) = family(name, user)?;
+    // Everything that talks over D-Bus has such an alias, only the bus itself is needed.
+    if let Some(other) = all.iter().find(|other| !may(other, on) && !other.starts_with("dbus-org.")) {
+        return Err(refused(other));
+    }
+    state_of(name, now, user, &all)
+}
+
+fn state(name: &str, user: bool) -> Result<State, Text> {
+    let (now, all) = family(name, user)?;
+    state_of(name, now, user, &all)
+}
+
+fn state_of(name: &str, on: Option<bool>, user: bool, all: &BTreeSet<String>) -> Result<State, Text> {
+    let cannot = || t(&format!("{name} lässt sich nicht schalten"), &format!("{name} cannot be switched"));
+    Ok(State { on: on.ok_or_else(cannot)?, links: links(folder(user)?, all) })
+}
+
+/// Where `systemctl` sets its links: `/etc/systemd/system`, `~/.config/systemd/user`. Asked once, lists have hundreds
+/// of units.
+fn folder(user: bool) -> Result<&'static Path, Text> {
+    static FOLDERS: [OnceLock<PathBuf>; 2] = [OnceLock::new(), OnceLock::new()];
+    let known = &FOLDERS[usize::from(user)];
+    if let Some(folder) = known.get() {
+        return Ok(folder);
+    }
+    let shown = systemctl(user, &["show", "--property=UnitPath"])?;
+    let paths = shown.trim().strip_prefix("UnitPath=").unwrap_or_default();
+    // Before it come only those that are gone after a restart, and the ones for `systemctl set-property`.
+    let wanted = if user { "user" } else { "system" };
+    let folder = paths.split_whitespace().map(Path::new).find(|path| path.file_name().is_some_and(|n| n == wanted));
+    let folder = folder.ok_or_else(|| t("systemd nennt keinen Ordner", "systemd names no folder"))?;
+    Ok(known.get_or_init(|| folder.to_path_buf()))
+}
+
+/// The links for these units, directly in the folder (aliases) and one level down (`*.wants`, `*.requires`).
+fn links(folder: &Path, units: &BTreeSet<String>) -> Vec<Link> {
+    let ours = |path: &Path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| units.contains(name));
+    let mut found = Vec::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(place) = folders.pop() {
+        for entry in fs::read_dir(&place).into_iter().flatten().flatten() {
+            let path = entry.path();
+            match fs::read_link(&path) {
+                Ok(target) if ours(&path) || ours(&target) => found.push(Link { path, target }),
+                Err(_) if place == folder && entry.file_type().is_ok_and(|kind| kind.is_dir()) => folders.push(path),
+                _ => {}
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
 /// From the next start on, what runs now keeps running.
 pub(super) fn switch(name: &str, user: bool, on: bool) -> Result<(), Text> {
-    if !may(name, on) {
-        return Err(refused(name));
-    }
-    systemctl(user, &[if on { "enable" } else { "disable" }, "--", name])?;
-    if is_on(name, user)? != on {
+    systemctl_change(user, &[if on { "enable" } else { "disable" }, "--", name])?;
+    if state(name, user)?.on != on {
         return Err(t(&format!("{name} blieb, wie es war"), &format!("{name} stayed as it was")));
     }
     Ok(())
+}
+
+/// Back to how it was, with exactly these links.
+pub(super) fn restore(name: &str, user: bool, on: bool, old: &[Link]) -> Result<(), Text> {
+    // `systemctl` first: on Debian it also keeps the links for the old way to start.
+    if state(name, user)?.on != on {
+        switch(name, user, on)?;
+    }
+    let now = state(name, user)?;
+    if now.links == old {
+        return Ok(());
+    }
+    let folder = folder(user)?;
+    let inside = |link: &Link| {
+        link.path.strip_prefix(folder).is_ok_and(|rest| (1..=2).contains(&rest.components().count()))
+            && !link.path.components().any(|part| part == std::path::Component::ParentDir)
+    };
+    if !old.iter().all(inside) {
+        return Err(t("Die Sicherung passt nicht zur Unit", "The backup does not fit the unit"));
+    }
+    set_links(&now.links, old).map_err(|e| failed(&e))?;
+    systemctl_change(user, &["daemon-reload"])
+}
+
+#[cfg(unix)]
+fn set_links(now: &[Link], old: &[Link]) -> std::io::Result<()> {
+    now.iter().filter(|link| !old.contains(link)).try_for_each(|link| fs::remove_file(&link.path))?;
+    old.iter().filter(|link| !now.contains(link)).try_for_each(|link| {
+        fs::create_dir_all(link.path.parent().unwrap_or(&link.path))?;
+        std::os::unix::fs::symlink(&link.target, &link.path)
+    })
+}
+
+#[cfg(not(unix))]
+fn set_links(_now: &[Link], _old: &[Link]) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(test)]
@@ -137,6 +320,11 @@ mod tests {
     fn needed_units_and_odd_names_are_refused() {
         assert!(may("cups.service", false) && may("docker.socket", false) && may("app@one.timer", false));
         assert!(may("systemd-networkd-wait-online.service", false));
+        for needed in
+            ["sssd.service", "winbind.service", "zfs-mount.service", "zfs-import-cache.service", "nslcd.service"]
+        {
+            assert!(!may(needed, false), "{needed}");
+        }
         for needed in ["sshd.service", "ssh.socket", "NetworkManager.service", "getty@tty1.service", "gdm3.service"] {
             assert!(!may(needed, false) && may(needed, true), "{needed}");
         }
@@ -145,5 +333,13 @@ mod tests {
         {
             assert!(!may(odd, true), "{odd}");
         }
+    }
+
+    #[test]
+    fn what_a_unit_takes_along_is_read_from_its_install_section() {
+        let text =
+            "[Unit]\nAlso=no.service\n[Install]\nWantedBy=x.target\nAlso = a.socket \\\n  b.timer\nAlso=c.path\n";
+        assert_eq!(also(text), ["a.socket", "b.timer", "c.path"]);
+        assert!(also("[Service]\nExecStart=/bin/x Also=y\n").is_empty());
     }
 }

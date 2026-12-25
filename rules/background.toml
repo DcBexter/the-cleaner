@@ -267,9 +267,8 @@ source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/
 match = "AppXSVC"
 os = "windows"
 kind = "service"
-advice = "optional"
+advice = "keep"
 what = ["Installation von Store-Apps", "AppX Deployment Service"]
-why = ["Nur wenn du Store-Apps (MSIX) installieren willst.", "Only if you install Store (MSIX) apps."]
 source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
 
 [[entry]]
@@ -386,9 +385,8 @@ source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/
 match = "ClipSVC"
 os = "windows"
 kind = "service"
-advice = "optional"
+advice = "keep"
 what = ["Store-Lizenzen", "Client License Service"]
-why = ["Nur für Apps aus dem Store, die gekauft wurden.", "Only for paid Store apps."]
 source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
 
 [[entry]]
@@ -626,9 +624,8 @@ source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/
 match = "EapHost"
 os = "windows"
 kind = "service"
-advice = "optional"
+advice = "keep"
 what = ["802.1X-Netzwerkanmeldung", "Extensible Authentication Protocol"]
-why = ["Nur für 802.1X-Netze und einige VPN-Verbindungen.", "Only for 802.1X networks and some VPNs."]
 source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
 
 [[entry]]
@@ -961,9 +958,8 @@ source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/
 match = "swprv"
 os = "windows"
 kind = "service"
-advice = "optional"
+advice = "keep"
 what = ["Schattenkopien (Software)", "Software Shadow Copy Provider"]
-why = ["Nur für Schattenkopien über Windows-Sicherung.", "Only for shadow copies made by Windows Backup."]
 source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
 
 [[entry]]
@@ -1608,9 +1604,8 @@ source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/
 match = "TabletInputService"
 os = "windows"
 kind = "service"
-advice = "optional"
+advice = "keep"
 what = ["Touch-Tastatur und Schreibfeld", "Touch Keyboard and Handwriting Panel"]
-why = ["Nur für Touch-Tastatur und Handschrift.", "Only for the touch keyboard and handwriting."]
 source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
 
 [[entry]]
@@ -1658,9 +1653,8 @@ source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/
 match = "VSS"
 os = "windows"
 kind = "service"
-advice = "optional"
+advice = "keep"
 what = ["Schattenkopien (Sicherung)", "Volume Shadow Copy"]
-why = ["Nur für Schattenkopien und Windows-Sicherung.", "Only for shadow copies and Windows Backup."]
 source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
 
 [[entry]]
@@ -2002,9 +1996,8 @@ source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/
 match = "dot3svc"
 os = "windows"
 kind = "service"
-advice = "optional"
+advice = "keep"
 what = ["802.1X-Kabelnetz", "Wired AutoConfig"]
-why = ["Nur in Kabelnetzen mit 802.1X.", "Only in wired networks with 802.1X."]
 source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
 
 [[entry]]
@@ -2045,9 +2038,8 @@ source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/
 match = "WwanSvc"
 os = "windows"
 kind = "service"
-advice = "optional"
+advice = "keep"
 what = ["Mobilfunk-Modem", "WWAN AutoConfig"]
-why = ["Nur für eingebaute Mobilfunk-Modems.", "Only for built-in mobile broadband modems."]
 source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
 
 [[entry]]
@@ -2300,9 +2292,8 @@ source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
 match = "cloud-init.service"
 os = "linux"
 kind = "service"
-advice = "optional"
+advice = "keep"
 what = ["Cloud-Start-Einrichtung", "cloud-init"]
-why = ["Nur auf Cloud-Servern beim Start, sonst ohne Wirkung.", "Only on cloud servers at boot, otherwise no effect."]
 source = "systemd-Vorgabe-Preset: AlmaLinux 9 (RHEL 9 family)"
 
 [[entry]]

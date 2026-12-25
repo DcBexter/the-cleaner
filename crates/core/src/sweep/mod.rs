@@ -2,22 +2,26 @@
 //! out the work; `tests/guard.rs` watches that nobody else does it.
 //!
 //! Two areas work here: kern-dateien owns `files`, kern-aenderungen owns `changes`, `registry`, `services`, `tasks`,
-//! `units`, `command` and `rights`. `rows` belongs to the browsers.
+//! `units`, `command`, `missing` and `rights`. `rows` belongs to the browsers.
 
 mod changes;
 mod command;
 pub(crate) mod files;
+mod missing;
 pub(crate) mod registry;
 pub(crate) mod rights;
 mod rows;
 mod services;
 #[cfg(test)]
 mod system_tests;
-mod tasks;
+pub(crate) mod tasks;
 mod units;
 
 #[cfg(test)]
 pub(crate) use changes::Before;
+#[allow(unused_imports, reason = "for orphans and background, which have to make their changes with it")]
+pub(crate) use changes::if_still;
+pub use changes::possible;
 pub(crate) use changes::{Backup, undo};
 
 use crate::context;
@@ -80,7 +84,8 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
                 path: if finding.area == Area::Traces { String::new() } else { first_path(finding) },
                 bytes,
                 count,
-                open: open.clone(),
+                // The reason may name a key, and that key the server somebody visited.
+                open: open.clone().map(|why| if finding.area == Area::Traces { left_over() } else { why }),
             });
         }
         if written.elapsed() > LOG_EVERY {
@@ -95,6 +100,10 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
     let _ = journal.record(&lines);
     let _ = journal.prune(journal::now());
     report
+}
+
+fn left_over() -> Text {
+    t("Nicht alles ließ sich löschen", "Not everything could be deleted")
 }
 
 /// The first program that has to be closed and is not. Asked right before the work, not at the search.
@@ -115,7 +124,7 @@ fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, pr
             // Traces are never saved, a copy would be the same trace again.
             let journal = (finding.area != Area::Traces).then_some(journal);
             *backups += 1;
-            changes::apply_all(list, &mut Saves { journal, run, number: *backups, finding: &finding.id })
+            changes::apply_all(list, &mut Saves { journal, run, number: *backups, finding })
         }
     }
 }
@@ -125,7 +134,7 @@ struct Saves<'a> {
     journal: Option<&'a Journal>,
     run: u64,
     number: usize,
-    finding: &'a str,
+    finding: &'a Finding,
 }
 
 impl Keeper for Saves<'_> {
@@ -134,7 +143,9 @@ impl Keeper for Saves<'_> {
     }
 
     fn save(&mut self, backups: &[Backup]) -> io::Result<()> {
-        self.journal.map_or(Ok(()), |journal| journal.backup(self.run, self.number, self.finding, backups))
+        self.journal.map_or(Ok(()), |journal| {
+            journal.backup(self.run, self.number, &self.finding.id, &self.finding.title, backups)
+        })
     }
 
     fn keep_only(&mut self, backups: &[Backup]) {
@@ -154,7 +165,68 @@ fn first_path(finding: &Finding) -> String {
     .unwrap_or_default()
 }
 
+/// An error of our own in both languages, on its way through `io::Error`. [`explain`] gets it out again.
+#[derive(Debug)]
+struct Said(Text);
+
+impl Display for Said {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.en)
+    }
+}
+
+impl std::error::Error for Said {}
+
+pub(crate) fn said(kind: io::ErrorKind, de: &str, en: &str) -> io::Error {
+    io::Error::new(kind, Said(t(de, en)))
+}
+
+pub(crate) fn explain(error: &io::Error) -> Text {
+    let ours = error.get_ref().and_then(|inner| inner.downcast_ref::<Said>());
+    ours.map_or_else(|| failed(error), |said| said.0.clone())
+}
+
 /// A message of the system, the same in both languages.
 fn failed(error: &impl Display) -> Text {
     Text::same(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing is offered that is refused later. When this fails, `background.toml` is wrong.
+    #[test]
+    fn what_background_toml_advises_is_not_on_the_fixed_lists() {
+        let rules: toml::Table = include_str!("../../../../rules/background.toml").parse().unwrap();
+        let text = |entry: &toml::Value, field: &str| entry[field].as_str().unwrap().to_owned();
+        let mut refused = Vec::new();
+        for entry in rules["entry"].as_array().unwrap() {
+            if !matches!(text(entry, "advice").as_str(), "optional" | "off") {
+                continue;
+            }
+            // `*` stands for the part that differs from computer to computer.
+            let (name, kind) = (text(entry, "match"), text(entry, "kind"));
+            let plain = name.trim_end_matches("_*").replace('*', "x");
+            let ok = match (text(entry, "os").as_str(), kind.as_str()) {
+                ("windows", "service") => !services::is_needed(&plain),
+                ("windows", "task") => !name.starts_with('\\') || tasks::may(&plain, false),
+                ("linux", "service" | "timer" | "socket" | "path") => {
+                    let ending = if plain.ends_with(&format!(".{kind}")) { "" } else { &format!(".{kind}") };
+                    units::may(&format!("{plain}{ending}"), false)
+                }
+                _ => true,
+            };
+            if !ok {
+                refused.push(name);
+            }
+        }
+        assert!(refused.is_empty(), "{refused:?}");
+    }
+
+    #[test]
+    fn our_own_errors_come_in_both_languages() {
+        assert_eq!(explain(&said(io::ErrorKind::Other, "Deutsch", "English")), t("Deutsch", "English"));
+        assert_eq!(explain(&io::ErrorKind::NotFound.into()).de, explain(&io::ErrorKind::NotFound.into()).en);
+    }
 }

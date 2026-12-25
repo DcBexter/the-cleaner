@@ -1,8 +1,12 @@
-//! The only place that starts programs. An absolute path, every argument on its own, no shell, a time limit, limited
-//! output, no window on Windows, and cancelling through a flag. Cancelling ends the whole tree: the process group on
-//! Linux, on Windows a job object that ends everything when its handle is closed.
+//! The only place that starts programs, always with an absolute path and never through a shell. Three ways:
+//!
+//! - [`run`] asks a question. It has a time limit and can be cancelled. That ends the whole tree: the process group on
+//!   Linux, on Windows a job object that ends everything when its handle is closed.
+//! - [`finish`] runs a command that changes something, such as a package manager. It is never ended, not even with us.
+//! - [`run_and_wait`] runs an uninstaller with a window of its own. It is never ended either.
 
-use std::io::Read;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +25,7 @@ pub struct Limits {
 pub struct Output {
     /// Exit code, `None` when the time limit or the flag ended it
     pub code: Option<i32>,
+    /// From [`finish`] only the last lines, with what the program reported as errors
     pub stdout: String,
     pub timed_out: bool,
     pub stopped: bool,
@@ -61,7 +66,9 @@ impl Tree {
 
     fn is_empty(&self) -> bool {
         // SAFETY: signal 0 is never sent, the call only says whether the group still has a process.
-        unsafe { libc::killpg(self.0 as libc::pid_t, 0) != 0 }
+        let sent = unsafe { libc::killpg(self.0 as libc::pid_t, 0) };
+        // Any other error means there is one that we may not touch: it went on as root.
+        sent != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
     }
 
     fn kill(&self) {
@@ -126,7 +133,8 @@ impl Tree {
                 None,
             )
         };
-        asked.is_err() || info.ActiveProcesses == 0
+        // When Windows does not say, somebody may still be there.
+        asked.is_ok() && info.ActiveProcesses == 0
     }
 
     fn kill(&self) {
@@ -183,18 +191,26 @@ fn start(program: &Path, args: &[&str], bound: bool) -> Result<(Child, Tree), Ru
         return Err(RunError::NotAbsolute);
     }
     let mut command = Command::new(program);
-    command.args(args).stdin(Stdio::null()).stderr(Stdio::null());
+    command.stdin(Stdio::null()).stderr(Stdio::null());
     command.stdout(if bound { Stdio::piped() } else { Stdio::null() });
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        command.process_group(0);
+        command.args(args).process_group(0);
     }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         // CREATE_SUSPENDED, see `Tree::adopt`. CREATE_NO_WINDOW: a console window would flash up.
         command.creation_flags(if bound { 0x0800_0004 } else { 0x4 });
+        if bound {
+            command.args(args);
+        } else {
+            // Word for word: uninstallers read their line themselves, and NSIS does not understand its own folder in
+            // quotes. And not in our folder or theirs: nobody could delete that while a process stands in it.
+            args.iter().for_each(|arg| _ = command.raw_arg(arg));
+            command.current_dir(program.ancestors().last().unwrap_or(program));
+        }
     }
     let mut child = command.spawn().map_err(RunError::Spawn)?;
     match Tree::adopt(&child, bound) {
@@ -208,29 +224,343 @@ fn start(program: &Path, args: &[&str], bound: bool) -> Result<(Child, Tree), Ru
     }
 }
 
+/// Windows wants administrator rights for this program.
+#[cfg(windows)]
+const ELEVATION_REQUIRED: i32 = 740;
+/// What was to go is gone, but something still runs: the rest of the files, or a browser with a farewell page.
+const AFTERWARDS: Duration = Duration::from_secs(10);
+/// A launcher such as Steam stays open, so its end says nothing. Time to confirm it in its window.
+const LAUNCHER: Duration = Duration::from_secs(120);
+
+/// The first process of an uninstaller, and how to ask who came from it.
+struct Family {
+    first: First,
+    /// `None` for a program that Windows gave more rights than we have: no job object takes that in.
+    tree: Option<Tree>,
+    #[cfg(windows)]
+    line: Descent,
+}
+
+enum First {
+    Ours(Child),
+    #[cfg(windows)]
+    Elevated(std::os::windows::io::OwnedHandle),
+}
+
+impl Family {
+    fn start(program: &Path, args: &[&str]) -> Result<Self, RunError> {
+        #[cfg(windows)]
+        let strangers = processes().into_iter().map(|(id, _)| id).collect();
+        match start(program, args, false) {
+            Ok((child, tree)) => Ok(Self {
+                #[cfg(windows)]
+                line: Descent { strangers, members: [child.id()].into() },
+                first: First::Ours(child),
+                tree: Some(tree),
+            }),
+            // Windows itself asks, for exactly this program, and our own rights stay out of it.
+            #[cfg(windows)]
+            Err(RunError::Spawn(e)) if e.raw_os_error() == Some(ELEVATION_REQUIRED) => {
+                Self::by_the_desktop(program, args, "runas", strangers).map_err(RunError::Spawn)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    #[cfg(windows)]
+    fn by_the_desktop(
+        program: &Path,
+        args: &[&str],
+        verb: &str,
+        strangers: std::collections::HashSet<u32>,
+    ) -> std::io::Result<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{Foundation::HANDLE, System::Threading::GetProcessId};
+        let process = shell_start(program, &args.join(" "), verb)?;
+        // SAFETY: the handle is ours while `process` lives.
+        let id = unsafe { GetProcessId(HANDLE(process.as_raw_handle())) };
+        Ok(Self { first: First::Elevated(process), tree: None, line: Descent { strangers, members: [id].into() } })
+    }
+
+    /// The exit code of the first process, `None` while it runs.
+    fn code(&mut self) -> std::io::Result<Option<i32>> {
+        match &mut self.first {
+            First::Ours(child) => Ok(child.try_wait()?.map(|status| status.code().unwrap_or(-1))),
+            #[cfg(windows)]
+            First::Elevated(process) => {
+                use std::os::windows::io::AsRawHandle;
+                use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+                use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+                let process = HANDLE(process.as_raw_handle());
+                let mut code = 0;
+                // SAFETY: the handle is ours while `self` lives, `code` is valid memory for the result.
+                let ended = unsafe {
+                    WaitForSingleObject(process, 0) == WAIT_OBJECT_0 && GetExitCodeProcess(process, &mut code).is_ok()
+                };
+                Ok(ended.then_some(code as i32))
+            }
+        }
+    }
+
+    /// Has everybody ended who came from the first process?
+    fn is_gone(&mut self) -> bool {
+        let gone = self.tree.as_ref().is_none_or(Tree::is_empty);
+        // One of them may have asked Windows for more rights, and then it is no longer in the job.
+        #[cfg(windows)]
+        let gone = gone && !self.line.goes_on(&processes());
+        gone
+    }
+}
+
+/// Who came from whom, by the numbers of the processes. This also sees those with more rights than ours. Windows gives
+/// the numbers of ended processes to new ones, and a process keeps the number of its parent even when that means
+/// another one by now. So whoever ran before the start is no child, and whoever has ended is out.
+#[cfg(windows)]
+struct Descent {
+    strangers: std::collections::HashSet<u32>,
+    members: std::collections::HashSet<u32>,
+}
+
+#[cfg(windows)]
+impl Descent {
+    /// Takes in new children and lets go of who has ended. Is anybody left? `all` are the numbers of all processes and
+    /// of their parents.
+    fn goes_on(&mut self, all: &[(u32, u32)]) -> bool {
+        loop {
+            let is_new = |id: &u32| !self.members.contains(id) && !self.strangers.contains(id);
+            let children = all.iter().filter(|(id, parent)| self.members.contains(parent) && is_new(id));
+            let children: Vec<u32> = children.map(|(id, _)| *id).collect();
+            if children.is_empty() {
+                break;
+            }
+            self.members.extend(children);
+        }
+        let there: std::collections::HashSet<u32> = all.iter().map(|(id, _)| *id).collect();
+        self.members.retain(|id| there.contains(id));
+        self.strangers.retain(|id| there.contains(id));
+        !self.members.is_empty()
+    }
+}
+
+/// The numbers of all processes and of their parents. Without the hosts of console windows: they are children of the
+/// program in them, but the window may stay open after its end.
+#[cfg(windows)]
+fn processes() -> Vec<(u32, u32)> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    let mut all = Vec::new();
+    // SAFETY: no pointers are passed. The handle is ours and closed once below.
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else { return all };
+    let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+    // SAFETY: `entry` is valid memory and `dwSize` holds its size, as the call demands.
+    let mut more = unsafe { Process32FirstW(snapshot, &mut entry) };
+    while more.is_ok() {
+        let end = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
+        let name = String::from_utf16_lossy(&entry.szExeFile[..end]).to_lowercase();
+        if !matches!(name.as_str(), "conhost.exe" | "openconsole.exe") {
+            all.push((entry.th32ProcessID, entry.th32ParentProcessID));
+        }
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snapshot, &mut entry) };
+    }
+    // SAFETY: the handle comes from the call above and is closed only here.
+    let _ = unsafe { CloseHandle(snapshot) };
+    all
+}
+
+/// Starts a program as the desktop does. With the verb `runas` Windows asks the user first and gives it administrator
+/// rights; a no is the error 1223. `args` goes to the program as it is.
+#[cfg(windows)]
+fn shell_start(program: &Path, args: &str, verb: &str) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    // A thread of its own, because the call wants COM in the way of windows, which may not fit the caller.
+    let work = || shell_start_here(program, args, verb);
+    thread::scope(|scope| scope.spawn(work).join()).unwrap_or_else(|_| Err(std::io::Error::other("the start crashed")))
+}
+
+#[cfg(windows)]
+fn shell_start_here(program: &Path, args: &str, verb: &str) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::{
+        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId, SW_HIDE, SW_SHOWNORMAL,
+    };
+    use windows::core::{HSTRING, PCWSTR};
+    // The question comes to the front only when it belongs to the window in front, so name ours.
+    let mut owner = 0;
+    // SAFETY: no pointers but `owner`, which is valid memory for the result.
+    let mut window = unsafe { GetForegroundWindow() };
+    // SAFETY: as above. A window that is gone meanwhile leaves `owner` at 0.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
+    if owner != std::process::id() {
+        window = Default::default();
+    }
+    let folder = HSTRING::from(program.ancestors().last().unwrap_or(program));
+    let (file, args, verb) = (HSTRING::from(program), HSTRING::from(args), HSTRING::from(verb));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        hwnd: window,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(args.as_ptr()),
+        lpDirectory: PCWSTR(folder.as_ptr()),
+        // Tests start console programs and shall not leave windows behind.
+        nShow: if cfg!(test) { SW_HIDE.0 } else { SW_SHOWNORMAL.0 },
+        ..Default::default()
+    };
+    // SAFETY: this thread is ours and has not set up COM yet. Every success is matched by CoUninitialize below.
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    // SAFETY: `info` has its size and its texts live until the call returns.
+    let started = unsafe { ShellExecuteExW(&mut info) }.map_err(|_| std::io::Error::last_os_error());
+    if com.is_ok() {
+        // SAFETY: see above.
+        unsafe { CoUninitialize() };
+    }
+    started?;
+    if info.hProcess.is_invalid() {
+        return Err(std::io::Error::other("Windows did not say which process it started"));
+    }
+    // SAFETY: SEE_MASK_NOCLOSEPROCESS gives us this handle, and nobody else closes it.
+    Ok(unsafe { OwnedHandle::from_raw_handle(info.hProcess.0) })
+}
+
 /// For programs with a window of their own, such as uninstallers: no time limit, and nothing is ever killed, half an
-/// uninstall is worse than none. Waits for the whole tree, because many go on in a copy of themselves and the first
-/// process ends at once. `stop` only ends the waiting. The code is the one of the first process.
-// ponytail: A browser that the uninstaller opens for a farewell page belongs to the tree as well. Then the user has to
-// close it or cancel. Leaving out browsers by name is the way out if that turns up often.
-pub fn run_and_wait(program: &Path, args: &[&str], stop: &AtomicBool) -> Result<Output, RunError> {
-    let (mut child, tree) = start(program, args, false)?;
-    let mut code = None;
+/// uninstall is worse than none. When a program wants administrator rights, Windows asks for them. Waits for all that
+/// came from it, because many go on in a copy of themselves and the first process ends at once. The code is the one of
+/// the first process.
+///
+/// `gone` says that the work is done, if there is a way to tell. Whatever still runs then does not hold us up for long.
+/// `stop` only ends the waiting.
+pub fn run_and_wait(
+    program: &Path,
+    args: &[&str],
+    gone: Option<&dyn Fn() -> bool>,
+    stop: &AtomicBool,
+) -> Result<Output, RunError> {
+    let is_gone = || gone.is_some_and(|gone| gone());
+    // An address such as steam://uninstall/1 goes to a launcher. It may run already, then ours ends at once.
+    let launcher = args.iter().any(|arg| arg.contains("://")).then(|| Instant::now() + LAUNCHER);
+    let mut family = Family::start(program, args)?;
+    let (mut code, mut gone_since) = (None, None);
     loop {
         if code.is_none() {
-            code = child.try_wait().map_err(RunError::Spawn)?.map(|status| status.code().unwrap_or(-1));
+            code = family.code().map_err(RunError::Spawn)?;
         }
-        if code.is_some() && tree.is_empty() {
-            return Ok(Output { code, ..Output::default() });
+        if code.is_some() && (launcher.is_none() || is_gone()) && family.is_gone() {
+            break;
+        }
+        if is_gone() && gone_since.get_or_insert_with(Instant::now).elapsed() > AFTERWARDS {
+            break;
+        }
+        if launcher.is_some_and(|end| Instant::now() > end) {
+            break;
         }
         if stop.load(Ordering::Relaxed) {
             return Ok(Output { stopped: true, ..Output::default() });
         }
         thread::sleep(Duration::from_millis(100));
     }
+    // It may go a moment after the last process, when a service does the work.
+    let end = Instant::now() + Duration::from_secs(2);
+    while gone.is_some() && !is_gone() && !stop.load(Ordering::Relaxed) && Instant::now() < end {
+        thread::sleep(Duration::from_millis(50));
+    }
+    Ok(Output { code, ..Output::default() })
 }
 
-/// Starts `program` with `args`. When the time is up or `stop` is set, the whole tree ends.
+/// After this time [`finish`] says once that it takes long.
+const LONG: Duration = Duration::from_secs(600);
+
+/// Runs a command that changes something, without a window, to its end. There is no way to end it early: a package
+/// manager that dies between two packages can leave a computer that no longer starts. `slow` is called once after ten
+/// minutes.
+pub fn finish(program: &Path, args: &[&str], slow: &dyn Fn()) -> Result<Output, RunError> {
+    if !program.is_absolute() {
+        return Err(RunError::NotAbsolute);
+    }
+    // Into a file and not to us: when we end first, writing to us would fail, and that can end the command.
+    let mut said = scratch().map_err(RunError::Spawn)?;
+    let copy = || said.try_clone().map(Stdio::from).map_err(RunError::Spawn);
+    let mut command = Command::new(program);
+    command.args(args).stdin(Stdio::null()).stdout(copy()?).stderr(copy()?);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    let mut child = command.spawn().map_err(RunError::Spawn)?;
+    let started = Instant::now();
+    let mut told = false;
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(RunError::Spawn)? {
+            break status;
+        }
+        if !told && started.elapsed() > LONG {
+            told = true;
+            slow();
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    Ok(Output { code: status.code(), stdout: last_lines(&mut said).unwrap_or_default(), ..Output::default() })
+}
+
+/// A file without a name that is gone with the last one who holds it.
+#[cfg(unix)]
+fn scratch() -> std::io::Result<File> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: the name is a constant that ends with zero, it only shows up in /proc.
+    let fd = unsafe { libc::memfd_create(c"output".as_ptr(), libc::MFD_CLOEXEC) };
+    // SAFETY: a number that is not negative is a new file that belongs to us alone.
+    if fd < 0 { Err(std::io::Error::last_os_error()) } else { Ok(unsafe { File::from_raw_fd(fd) }) }
+}
+
+#[cfg(windows)]
+fn scratch() -> std::io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::sync::atomic::AtomicU32;
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_DELETE_ON_CLOSE;
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let name = format!("the-cleaner-{}-{}.log", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let mut options = File::options();
+    options.read(true).write(true).create_new(true).custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0);
+    options.open(std::env::temp_dir().join(name))
+}
+
+/// The last two lines that say something, that is where the reason stands.
+fn last_lines(file: &mut File) -> std::io::Result<String> {
+    const TAIL: u64 = 4096;
+    let len = file.seek(SeekFrom::End(0))?;
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL)))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let text = decode(&bytes);
+    let lines: Vec<&str> = text.split(['\r', '\n']).map(str::trim).filter(|line| !line.is_empty()).collect();
+    let last = lines[lines.len().saturating_sub(2)..].join(" ");
+    let start = last.char_indices().rev().nth(299).map_or(0, |(at, _)| at);
+    Ok(last[start..].to_owned())
+}
+
+/// Text for a console. The tools of Windows write it in the old encoding of the console, where an `ü` is no UTF-8.
+fn decode(bytes: &[u8]) -> String {
+    #[cfg(windows)]
+    if std::str::from_utf8(bytes).is_err() {
+        use windows::Win32::Globalization::{CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
+        let mut wide = vec![0u16; bytes.len()];
+        // SAFETY: both buffers are passed with their length, and no encoding makes more units than bytes.
+        let len = unsafe { MultiByteToWideChar(CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bytes, Some(&mut wide)) };
+        return String::from_utf16_lossy(wide.get(..len as usize).unwrap_or_default());
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Starts `program` with `args`. When the time is up or `stop` is set, the whole tree ends. Only for questions, never for
+/// something that changes the system.
 pub fn run(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> Result<Output, RunError> {
     let (mut child, tree) = start(program, args, true)?;
     let pipe = child.stdout.take();
@@ -310,10 +640,69 @@ mod tests {
             ("/bin/sh".into(), ["-c".to_owned(), format!("(sleep 2; echo x > '{}') & exit 0", mark.display())])
         };
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let out = run_and_wait(&program, &args, &AtomicBool::new(false)).unwrap();
+        let out = run_and_wait(&program, &args, None, &AtomicBool::new(false)).unwrap();
         assert_eq!(out.code, Some(0));
         assert!(mark.exists(), "did not wait for the second process");
-        assert!(run_and_wait(&program, &args, &AtomicBool::new(true)).unwrap().stopped);
+        assert!(run_and_wait(&program, &args, None, &AtomicBool::new(true)).unwrap().stopped);
+    }
+
+    /// A browser with a farewell page stays open, but the program is gone.
+    #[test]
+    fn what_stays_open_after_the_work_does_not_hold_us_up() {
+        let (program, args) = if cfg!(windows) {
+            let ping = "start /b ping -n 60 127.0.0.1 >nul";
+            (Path::new(&std::env::var("SystemRoot").unwrap()).join(r"System32\cmd.exe"), ["/C", ping])
+        } else {
+            ("/bin/sh".into(), ["-c", "sleep 60 & exit 0"])
+        };
+        let started = Instant::now();
+        run_and_wait(&program, &args, Some(&|| true), &AtomicBool::new(false)).unwrap();
+        assert!(started.elapsed() >= AFTERWARDS && started.elapsed() < Duration::from_secs(40));
+    }
+
+    #[test]
+    fn a_command_is_finished_and_its_last_words_are_kept() {
+        let (program, args) = if cfg!(windows) {
+            let line = "echo one& echo two& echo three 1>&2& exit 5";
+            (Path::new(&std::env::var("SystemRoot").unwrap()).join(r"System32\cmd.exe"), ["/C", line])
+        } else {
+            ("/bin/sh".into(), ["-c", "echo one; echo two; echo three >&2; exit 5"])
+        };
+        let out = finish(&program, &args, &|| {}).unwrap();
+        assert_eq!((out.code, out.stdout.as_str()), (Some(5), "two three"));
+        assert!(matches!(finish(Path::new("sleep"), &[], &|| {}), Err(RunError::NotAbsolute)));
+    }
+
+    /// The way for programs that want administrator rights, here without the question: nobody is there to answer it.
+    #[cfg(windows)]
+    #[test]
+    fn a_program_started_by_the_desktop_is_followed_to_its_end() {
+        let cmd = Path::new(&std::env::var("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+        let strangers = processes().into_iter().map(|(id, _)| id).collect();
+        let args = ["/C", "start /b ping -n 3 127.0.0.1 >nul& exit 3"];
+        let started = Instant::now();
+        let mut family = Family::by_the_desktop(&cmd, &args, "open", strangers).unwrap();
+        while family.code().unwrap().is_none() || !family.is_gone() {
+            assert!(started.elapsed() < Duration::from_secs(60));
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(family.code().unwrap(), Some(3));
+        assert!(started.elapsed() > Duration::from_secs(1), "did not wait for the second process");
+        let missing = shell_start(&cmd.with_file_name("surely-not-here.exe"), "", "open").unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn numbers_used_again_do_not_make_strangers_family() {
+        let mut line = Descent { strangers: [7, 8].into(), members: [10].into() };
+        // 8 is the child of an earlier process with the number 10. 11 and 12 are ours, 10 has ended already.
+        assert!(line.goes_on(&[(7, 1), (8, 10), (11, 10), (12, 11)]));
+        assert_eq!(line.members, [11, 12].into());
+        // A new process gets the number 10 and has a child: both are strangers.
+        assert!(line.goes_on(&[(10, 7), (13, 10), (12, 11)]));
+        assert_eq!(line.members, [12].into());
+        assert!(!line.goes_on(&[(10, 7), (13, 10)]));
     }
 
     #[cfg(unix)]
