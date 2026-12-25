@@ -140,7 +140,7 @@ mod tests {
         assert!(outcome.open.is_none());
         assert_eq!(outcome.count, 2, "notexample.com und other.org");
         assert_eq!(rows_left(&db, "cookies"), 2);
-        assert_eq!(journal.undo(77).unwrap(), 1);
+        assert_eq!(journal.undo_while(77, || false).unwrap(), 1);
         assert_eq!(rows_left(&db, "cookies"), 4, "die Sicherung hat alle Zeilen wieder hergestellt");
     }
 

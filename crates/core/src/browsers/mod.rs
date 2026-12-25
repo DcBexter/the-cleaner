@@ -65,6 +65,11 @@ const fn one(
     Install { brand, name, tag, engine, cache_only: false, procs, data: loc, cache: loc }
 }
 
+/// Der Zwischenspeicher liegt an einem anderen Ort als die Daten (Linux: ~/.cache, Windows: %LOCALAPPDATA%).
+const fn split(install: Install, cache: Loc) -> Install {
+    Install { cache, ..install }
+}
+
 const CHROMIUM: Engine = Engine::Chromium;
 const FIREFOX: Engine = Engine::Firefox;
 
@@ -86,11 +91,25 @@ const INSTALLS: &[Install] = &[
     },
     one("chromium", "Chromium", "windows", CHROMIUM, &["chromium"], Local("Chromium\\User Data")),
     one("thorium", "Thorium", "windows", CHROMIUM, &["thorium"], Local("Thorium\\User Data")),
-    one("firefox", "Firefox", "windows", FIREFOX, &["firefox"], Roaming("Mozilla\\Firefox\\Profiles")),
-    one("librewolf", "LibreWolf", "windows", FIREFOX, &["librewolf"], Roaming("LibreWolf\\Profiles")),
-    one("waterfox", "Waterfox", "windows", FIREFOX, &["waterfox"], Roaming("Waterfox\\Profiles")),
-    one("zen", "Zen", "windows", FIREFOX, &["zen"], Roaming("Zen\\Profiles")),
-    one("floorp", "Floorp", "windows", FIREFOX, &["floorp"], Roaming("Floorp\\Profiles")),
+    // Firefox legt den Zwischenspeicher (cache2) unter %LOCALAPPDATA% ab, die Profile unter %APPDATA%.
+    // Die Forks sind nach demselben Muster angenommen, am Gerät noch nicht geprüft.
+    split(
+        one("firefox", "Firefox", "windows", FIREFOX, &["firefox"], Roaming("Mozilla\\Firefox\\Profiles")),
+        Local("Mozilla\\Firefox\\Profiles"),
+    ),
+    split(
+        one("librewolf", "LibreWolf", "windows", FIREFOX, &["librewolf"], Roaming("LibreWolf\\Profiles")),
+        Local("LibreWolf\\Profiles"),
+    ),
+    split(
+        one("waterfox", "Waterfox", "windows", FIREFOX, &["waterfox"], Roaming("Waterfox\\Profiles")),
+        Local("Waterfox\\Profiles"),
+    ),
+    split(one("zen", "Zen", "windows", FIREFOX, &["zen"], Roaming("Zen\\Profiles")), Local("Zen\\Profiles")),
+    split(
+        one("floorp", "Floorp", "windows", FIREFOX, &["floorp"], Roaming("Floorp\\Profiles")),
+        Local("Floorp\\Profiles"),
+    ),
     Install {
         brand: "thunderbird",
         name: "Thunderbird",
@@ -101,63 +120,110 @@ const INSTALLS: &[Install] = &[
         data: Roaming("Thunderbird\\Profiles"),
         cache: Local("Thunderbird\\Profiles"),
     },
-    one("chrome", "Google Chrome", "native", CHROMIUM, &["chrome"], Home(".config/google-chrome")),
-    one(
-        "chrome",
-        "Google Chrome",
-        "flatpak",
-        CHROMIUM,
-        &["chrome"],
-        Home(".var/app/com.google.Chrome/config/google-chrome"),
+    split(
+        one("chrome", "Google Chrome", "native", CHROMIUM, &["chrome"], Home(".config/google-chrome")),
+        Home(".cache/google-chrome"),
     ),
-    one("chromium", "Chromium", "native", CHROMIUM, &["chromium", "chromium-browse"], Home(".config/chromium")),
-    one(
-        "chromium",
-        "Chromium",
-        "flatpak",
-        CHROMIUM,
-        &["chromium", "chromium-browse"],
-        Home(".var/app/org.chromium.Chromium/config/chromium"),
+    split(
+        one(
+            "chrome",
+            "Google Chrome",
+            "flatpak",
+            CHROMIUM,
+            &["chrome"],
+            Home(".var/app/com.google.Chrome/config/google-chrome"),
+        ),
+        Home(".var/app/com.google.Chrome/cache/google-chrome"),
     ),
-    one(
-        "chromium",
-        "Chromium",
-        "snap",
-        CHROMIUM,
-        &["chromium", "chromium-browse"],
-        Home("snap/chromium/common/chromium"),
+    split(
+        one("chromium", "Chromium", "native", CHROMIUM, &["chromium", "chromium-browse"], Home(".config/chromium")),
+        Home(".cache/chromium"),
     ),
-    one("edge", "Microsoft Edge", "native", CHROMIUM, &["msedge"], Home(".config/microsoft-edge")),
-    one(
-        "edge",
-        "Microsoft Edge",
-        "flatpak",
-        CHROMIUM,
-        &["msedge"],
-        Home(".var/app/com.microsoft.Edge/config/microsoft-edge"),
+    split(
+        one(
+            "chromium",
+            "Chromium",
+            "flatpak",
+            CHROMIUM,
+            &["chromium", "chromium-browse"],
+            Home(".var/app/org.chromium.Chromium/config/chromium"),
+        ),
+        Home(".var/app/org.chromium.Chromium/cache/chromium"),
     ),
-    one("brave", "Brave", "native", CHROMIUM, &["brave"], Home(".config/BraveSoftware/Brave-Browser")),
-    one(
-        "brave",
-        "Brave",
-        "flatpak",
-        CHROMIUM,
-        &["brave"],
-        Home(".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser"),
+    // Snap: der Zwischenspeicher liegt unter .cache im gemeinsamen Ordner, bei Brave und Chromium nicht geprüft.
+    split(
+        one(
+            "chromium",
+            "Chromium",
+            "snap",
+            CHROMIUM,
+            &["chromium", "chromium-browse"],
+            Home("snap/chromium/common/chromium"),
+        ),
+        Home("snap/chromium/common/.cache/chromium"),
     ),
-    one("brave", "Brave", "snap", CHROMIUM, &["brave"], Home("snap/brave/current/.config/BraveSoftware/Brave-Browser")),
-    one("vivaldi", "Vivaldi", "native", CHROMIUM, &["vivaldi-bin", "vivaldi"], Home(".config/vivaldi")),
-    one(
-        "vivaldi",
-        "Vivaldi",
-        "flatpak",
-        CHROMIUM,
-        &["vivaldi-bin", "vivaldi"],
-        Home(".var/app/com.vivaldi.Vivaldi/config/vivaldi"),
+    split(
+        one("edge", "Microsoft Edge", "native", CHROMIUM, &["msedge"], Home(".config/microsoft-edge")),
+        Home(".cache/microsoft-edge"),
     ),
-    one("opera", "Opera", "native", CHROMIUM, &["opera"], Home(".config/opera")),
-    one("opera", "Opera", "flatpak", CHROMIUM, &["opera"], Home(".var/app/com.opera.Opera/config/opera")),
-    one("thorium", "Thorium", "native", CHROMIUM, &["thorium"], Home(".config/thorium")),
+    split(
+        one(
+            "edge",
+            "Microsoft Edge",
+            "flatpak",
+            CHROMIUM,
+            &["msedge"],
+            Home(".var/app/com.microsoft.Edge/config/microsoft-edge"),
+        ),
+        Home(".var/app/com.microsoft.Edge/cache/microsoft-edge"),
+    ),
+    split(
+        one("brave", "Brave", "native", CHROMIUM, &["brave"], Home(".config/BraveSoftware/Brave-Browser")),
+        Home(".cache/BraveSoftware/Brave-Browser"),
+    ),
+    split(
+        one(
+            "brave",
+            "Brave",
+            "flatpak",
+            CHROMIUM,
+            &["brave"],
+            Home(".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser"),
+        ),
+        Home(".var/app/com.brave.Browser/cache/BraveSoftware/Brave-Browser"),
+    ),
+    split(
+        one(
+            "brave",
+            "Brave",
+            "snap",
+            CHROMIUM,
+            &["brave"],
+            Home("snap/brave/current/.config/BraveSoftware/Brave-Browser"),
+        ),
+        Home("snap/brave/current/.cache/BraveSoftware/Brave-Browser"),
+    ),
+    split(
+        one("vivaldi", "Vivaldi", "native", CHROMIUM, &["vivaldi-bin", "vivaldi"], Home(".config/vivaldi")),
+        Home(".cache/vivaldi"),
+    ),
+    split(
+        one(
+            "vivaldi",
+            "Vivaldi",
+            "flatpak",
+            CHROMIUM,
+            &["vivaldi-bin", "vivaldi"],
+            Home(".var/app/com.vivaldi.Vivaldi/config/vivaldi"),
+        ),
+        Home(".var/app/com.vivaldi.Vivaldi/cache/vivaldi"),
+    ),
+    split(one("opera", "Opera", "native", CHROMIUM, &["opera"], Home(".config/opera")), Home(".cache/opera")),
+    split(
+        one("opera", "Opera", "flatpak", CHROMIUM, &["opera"], Home(".var/app/com.opera.Opera/config/opera")),
+        Home(".var/app/com.opera.Opera/cache/opera"),
+    ),
+    split(one("thorium", "Thorium", "native", CHROMIUM, &["thorium"], Home(".config/thorium")), Home(".cache/thorium")),
     Install {
         brand: "firefox",
         name: "Firefox",
@@ -250,13 +316,8 @@ struct Profile {
 /// Was läuft gerade? `None`, wenn es nicht zu ermitteln war: dann gilt jeder Browser als laufend.
 type Running = Option<HashSet<String>>;
 
-/// Sucht alle Browser-Funde mit der Vorgabe, keine Cookies zu behalten.
-pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
-    find_keeping(cx, &Keep::default(), found);
-}
-
 /// Sucht alle Browser-Funde. Cookies der Seiten auf `keep` bleiben erhalten.
-pub fn find_keeping(cx: &Context, keep: &Keep, found: &(dyn Fn(Finding) + Sync)) {
+pub fn find(cx: &Context, keep: &Keep, found: &(dyn Fn(Finding) + Sync)) {
     let running = running_processes(cx);
     for install in INSTALLS {
         let Some(roots) = roots(cx, install) else { continue };
@@ -361,6 +422,25 @@ fn busy(install: &Install, running: &Running) -> Vec<String> {
         Some(set) => install.procs.iter().any(|p| set.contains(*p)),
     };
     if is_running { vec![install.name.to_owned()] } else { Vec::new() }
+}
+
+/// Läuft der Browser zu diesem Fund jetzt? `sweep` fragt kurz vor dem Schreiben nach, weil ein Browser zwischen
+/// Scan und Aufräumen gestartet sein kann. Unbekannte Funde gelten als laufend.
+pub(crate) fn running_now(finding_id: &str) -> bool {
+    // Kennung: "browser:<Marke>:<Ausgabe>:<Profil>:<Art>"
+    let mut parts = finding_id.split(':');
+    let (Some("browser"), Some(brand), Some(tag)) = (parts.next(), parts.next(), parts.next()) else { return true };
+    let Some(install) = INSTALLS.iter().find(|i| i.brand == brand && i.tag == tag) else { return true };
+    !busy(install, &running_processes(&Context::new())).is_empty()
+}
+
+/// Läuft irgendein bekannter Browser? Für das Zurückholen einer Datenbank: die Kopie darf nur an eine ruhende
+/// Datei. Nicht zu ermitteln heißt laufend.
+pub fn any_running() -> bool {
+    match running_processes(&Context::new()) {
+        None => true,
+        Some(set) => INSTALLS.iter().any(|install| install.procs.iter().any(|p| set.contains(*p))),
+    }
 }
 
 /// Alle Funde eines Profils, nur die mit etwas darin.
@@ -717,6 +797,25 @@ mod tests {
         let mut names: Vec<String> = profiles(&cx, chrome, &roots).into_iter().map(|p| p.name).collect();
         names.sort();
         assert_eq!(names, ["Default", "Profile 2"]);
+    }
+
+    #[test]
+    fn a_chromium_cache_is_never_in_its_config_folder() {
+        for install in INSTALLS.iter().filter(|i| i.engine == CHROMIUM && i.tag != "windows") {
+            let (Home(data), Home(cache)) = (install.data, install.cache) else { panic!("Linux-Ort erwartet") };
+            assert_ne!(
+                data, cache,
+                "{} {}: Zwischenspeicher liegt im Konfigurationsordner",
+                install.brand, install.tag
+            );
+        }
+    }
+
+    #[test]
+    fn firefox_on_windows_keeps_its_cache_under_local_app_data() {
+        let firefox = INSTALLS.iter().find(|i| i.brand == "firefox" && i.tag == "windows").unwrap();
+        assert!(matches!(firefox.data, Roaming(_)), "Profile unter %APPDATA%");
+        assert!(matches!(firefox.cache, Local(_)), "cache2 unter %LOCALAPPDATA%");
     }
 
     #[test]

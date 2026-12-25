@@ -10,13 +10,20 @@ pub(crate) fn host_of(text: &str) -> String {
     host.trim_matches('.').to_ascii_lowercase()
 }
 
-/// Bleibt der Cookie-Host erhalten? Ja, wenn er auf der Liste steht oder eine Subdomain davon ist.
+/// Bleibt der Cookie-Host erhalten? Ja, wenn er auf der Liste steht, eine Subdomain davon ist, oder eine
+/// Elternebene davon. Browser senden Domain-Cookies (`.example.com`) auch an `mail.example.com`, also gehören sie dazu.
 pub(crate) fn kept(cookie_host: &str, keep: &[String]) -> bool {
     let host = host_of(cookie_host);
-    keep.iter()
-        .map(|site| host_of(site))
-        .filter(|site| !site.is_empty())
-        .any(|site| host == site || host.strip_suffix(site.as_str()).is_some_and(|rest| rest.ends_with('.')))
+    keep.iter().map(|site| host_of(site)).filter(|site| !site.is_empty()).any(|site| {
+        // Die Elternebene braucht einen Punkt, sonst behielte „com“ alle .com-Seiten.
+        // Öffentliche Endungen wie „co.uk“ nehmen Browser nicht als Cookie-Domain an.
+        host == site || is_below(&host, &site) || (host.contains('.') && is_below(&site, &host))
+    })
+}
+
+/// Liegt `name` unter `parent`? `mail.example.com` liegt unter `example.com`, `notexample.com` nicht.
+fn is_below(name: &str, parent: &str) -> bool {
+    name.strip_suffix(parent).is_some_and(|rest| rest.ends_with('.'))
 }
 
 #[cfg(test)]
@@ -36,6 +43,16 @@ mod tests {
         assert!(!kept("notexample.com", &keep), "gleiche Endung, andere Domain");
         assert!(!kept("example.com.evil.org", &keep));
         assert!(!kept("", &keep));
+    }
+
+    #[test]
+    fn the_parent_domain_cookies_of_a_listed_site_are_kept() {
+        let keep = list(&["mail.example.com"]);
+        assert!(kept(".example.com", &keep), "Domain-Cookie auf der Elternebene wird an die Seite gesendet");
+        assert!(kept("example.com", &keep));
+        assert!(!kept("com", &list(&["example.com"])), "eine Elternebene ohne Punkt behält nicht alle .com-Seiten");
+        assert!(!kept("notexample.com", &keep));
+        assert!(!kept("evil.com", &keep));
     }
 
     #[test]
