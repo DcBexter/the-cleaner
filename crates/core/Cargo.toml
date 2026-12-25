@@ -27,8 +27,10 @@ libc = "0.2"
 windows = { version = "0.62", features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
+    "Wdk_System_Registry",
     "Wdk_System_SystemInformation",
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_NetworkManagement_WindowsFirewall",
     "Win32_Security",
     "Win32_Security_Authorization",
