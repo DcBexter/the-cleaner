@@ -11,7 +11,7 @@ mod missing;
 pub(crate) mod registry;
 pub(crate) mod rights;
 mod rows;
-mod services;
+pub(crate) mod services;
 #[cfg(test)]
 mod system_tests;
 pub(crate) mod tasks;
@@ -19,10 +19,10 @@ mod units;
 
 #[cfg(test)]
 pub(crate) use changes::Before;
-#[allow(unused_imports, reason = "for orphans and background, which have to make their changes with it")]
-pub(crate) use changes::if_still;
 pub use changes::possible;
 pub(crate) use changes::{Backup, undo};
+#[allow(unused_imports, reason = "for orphans and background, which have to make their changes with it")]
+pub(crate) use changes::{if_still, if_still_with};
 
 use crate::context;
 use crate::finding::{Area, Done, Finding, Open, Plan, Report, Rows};

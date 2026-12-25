@@ -1,9 +1,11 @@
 //! Packages in `%WinDir%\Installer` that no installed program refers to any more. Windows keeps a copy of every
 //! package there to repair and to remove the program later, and sometimes forgets to clear it away.
 
+use super::Computer;
 use super::key::{Key, text_of};
 use crate::context::is_elevated;
 use crate::finding::{Area, FileSet, Finding, Part, Risk, Way};
+use crate::orphans::command::Probe;
 use crate::text::t;
 use std::collections::HashSet;
 use std::fs;
@@ -19,8 +21,9 @@ use windows::core::{PCWSTR, PWSTR, w};
 /// An installation puts its package there first and registers it at the end.
 const DAYS: u32 = 7;
 
-pub fn find(cx: &crate::context::Context, found: &(dyn Fn(Finding) + Sync)) {
-    let Some(folder) = cx.var("SystemRoot").map(|root| Path::new(&root).join("Installer")) else { return };
+pub fn find(computer: &Computer, found: &(dyn Fn(Finding) + Sync)) {
+    let Some(root) = computer.probe(true).var("SystemRoot") else { return };
+    let folder = Path::new(&root).join("Installer");
     let packages = packages(&folder);
     // Nobody but Windows Installer knows for certain, and it only tells administrators about all users. Without those
     // rights the registry says what there will be to do; the helper then asks again and decides on its own.

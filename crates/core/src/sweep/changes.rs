@@ -6,6 +6,7 @@ use super::registry::SavedKey;
 use super::units::Link;
 use super::{Outcome, explain, failed, missing, registry, rights, services, tasks, units};
 use crate::finding::{Change, RegData, Start};
+use crate::journal::Journal;
 use crate::text::{Text, t};
 use crate::{context, places};
 use serde::{Deserialize, Serialize};
@@ -68,12 +69,40 @@ pub fn possible(change: &Change) -> Result<(), Text> {
     look(change).map(|_| ())
 }
 
-/// The change under the condition that everything is still as it is now, and that `missing` is still missing. An error
-/// when it is not allowed anyway.
+/// The change under the condition that everything is still as it is now, and that all of `missing` are still missing. An
+/// error when it is not allowed anyway.
 #[allow(dead_code, reason = "the areas orphans and background make their changes with it")]
-pub(crate) fn if_still(change: Change, missing: Option<PathBuf>) -> Result<Change, Text> {
+pub(crate) fn if_still(change: Change, missing: impl IntoIterator<Item = PathBuf>) -> Result<Change, Text> {
+    if_still_with(change, missing, Vec::new())
+}
+
+/// The same, and these other keys must be as they are now too, or gone.
+pub(crate) fn if_still_with(
+    change: Change,
+    missing: impl IntoIterator<Item = PathBuf>,
+    keys: Vec<String>,
+) -> Result<Change, Text> {
     let before = look(&change)?.ok_or_else(|| t("Hier ist nichts mehr zu tun", "There is nothing left to do here"))?;
-    Ok(Change::IfStill { seen: state(&change, before), change: Box::new(change), missing })
+    let with_state = |key: String| {
+        let state = key_state(&key)?.unwrap_or_default();
+        Ok((key, state))
+    };
+    Ok(Change::IfStill {
+        seen: state(&change, before),
+        change: Box::new(change),
+        missing: missing.into_iter().collect(),
+        keys: keys.into_iter().map(with_state).collect::<Result<_, Text>>()?,
+    })
+}
+
+/// A key with everything below it as a fingerprint, `None` when it is not there.
+fn key_state(key: &str) -> Result<Option<String>, Text> {
+    let values = |tree: Vec<SavedKey>| tree.into_iter().map(|key| (key.key, key.values)).collect::<Vec<_>>();
+    Ok(registry::tree(key)?.map(|tree| fingerprint(&format!("{:?}", values(tree)))))
+}
+
+fn fingerprint(text: &str) -> String {
+    Sha256::digest(text).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// What the search and `sweep` compare, as a fingerprint. The same with and without administrator rights, so nothing
@@ -95,7 +124,7 @@ fn state(change: &Change, before: Before) -> String {
         }
         (_, before) => format!("{before:?}"),
     };
-    Sha256::digest(text).iter().map(|byte| format!("{byte:02x}")).collect()
+    fingerprint(&text)
 }
 
 /// Without the changes in a key that goes as a whole anyway. Lists of winapp2 name a key and then those below it.
@@ -227,9 +256,14 @@ fn change_now(change: &Change, before: &Before) -> Result<bool, (Text, bool)> {
 fn look(change: &Change) -> Result<Option<Before>, Text> {
     let elevated = context::is_elevated();
     match change {
-        Change::IfStill { change, seen, missing } => {
-            if missing.as_ref().is_some_and(|path| !missing::path_is_missing(path)) {
+        Change::IfStill { change, seen, missing, keys } => {
+            if !missing.iter().all(|path| missing::path_is_missing(path)) {
                 return Err(t("Das Programm dazu ist wieder da", "Its program is there again"));
+            }
+            for (key, state) in keys {
+                if key_state(key)?.is_some_and(|now| now != *state) {
+                    return Err(moved_on());
+                }
             }
             match look(change)? {
                 Some(before) if state(change, before.clone()) != *seen => Err(moved_on()),
@@ -281,7 +315,8 @@ fn look(change: &Change) -> Result<Option<Before>, Text> {
             }
             let Some(now) = registry::value(key, name)? else { return Ok(None) };
             #[cfg(windows)]
-            if registry::program_of_rule(key, &now).is_some_and(|program| !missing::program_is_missing(&program, false))
+            if registry::program_of_rule(key, &now)
+                .is_some_and(|program| !missing::program_is_missing(&format!("\"{program}\""), false))
             {
                 return Err(t(
                     "Das Programm dieser Regel ist da oder nicht eindeutig",
@@ -291,8 +326,18 @@ fn look(change: &Change) -> Result<Option<Before>, Text> {
             Ok(Some(one_value(key, name, Some(now))))
         }
         Change::RegKey { key } => {
-            registry::allowed(change)?;
+            allowed(change)?;
             let tree = registry::tree(key)?;
+            #[cfg(windows)]
+            if registry::is_type(key)
+                && let Some(tree) = &tree
+                && !is_dead_type(tree, is_of_a_user(change))?
+            {
+                return Err(t(
+                    "Das Programm dieses Dateityps ist da oder nicht eindeutig",
+                    "The program of this file type exists or is not clear",
+                ));
+            }
             if tree.as_ref().is_some_and(|tree| registry::serves_windows(tree)) {
                 return Err(t(&format!("{key} gehört zu Windows"), &format!("{key} belongs to Windows")));
             }
@@ -315,6 +360,25 @@ fn look(change: &Change) -> Result<Option<Before>, Text> {
             Ok((now.on != *on).then_some(Before::Unit { on: now.on, links: now.links }))
         }
     }
+}
+
+/// The fixed list, and besides it file types: whether one of those may go depends on what is in it, and that is asked
+/// right after this.
+fn allowed(change: &Change) -> Result<(), Text> {
+    match change {
+        Change::RegKey { key } if registry::is_type(key) => Ok(()),
+        _ => registry::allowed(change),
+    }
+}
+
+/// Is there nothing in this file type that still works?
+#[cfg(windows)]
+fn is_dead_type(tree: &[SavedKey], own: bool) -> Result<bool, Text> {
+    let Some((mut commands, classes)) = registry::commands_of_type(tree) else { return Ok(false) };
+    for class in classes {
+        commands.extend(registry::commands_of_class(&class)?);
+    }
+    Ok(!commands.is_empty() && commands.iter().all(|line| missing::program_is_missing(line, own)))
 }
 
 fn one_value(key: &str, name: &str, data: Option<RegData>) -> Before {
@@ -420,7 +484,7 @@ fn bring_back(change: &Change, before: &Before) -> Result<(), Text> {
             }
         }
         (Change::RegValue { key, .. } | Change::RegKey { key }, Before::Registry(keys)) => {
-            registry::allowed(change)?;
+            allowed(change)?;
             let inside = |saved: &str| saved.strip_prefix(key).is_some_and(|r| r.is_empty() || r.starts_with('\\'));
             if !keys.iter().all(|saved| inside(&saved.key)) {
                 return Err(misfit());
@@ -479,6 +543,10 @@ fn check_place(path: &Path, elevated: bool) -> Result<(), Text> {
         return Err(odd());
     }
     if !elevated {
+        return Ok(());
+    }
+    // Our own folder is made and checked by the journal before the first change, and then this is asked again.
+    if Journal::admin_dir().is_some_and(|ours| folder.starts_with(&ours) && !ours.exists()) {
         return Ok(());
     }
     // A folder that is still missing is created in the nearest one there is.

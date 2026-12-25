@@ -183,10 +183,11 @@ pub enum Change {
     TaskGone { path: String },
     /// Switches a systemd unit on or off, of the user or of the system.
     Unit { name: String, user: bool, on: bool },
-    /// One of the others, but only when everything is still as the search saw it, and `missing` is still missing. Made
-    /// by `sweep::if_still`. For everything that depends on what was found: a program may be installed again between
-    /// search and cleaning, and then its entry has to stay.
-    IfStill { change: Box<Change>, seen: String, missing: Option<PathBuf> },
+    /// One of the others, but only when everything is still as the search saw it, and all of `missing` are still missing.
+    /// Made by `sweep::if_still`. For everything that depends on what was found: a program may be installed again between
+    /// search and cleaning, and then its entry has to stay. `keys` are other keys the search went by, such as the class
+    /// that an entry in a menu names, each with its state. They may be gone by now, but not be different.
+    IfStill { change: Box<Change>, seen: String, missing: Vec<PathBuf>, keys: Vec<(String, String)> },
 }
 
 impl Change {
@@ -246,7 +247,7 @@ pub struct Finding {
     pub source: Option<String>,
     pub bytes: u64,
     pub count: u64,
-    /// The largest first, at most [`MAX_PARTS`]
+    /// Of files the largest first, at most [`MAX_PARTS`]. Of changes all of them, see [`Part`].
     pub parts: Vec<Part>,
     /// Chosen beforehand: only what is safe, never traces, projects after 14 quiet days, never when `fresh`
     pub ticked: bool,
@@ -260,7 +261,7 @@ pub struct Finding {
     pub(crate) plan: Plan,
 }
 
-/// At most this many examples per finding, so a finding stays small.
+/// At most this many examples of files per finding, so a finding stays small. `count` has the true number.
 pub const MAX_PARTS: usize = 50;
 
 impl Finding {
@@ -310,12 +311,14 @@ impl Finding {
         Some(finding.measured(found.bytes, found.count, found.parts))
     }
 
-    /// Sets size and examples. The examples are sorted, the largest first, and cut.
+    /// Sets size and parts. Those of files are sorted, the largest first, and cut. Those of changes stay as they are.
     pub(crate) fn measured(mut self, bytes: u64, count: u64, mut parts: Vec<Part>) -> Self {
         self.bytes = bytes;
         self.count = count;
-        parts.sort_by_key(|part| std::cmp::Reverse(part.bytes));
-        parts.truncate(MAX_PARTS);
+        if !matches!(self.plan, Plan::Changes(_)) {
+            parts.sort_by_key(|part| std::cmp::Reverse(part.bytes));
+            parts.truncate(MAX_PARTS);
+        }
         self.parts = parts;
         self
     }

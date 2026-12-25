@@ -24,7 +24,9 @@ pub(crate) fn account() -> &'static str {
 }
 
 #[cfg(windows)]
-pub(super) use sys::{key_is_closed, may_give_away, own_token, sid_of};
+pub(crate) use sys::sid_of;
+#[cfg(windows)]
+pub(super) use sys::{key_is_closed, may_give_away, own_token};
 
 /// Creates one folder for our own data with administrator rights: others may look at the names, and with `readable`
 /// into the files, but never write. One that is already there is left as it is, ask [`only_admins`] afterwards.

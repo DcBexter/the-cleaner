@@ -418,10 +418,24 @@ impl Journal {
         for (_, _, file) in Self::saved(&self.backups()) {
             fs::remove_file(file)?;
         }
+        self.drop_moved(i64::MAX)?;
         match fs::remove_file(self.log_file()) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         }
+    }
+
+    /// Sources let `sweep` move small files here instead of deleting them, into a folder for each search, `moved/<run>`.
+    /// Drops those from before this time.
+    fn drop_moved(&self, cutoff: i64) -> io::Result<()> {
+        let Ok(folders) = fs::read_dir(self.own().join("moved")) else { return Ok(()) };
+        for folder in folders.flatten() {
+            let run = folder.file_name().to_str().and_then(|name| name.parse().ok());
+            if run.is_some_and(|run| seconds(run) < cutoff) {
+                fs::remove_dir_all(folder.path())?;
+            }
+        }
+        Ok(())
     }
 
     /// Drops lines and backups older than 90 days.
@@ -433,6 +447,8 @@ impl Journal {
                 fs::remove_file(file)?;
             }
         }
+        // Twice as long: their number is that of the search, and the window may have been open for days since then.
+        self.drop_moved(cutoff - KEEP_DAYS * DAY)?;
         let file = self.log_file();
         let Ok(text) = fs::read(&file) else { return Ok(()) };
         let mut kept = Vec::with_capacity(text.len());
@@ -526,6 +542,12 @@ pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 pub(crate) fn write_fixture(path: &Path, text: &str) {
     fs::write(path, text).expect("test file");
+}
+
+/// Renames a test file or folder, as [`write_fixture`].
+#[cfg(all(test, windows))]
+pub(crate) fn rename_fixture(from: &Path, to: &Path) {
+    fs::rename(from, to).expect("renamed");
 }
 
 /// The time now in Unix seconds.
@@ -630,11 +652,16 @@ mod tests {
             journal.record(&[entry(time as u64 * 1000, time)]).unwrap();
             change(&journal, time as u64 * 1000, &dir.path().join("a"), b"", "");
         }
+        let moved = |days: i64| journal.own().join(format!("moved/{}/a", (now - days * DAY) * 1000));
+        for days in [181, 179] {
+            fs::create_dir_all(moved(days)).unwrap();
+        }
         journal.prune(now).unwrap();
         let runs = journal.runs();
         assert_eq!((runs.len(), runs[0].entries.len(), runs[0].undoable), (1, 1, 1));
+        assert!(!moved(181).exists() && moved(179).exists());
         journal.clear().unwrap();
-        assert!(journal.runs().is_empty());
+        assert!(journal.runs().is_empty() && !moved(179).exists());
     }
 
     #[test]

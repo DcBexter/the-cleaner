@@ -2,7 +2,7 @@
 
 use crate::finding::RegData;
 use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, WIN32_ERROR,
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_NAME, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, WIN32_ERROR,
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
@@ -51,7 +51,7 @@ impl Key {
         self.list().0
     }
 
-    /// Like `names`, but only when it is the whole list.
+    /// Like `names`, but only when it is the whole list and every name can be read.
     pub fn all_names(&self) -> Option<Vec<String>> {
         let (names, end) = self.list();
         (end == ERROR_NO_MORE_ITEMS).then_some(names)
@@ -62,7 +62,7 @@ impl Key {
         let mut names = Vec::new();
         // A name has at most 255 characters.
         let mut buf = [0u16; 256];
-        let mut index = 0;
+        let (mut index, mut broken) = (0, false);
         loop {
             let mut len = buf.len() as u32;
             // SAFETY: `buf` has the length in `len`. The optional pointers stay empty.
@@ -70,9 +70,12 @@ impl Key {
                 RegEnumKeyExW(self.0, index, Some(PWSTR(buf.as_mut_ptr())), &mut len, None, None, None, None)
             };
             if rc != ERROR_SUCCESS {
-                return (names, rc);
+                return (names, if broken { ERROR_INVALID_NAME } else { rc });
             }
-            names.push(String::from_utf16_lossy(&buf[..len as usize]));
+            match String::from_utf16(&buf[..len as usize]) {
+                Ok(name) => names.push(name),
+                Err(_) => broken = true,
+            }
             index += 1;
         }
     }
@@ -104,8 +107,9 @@ impl Key {
             if rc != ERROR_SUCCESS {
                 break;
             }
-            let title = String::from_utf16_lossy(&name[..name_len as usize]);
-            out.push((title, RegData { kind, data: data[..data_len as usize].to_vec() }));
+            if let Ok(title) = String::from_utf16(&name[..name_len as usize]) {
+                out.push((title, RegData { kind, data: data[..data_len as usize].to_vec() }));
+            }
         }
         out
     }
@@ -174,14 +178,20 @@ fn open(root: HKEY, path: &str) -> Result<Key, WIN32_ERROR> {
     }
 }
 
-/// The text of a value, `None` for other types. Windows does not promise the zero at the end.
+/// Does Windows fill in the variables of this value? Only when its type says so, otherwise `%` is a letter.
+pub fn has_variables(value: &RegData) -> bool {
+    value.kind == REG_EXPAND_SZ.0
+}
+
+/// The text of a value, `None` for other types and for broken letters: a path with those would look missing, and
+/// written back it would be another one. Windows does not promise the zero at the end.
 pub fn text_of(value: &RegData) -> Option<String> {
     if value.kind != REG_SZ.0 && value.kind != REG_EXPAND_SZ.0 {
         return None;
     }
     let units: Vec<u16> = value.data.as_chunks::<2>().0.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
     let end = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
-    Some(String::from_utf16_lossy(&units[..end]))
+    String::from_utf16(&units[..end]).ok()
 }
 
 /// The same value with another text.
@@ -218,6 +228,7 @@ mod tests {
         let value = RegData { kind: 2, data: vec![b'a', 0, 0, 0, b'b', 0] };
         assert_eq!(text_of(&value).as_deref(), Some("a"));
         assert_eq!(with_text(&value, "x"), RegData { kind: 2, data: vec![b'x', 0, 0, 0] });
+        assert_eq!(text_of(&RegData { kind: 1, data: vec![b'a', 0, 0, 0xD8] }), None, "half a letter");
         assert_eq!(text_of(&RegData { kind: 3, ..value }), None);
     }
 }

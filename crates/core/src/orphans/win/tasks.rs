@@ -1,9 +1,11 @@
 //! Scheduled tasks whose program is missing.
 
-use super::{Com, Computer, Hit, System};
+use super::{Computer, Hit, System};
 use crate::finding::Change;
-use crate::orphans::command::missing_path;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance};
+use crate::orphans::command::missing_file;
+use crate::sweep::rights;
+use crate::sweep::tasks::Com;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::TaskScheduler::{
     IExecAction, IRegisteredTask, ITaskFolder, ITaskService, TASK_ACTION_EXEC, TASK_ACTION_TYPE, TASK_ENUM_HIDDEN,
     TASK_LOGON_INTERACTIVE_TOKEN_OR_PASSWORD, TASK_LOGON_PASSWORD, TASK_LOGON_TYPE, TaskScheduler,
@@ -13,7 +15,7 @@ use windows::core::{BSTR, Interface, Result};
 
 /// Without administrator rights Windows only shows the tasks this user may see. That is fine, they are just fewer.
 pub fn find(computer: &Computer) -> Vec<Hit> {
-    let _com = Com::start(COINIT_MULTITHREADED);
+    let _com = Com::start();
     let mut hits = Vec::new();
     let _ = tasks(&mut |task| {
         if let Ok(Some(hit)) = check(task, computer) {
@@ -73,9 +75,9 @@ fn check(task: &IRegisteredTask, computer: &Computer) -> Result<Option<Hit>> {
         return Ok(None);
     }
     // The variables of this user only hold for tasks that run as this user.
-    let own = is_own(&user.to_string(), computer);
+    let own = rights::sid_of(&user.to_string()).is_some_and(|sid| sid == rights::account());
     let probe = System { computer, admin: !own };
-    let mut first = None;
+    let mut missing = Vec::new();
     let mut count = 0;
     // SAFETY: as above.
     unsafe { actions.Count(&mut count)? };
@@ -90,59 +92,31 @@ fn check(task: &IRegisteredTask, computer: &Computer) -> Result<Option<Hit>> {
             }
             action.cast::<IExecAction>()?.Path(&mut program)?;
         }
-        let Some(program) = missing_path(&program.to_string(), &probe) else { return Ok(None) };
-        first.get_or_insert(program);
+        let Some(gone) = missing_file(&program.to_string(), &probe) else { return Ok(None) };
+        missing.extend(gone);
     }
-    Ok(first.map(|program| Hit::new(&path, &program, Change::TaskGone { path: path.clone() }, true)))
-}
-
-/// Is that this user? `COMPUTER\name` or only the name, as the scheduler writes it.
-fn is_own(user: &str, computer: &Computer) -> bool {
-    let name = user.rsplit('\\').next().unwrap_or(user);
-    !name.is_empty() && computer.cx.var("USERNAME").is_some_and(|own| own.eq_ignore_ascii_case(name))
+    Ok((!missing.is_empty()).then(|| Hit::new(&path, missing, Change::TaskGone { path: path.clone() }, true)))
 }
 
 /// Puts a task there that runs `program`, for the system tests.
 #[cfg(test)]
 pub fn plant(path: &str, program: &str) {
-    use windows::Win32::System::TaskScheduler::{TASK_CREATE_OR_UPDATE, TASK_LOGON_SERVICE_ACCOUNT};
     let xml = format!(
-        r#"<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Actions><Exec><Command>{program}</Command></Exec></Actions></Task>"#
+        r#"<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task"><Principals><Principal id="A"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals><Actions Context="A"><Exec><Command>{program}</Command></Exec></Actions></Task>"#
     );
-    let _com = Com::start(COINIT_MULTITHREADED);
-    let none = VARIANT::default();
-    // SAFETY: COM runs on this thread, all values live during the calls.
-    unsafe {
-        let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER).unwrap();
-        service.Connect(&none, &none, &none, &none).unwrap();
-        let root = service.GetFolder(&BSTR::from("\\")).unwrap();
-        let system = VARIANT::from(BSTR::from("SYSTEM"));
-        let (path, xml) = (BSTR::from(path), BSTR::from(xml));
-        let account = TASK_LOGON_SERVICE_ACCOUNT;
-        root.RegisterTask(&path, &xml, TASK_CREATE_OR_UPDATE.0, &system, &none, account, &none).unwrap();
-    }
+    crate::sweep::tasks::plant(path, &serde_json::json!({ "xml": xml, "rights": "" }).to_string());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::Context;
-
     /// Only reads. Every Windows has tasks, but those below \Microsoft are never asked about.
     #[test]
     fn the_tasks_of_windows_are_left_out() {
-        let _com = Com::start(COINIT_MULTITHREADED);
+        let _com = Com::start();
         let mut paths = Vec::new();
         // SAFETY: `task` is a task of the scheduler.
         tasks(&mut |task| paths.extend(unsafe { task.Path() }.map(|path| path.to_string()))).unwrap();
         assert!(paths.iter().all(|path| !path.to_lowercase().starts_with(r"\microsoft\")), "{paths:?}");
-    }
-
-    #[test]
-    fn a_user_is_known_with_and_without_the_computer() {
-        let cx = Context::fake(&[("USERNAME", "anna")], &[]);
-        let computer = Computer::of(&cx);
-        assert!(is_own("Anna", &computer) && is_own(r"PC\anna", &computer));
-        assert!(!is_own("SYSTEM", &computer) && !is_own("", &computer));
     }
 }

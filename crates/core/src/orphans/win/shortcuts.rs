@@ -1,111 +1,91 @@
 //! Shortcuts in the start menu, on the desktop and in the quick launch bar whose target is missing.
 
-use super::{Com, Computer, owned, share};
-use crate::finding::{Area, FileSet, Finding, Part, Risk, Way};
-use crate::orphans::command::{Probe, missing_path};
-use crate::text::t;
-use std::collections::BTreeMap;
-use std::ffi::OsString;
+use super::key::Key;
+use super::{Computer, FOLDERS, Hit, share};
+use crate::context::is_elevated;
+use crate::finding::Change;
+use crate::journal::{Journal, new_run};
+use crate::orphans::command::{Presence, Probe, expand, missing_path};
+use crate::places;
+use crate::sweep::tasks::Com;
 use std::fs;
-use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::thread;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoTaskMemFree, IPersistStream,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, IPersistFile, IPersistStream, STGM_READ,
 };
 use windows::Win32::UI::Shell::{
-    FOLDERID_CommonStartMenu, FOLDERID_Desktop, FOLDERID_PublicDesktop, FOLDERID_QuickLaunch, FOLDERID_StartMenu,
-    IShellLinkDataList, IShellLinkW, KF_FLAG_DONT_VERIFY, SHCreateMemStream, SHGetKnownFolderPath, SLDF_HAS_DARWINID,
-    SLGP_RAWPATH, ShellLink,
+    IShellLinkDataList, IShellLinkW, SHCreateMemStream, SLDF_HAS_DARWINID, SLGP_RAWPATH, SLR_NO_UI, SLR_NOSEARCH,
+    SLR_NOUPDATE, ShellLink,
 };
-use windows::core::{GUID, Interface, Result};
+use windows::core::{HSTRING, Interface, Result};
 
-/// Folder, how many levels of subfolders, and whether it belongs to all users. On the desktop people keep whole
-/// projects, so there only the first level counts.
-const FOLDERS: &[(GUID, u8, bool)] = &[
-    (FOLDERID_StartMenu, 8, false),
-    (FOLDERID_Desktop, 1, false),
-    (FOLDERID_QuickLaunch, 8, false),
-    (FOLDERID_CommonStartMenu, 8, true),
-    (FOLDERID_PublicDesktop, 1, true),
+const FOLDERS_OF_ALL: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders";
+
+/// Key and value that name the folder, what is below it, and how many levels of subfolders. On the desktop people keep
+/// whole projects, so there only the first level counts.
+const PLACES: &[(&str, &str, &str, u8)] = &[
+    (FOLDERS, "Start Menu", "", 8),
+    (FOLDERS, "Desktop", "", 1),
+    (FOLDERS, "AppData", r"\Microsoft\Internet Explorer\Quick Launch", 8),
+    (FOLDERS_OF_ALL, "Common Start Menu", "", 8),
+    (FOLDERS_OF_ALL, "Common Desktop", "", 1),
 ];
-const TITLE: (&str, &str) = ("Verknüpfungen ohne Ziel", "Shortcuts without a target");
 
-pub fn find(computer: &Computer, found: &(dyn Fn(Finding) + Sync)) {
-    thread::scope(|scope| {
-        for admin in [false, true] {
-            scope.spawn(move || {
-                let mut files = Vec::new();
-                for (id, depth, _) in FOLDERS.iter().filter(|folder| folder.2 == admin) {
-                    if let Some(folder) = known_folder(id).filter(|folder| is_near(folder, computer)) {
-                        collect(&folder, *depth, &mut files);
-                    }
-                }
-                found_in(dead(&files, computer, admin), admin).into_iter().for_each(found);
-            });
-        }
-    });
+/// How long Windows may look for a target that was moved, in milliseconds.
+const PATIENCE: u32 = 500;
+
+/// A shortcut in a folder of `PLACES`.
+struct Link {
+    file: PathBuf,
+    /// Where it goes instead of being deleted
+    to: PathBuf,
 }
 
-struct Dead {
-    folder: PathBuf,
-    name: String,
-    target: String,
-}
-
-fn found_in(dead: Vec<Dead>, admin: bool) -> Option<Finding> {
-    let mut names: BTreeMap<&Path, Vec<String>> = BTreeMap::new();
-    for one in &dead {
-        names.entry(&one.folder).or_default().push(one.name.clone());
+pub fn find(computer: &Computer) -> Vec<Hit> {
+    let probe = computer.probe(false);
+    let (run, mut links) = (new_run(), Vec::new());
+    for &(key, value, below, depth) in PLACES {
+        let place = Key::open(key).and_then(|key| key.text(value)).and_then(|text| expand(&text, &probe)?.pop());
+        let Some(top) = place.map(|folder| PathBuf::from(folder + below)).filter(|top| is_near(top, &probe)) else {
+            continue;
+        };
+        let mut files = Vec::new();
+        collect(&top, depth, &mut files);
+        let Some(kept) = kept_in(computer, &top, run) else { continue };
+        // With a folder of its own for each, so two with the same name do not get in each other's way.
+        let next = links.len();
+        links.extend(files.into_iter().enumerate().filter_map(|(nr, file)| {
+            let to = kept.join((next + nr).to_string()).join(file.file_name()?);
+            Some(Link { file, to })
+        }));
     }
-    let sets = names
-        .into_iter()
-        .map(|(folder, only)| FileSet { only, deep: false, ..FileSet::all(folder.to_path_buf(), Way::Bin) })
-        .collect();
-    let (id, title) = owned("orphan:shortcuts", TITLE, admin);
-    let mut finding = Finding::of_files(
-        &id,
-        Area::Orphans,
-        Risk::Touchy,
-        title,
-        t(
-            "Verknüpfungen im Startmenü, auf dem Desktop oder in der Schnellstartleiste, deren Ziel nicht mehr da ist.",
-            "Shortcuts in the start menu, on the desktop or in the quick launch bar whose target is gone.",
-        ),
-        t("Sie liegen dann im Papierkorb.", "They are in the recycle bin then."),
-        sets,
-    )?;
-    // Where a shortcut leads says more than the folder it lies in.
-    let kept: Vec<_> = finding.plan_files().into_iter().flatten().map(|set| set.folder.clone()).collect();
-    let parts = dead.iter().filter(|one| kept.contains(&one.folder)).map(|one| {
-        let bytes = fs::symlink_metadata(one.folder.join(&one.name)).map_or(0, |meta| meta.len());
-        Part { name: format!("{} -> {}", one.name, one.target), bytes }
-    });
-    let (bytes, count, parts) = (finding.bytes, finding.count, parts.collect());
-    finding = finding.measured(bytes, count, parts);
-    Some(finding)
+    // Reading one takes a moment, so several threads share them.
+    share(links, 8, |links| {
+        let _com = Com::of(COINIT_APARTMENTTHREADED);
+        links.into_iter().filter_map(|link| check(link, computer)).collect()
+    })
 }
 
-fn known_folder(id: &GUID) -> Option<PathBuf> {
-    // SAFETY: `id` lives during the call. Windows allocates the text, and it is freed below in every case.
-    unsafe {
-        let text = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None).ok()?;
-        let path = OsString::from_wide(text.as_wide());
-        CoTaskMemFree(Some(text.0.cast()));
-        Some(path.into())
-    }
+/// The folder beside our history where shortcuts wait until they are brought back or 90 days are over. Moving only
+/// works on the same drive, so for a desktop somewhere else it is a folder beside that, and there they stay.
+fn kept_in(computer: &Computer, top: &Path, run: u64) -> Option<PathBuf> {
+    let ours = if is_elevated() { Journal::admin_dir() } else { Journal::default_dir(computer.cx) };
+    let drive = |path: &Path| path.components().next().map(|drive| drive.as_os_str().to_ascii_uppercase());
+    let ours = ours.filter(|ours| drive(ours) == drive(top)).map(|ours| ours.join("moved"));
+    Some(ours.or_else(|| Some(top.parent()?.join(".the-cleaner")))?.join(run.to_string()))
 }
 
 /// On a drive of this computer. A desktop on a server is not read.
-fn is_near(folder: &Path, computer: &Computer) -> bool {
+fn is_near(folder: &Path, probe: &dyn Probe) -> bool {
     let text = folder.to_string_lossy();
     text.get(1..2) == Some(":")
-        && text.chars().next().is_some_and(|drive| computer.probe(false).fixed_drive(drive.to_ascii_uppercase()))
+        && text.chars().next().is_some_and(|drive| probe.fixed_drive(drive.to_ascii_uppercase()))
 }
 
 /// All shortcuts in the folder. Links to other folders are not followed.
-fn collect(folder: &Path, depth: u8, files: &mut Vec<(PathBuf, String)>) {
+fn collect(folder: &Path, depth: u8, files: &mut Vec<PathBuf>) {
     /// Files that a cloud keeps, reading one would load it: OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS
     const ELSEWHERE: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
     /// A shortcut has a few thousand bytes.
@@ -114,59 +94,73 @@ fn collect(folder: &Path, depth: u8, files: &mut Vec<(PathBuf, String)>) {
         let Ok(kind) = entry.file_type() else { continue };
         if kind.is_dir() && depth > 0 {
             collect(&entry.path(), depth - 1, files);
-        } else if let Some(name) = entry.file_name().to_str().filter(|name| name.to_lowercase().ends_with(".lnk"))
-            && kind.is_file()
+        } else if kind.is_file()
+            && entry.path().extension().is_some_and(|ending| ending.eq_ignore_ascii_case("lnk"))
             && entry.metadata().is_ok_and(|meta| meta.file_attributes() & ELSEWHERE == 0 && meta.len() < LARGE)
         {
-            files.push((folder.to_path_buf(), name.to_owned()));
+            files.push(entry.path());
         }
     }
 }
 
-/// The shortcuts whose target is missing. Reading one takes a moment, so several threads share them.
-fn dead(files: &[(PathBuf, String)], computer: &Computer, admin: bool) -> Vec<Dead> {
+/// The shortcut when its target is missing. One that cannot be read stays.
+fn check(link: Link, computer: &Computer) -> Option<Hit> {
+    let admin = places::needs_admin(link.file.parent()?);
     let probe = &computer.probe(admin);
-    share(files, 8, |files| {
-        // The shell wants a thread of its own kind.
-        let _com = Com::start(COINIT_APARTMENTTHREADED);
-        let mut dead = Vec::new();
-        for (folder, name) in files {
-            // One that cannot be read stays.
-            let Ok(Some(target)) = target(&folder.join(name)) else { continue };
-            if let Some(target) = missing_path(&target, probe) {
-                dead.push(Dead { folder: folder.clone(), name: name.clone(), target });
-            }
-        }
-        dead
-    })
+    let missing = missing_path(&target(&link.file).ok()??, probe)?;
+    if moved_to(&link.file).is_some_and(|place| probe.look(&place) != Presence::Missing) {
+        return None;
+    }
+    let folder = link.file.parent()?.file_name()?.to_string_lossy();
+    let name = format!("{} ({folder})", link.file.file_name()?.to_string_lossy());
+    Some(Hit::new(&name, missing, Change::MoveFile { from: link.file, to: link.to }, admin))
 }
 
-/// The path in a shortcut as it is written there. Windows does not go looking for it (`Resolve`), neither on the disk
-/// nor in the network. `None` when it does not lead to a path, or when Windows Installer looks after it.
+/// The path in a shortcut as it is written there. Windows does not go looking for it, neither on the disk nor in the
+/// network. `None` when it does not lead to a path, or when Windows Installer looks after it.
 fn target(file: &Path) -> Result<Option<String>> {
     // Read here and not by the shell, which takes several times as long.
     // SAFETY: copies the bytes.
     let bytes = unsafe { SHCreateMemStream(Some(&fs::read(file)?)) };
-    let mut path = [0u16; 1024];
-    // SAFETY: COM runs on this thread. The buffer is passed with its length, and nobody keeps it.
+    // SAFETY: COM runs on this thread, and nobody keeps the stream.
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         link.cast::<IPersistStream>()?.Load(bytes.as_ref())?;
         if link.cast::<IShellLinkDataList>()?.GetFlags()? & SLDF_HAS_DARWINID.0 as u32 != 0 {
             return Ok(None);
         }
-        link.GetPath(&mut path, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)?;
+        path_of(&link)
     }
+}
+
+/// Where the target is now, when somebody renamed or moved it: Windows finds it at a double click, so the shortcut still
+/// works. Only asked for the few that lead nowhere on a drive of this computer. It does not search the disk, asks
+/// nothing and changes nothing.
+fn moved_to(file: &Path) -> Option<String> {
+    let flags = (SLR_NO_UI.0 | SLR_NOUPDATE.0 | SLR_NOSEARCH.0) as u32 | PATIENCE << 16;
+    // SAFETY: COM runs on this thread. There is no window, and the name lives during the call.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        // By its name and not from memory: the target may have moved together with the shortcut.
+        link.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(file), STGM_READ).ok()?;
+        link.Resolve(HWND::default(), flags).ok()?;
+        path_of(&link).ok()?
+    }
+}
+
+fn path_of(link: &IShellLinkW) -> Result<Option<String>> {
+    let mut path = [0u16; 1024];
+    // SAFETY: the buffer is passed with its length.
+    unsafe { link.GetPath(&mut path, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)? };
     let end = path.iter().position(|c| *c == 0).unwrap_or(0);
-    Ok((end > 0).then(|| String::from_utf16_lossy(&path[..end])))
+    // Broken letters would make another path.
+    Ok(String::from_utf16(&path[..end]).ok().filter(|path| !path.is_empty()))
 }
 
 /// Makes a real shortcut.
 #[cfg(test)]
 pub fn plant(file: &str, target: &str) {
-    use windows::Win32::System::Com::IPersistFile;
-    use windows::core::HSTRING;
-    let _com = Com::start(COINIT_APARTMENTTHREADED);
+    let _com = Com::of(COINIT_APARTMENTTHREADED);
     // SAFETY: COM runs on this thread, all texts live during the calls.
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
@@ -179,25 +173,79 @@ pub fn plant(file: &str, target: &str) {
 mod tests {
     use super::*;
     use crate::context::Context;
+    use crate::journal::{rename_fixture, write_fixture};
+    use crate::sweep;
+
+    /// Temp folders may be written with a short name, and those are not clear.
+    fn real(dir: &tempfile::TempDir) -> String {
+        fs::canonicalize(dir.path()).unwrap().to_str().unwrap().trim_start_matches(r"\\?\").to_owned()
+    }
+
+    fn found(root: &str) -> Vec<Hit> {
+        let mut files = Vec::new();
+        collect(Path::new(root), 0, &mut files);
+        files.sort();
+        let cx = Context::new();
+        let computer = Computer::of(&cx);
+        let _com = Com::of(COINIT_APARTMENTTHREADED);
+        let link = |file: PathBuf| Link { to: file.with_extension("moved"), file };
+        files.into_iter().filter_map(|file| check(link(file), &computer)).collect()
+    }
 
     /// Makes real shortcuts in a folder of its own and reads them again.
     #[test]
     fn a_shortcut_counts_by_the_path_written_in_it() {
         let dir = tempfile::tempdir().unwrap();
-        // Temp folders may be written with a short name, and those are not clear.
-        let root = fs::canonicalize(dir.path()).unwrap();
-        let root = root.to_str().unwrap().trim_start_matches(r"\\?\").to_owned();
+        let root = real(&dir);
         let make = |name: &str, target: &str| plant(&format!(r"{root}\{name}"), target);
         make("Gone.lnk", &format!(r"{root}\old\app.exe"));
         make("Here.lnk", &root);
         make("Server.lnk", r"\\surely-not-a-server\share\app.exe");
-        let mut files = Vec::new();
-        collect(Path::new(&root), 0, &mut files);
-        assert_eq!(files.len(), 3);
-        let cx = Context::new();
-        let dead = dead(&files, &Computer::of(&cx), false);
-        let names: Vec<_> = dead.iter().map(|dead| dead.name.as_str()).collect();
-        assert_eq!(names, ["Gone.lnk"]);
-        assert!(dead[0].target.eq_ignore_ascii_case(&format!(r"{root}\old\app.exe")));
+        let hits = found(&root);
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        let folder = Path::new(&root).file_name().unwrap().to_str().unwrap();
+        assert!(hits[0].label.eq_ignore_ascii_case(&format!(r"Gone.lnk ({folder}) -> {root}\old\app.exe")));
+    }
+
+    /// Windows remembers the file itself and not only its name.
+    #[test]
+    fn a_target_in_a_renamed_folder_is_not_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = real(&dir);
+        let (old, new) = (format!(r"{root}\Bills"), format!(r"{root}\Bills 2026"));
+        fs::create_dir(&old).unwrap();
+        write_fixture(&Path::new(&old).join("report.txt"), "x");
+        plant(&format!(r"{root}\Report.lnk"), &format!(r"{old}\report.txt"));
+        assert!(found(&root).is_empty(), "nothing has happened yet");
+        rename_fixture(Path::new(&old), Path::new(&new));
+        let _com = Com::of(COINIT_APARTMENTTHREADED);
+        let link = format!(r"{root}\Report.lnk");
+        assert_eq!(
+            moved_to(Path::new(&link)).map(|place| place.to_lowercase()),
+            Some(format!(r"{new}\report.txt").to_lowercase())
+        );
+        assert!(found(&root).is_empty(), "a double click still opens it");
+    }
+
+    /// A setup may make the shortcut anew between search and cleaning, or bring back the program.
+    #[test]
+    fn a_shortcut_that_is_new_or_works_again_stays() {
+        // In the profile: elsewhere it takes administrator rights to clean up. And with those only where nobody else
+        // can write.
+        let home = std::env::home_dir().unwrap();
+        let temp = if is_elevated() { home } else { home.join(r"AppData\Local\Temp") };
+        let dir = tempfile::tempdir_in(temp).unwrap();
+        let root = real(&dir);
+        let (link, program) = (format!(r"{root}\App.lnk"), format!(r"{root}\app.exe"));
+        plant(&link, &program);
+        let mut hits = found(&root);
+        let change = hits.remove(0).checked().expect("a hit").change;
+        assert_eq!(sweep::possible(&change), Ok(()));
+        write_fixture(Path::new(&program), "x");
+        assert!(sweep::possible(&change).is_err_and(|why| why.en.contains("there again")));
+        rename_fixture(Path::new(&program), Path::new(&format!(r"{root}\other.exe")));
+        assert_eq!(sweep::possible(&change), Ok(()));
+        plant(&link, &format!(r"{root}\new\app.exe"));
+        assert!(sweep::possible(&change).is_err_and(|why| why.en.contains("Changed since")));
     }
 }

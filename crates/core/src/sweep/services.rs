@@ -6,6 +6,15 @@ pub(super) use none::{definition, may_start, remove, restore, set_start, start};
 #[cfg(windows)]
 pub(super) use win::{definition, may_start, remove, restore, set_start, start};
 
+/// Turns a key that a test wrote into a real service, for the system tests of others.
+#[cfg(all(test, windows))]
+pub(crate) fn plant(name: &str) {
+    use super::registry::{delete_tree, tree};
+    let written = tree(&format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{name}")).unwrap().expect("a key");
+    delete_tree(&written).unwrap();
+    win::restore(name, &serde_json::to_string(&written).unwrap()).expect("a service");
+}
+
 /// What Windows needs to start, to sign in, to be safe and to be reached. Never switched off, never removed.
 #[cfg(any(windows, test))]
 const NEVER: &[&str] = &[
@@ -327,7 +336,7 @@ mod win {
         check(name)?;
         let tree = if context::is_elevated() { registry::tree(&own)?.unwrap_or_default() } else { vec![first] };
         let config = Config::of(&tree)?;
-        if !program_is_missing(&config.program, false) {
+        if !program_is_missing(&file_of(&own, &config.program)?, false) {
             return Err(t(
                 &format!("Das Programm von {name} ist da oder nicht eindeutig"),
                 &format!("The program of {name} exists or is not clear"),
@@ -347,6 +356,19 @@ mod win {
             ));
         }
         serde_json::to_string(&tree).map(Some).map_err(|e| failed(&e))
+    }
+
+    /// The file without which the service cannot run: its program, or the library that `svchost.exe` loads for it.
+    fn file_of(own: &str, program: &str) -> Result<String, Text> {
+        let first = program.split_whitespace().next().unwrap_or_default().trim_matches('"').to_lowercase();
+        if first.ends_with(r"\svchost.exe") {
+            for key in [&format!(r"{own}\Parameters"), own] {
+                if let Some(library) = registry::value(key, "ServiceDll")? {
+                    return Ok(format!("\"{}\"", text_of(&library).trim_matches('"')));
+                }
+            }
+        }
+        Ok(program.to_owned())
     }
 
     pub(crate) fn remove(name: &str) -> Result<(), Text> {

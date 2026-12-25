@@ -7,6 +7,8 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presence {
     Here,
+    /// Here too, but nothing that could run
+    Folder,
     Missing,
     Unknown,
 }
@@ -22,9 +24,13 @@ pub trait Probe: Sync {
     fn fixed_drive(&self, letter: char) -> bool;
 }
 
+/// Every place where something was looked for in vain, never empty. The first is the one to show. There are two when a
+/// variable means something else for a 32-bit program.
+pub type Missing = Vec<String>;
+
 /// The program of a command line such as `"C:\Program Files\App\app.exe" --start`, when it is surely missing. For
 /// `rundll32` that is the library, because Windows itself is always there.
-pub fn missing_program(line: &str, probe: &dyn Probe) -> Option<String> {
+pub fn missing_program(line: &str, probe: &dyn Probe) -> Option<Missing> {
     let (program, rest, quoted) = split(line.trim())?;
     if is_rundll32(program) {
         return missing_library(rest, probe);
@@ -33,11 +39,27 @@ pub fn missing_program(line: &str, probe: &dyn Probe) -> Option<String> {
     if !program.to_ascii_lowercase().ends_with(".exe") {
         return None;
     }
-    missing(program, !quoted, probe)
+    let gone = missing(program, !quoted, probe)?;
+    (quoted || !gone.iter().any(|program| goes_on(program, rest, probe))).then_some(gone)
+}
+
+/// Without quotes Windows also tries the line up to every later space: `C:\Old\a.exe b\c.exe`. Is one of them there?
+fn goes_on(program: &str, rest: &str, probe: &dyn Probe) -> bool {
+    // None of these can be part of a name, so it ends there at the latest.
+    let rest = rest.split(['"', '<', '>', '|', '*', '?', ':']).next().unwrap_or_default().trim_end();
+    let ends = rest.match_indices(' ').map(|(at, _)| at).chain([rest.len()]).filter(|end| *end > 0);
+    ends.map(|end| plain(&format!("{program}{}", &rest[..end]))).any(|path| is_there(&path, probe))
+}
+
+/// A program at this place, with or without its ending. When in doubt yes. Windows passes over folders: `C:\Program Files`
+/// is there, and "(x86)" comes after a space.
+fn is_there(path: &str, probe: &dyn Probe) -> bool {
+    let is_none = |path: &str| matches!(probe.look(path), Presence::Missing | Presence::Folder);
+    !is_none(path) || !is_none(&format!("{path}.exe"))
 }
 
 /// The same for entries that hold nothing but a path, with or without quotes: a file or a folder.
-pub fn missing_path(text: &str, probe: &dyn Probe) -> Option<String> {
+pub fn missing_path(text: &str, probe: &dyn Probe) -> Option<Missing> {
     let text = text.trim();
     let path = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text);
     // Somebody wrote arguments behind the program, so this is no plain path after all.
@@ -47,23 +69,28 @@ pub fn missing_path(text: &str, probe: &dyn Probe) -> Option<String> {
     missing(path, false, probe)
 }
 
+/// The same for a file. Without an ending Windows adds one, such as `.exe` or `.dll`, so that is not clear.
+pub fn missing_file(text: &str, probe: &dyn Probe) -> Option<Missing> {
+    missing_path(text, probe)
+        .filter(|gone| gone.iter().all(|path| path.rsplit('\\').next().is_some_and(|name| name.contains('.'))))
+}
+
 /// `raw` as a full path when it is surely missing. `spaces`: Windows looks for a program at every space as well.
-fn missing(raw: &str, spaces: bool, probe: &dyn Probe) -> Option<String> {
+fn missing(raw: &str, spaces: bool, probe: &dyn Probe) -> Option<Missing> {
     let paths: Vec<String> = expand(raw, probe)?.iter().map(|path| plain(path)).collect();
     for path in &paths {
         // C:\Program.exe, C:\Program Files\Old.exe, … come first. If one of them is there, that is what runs.
         let before = path.match_indices(' ').map(|(at, _)| &path[..at]).filter(|_| spaces);
-        let found = |path: &str| probe.look(path) != Presence::Missing;
         if !is_clear(path)
             || of_windows(path, probe)
             || !probe.fixed_drive(char::from(path.as_bytes()[0]).to_ascii_uppercase())
-            || before.into_iter().any(|start| found(start) || found(&format!("{start}.exe")))
-            || found(path)
+            || before.into_iter().any(|start| is_there(start, probe))
+            || probe.look(path) != Presence::Missing
         {
             return None;
         }
     }
-    paths.into_iter().next()
+    Some(paths)
 }
 
 /// The program at the start of the line, the rest, and whether it has quotes. Without them it ends at the first `.exe`.
@@ -88,7 +115,7 @@ fn is_rundll32(program: &str) -> bool {
 }
 
 /// The library `rundll32` would load: up to the comma before the name of the function.
-fn missing_library(rest: &str, probe: &dyn Probe) -> Option<String> {
+fn missing_library(rest: &str, probe: &dyn Probe) -> Option<Missing> {
     let rest = rest.trim_start();
     let library = match rest.strip_prefix('"') {
         Some(quoted) => quoted.split_once('"')?.0,
@@ -195,7 +222,7 @@ impl Probe for Fake {
         if has(&self.unknown) {
             Presence::Unknown
         } else if has(&self.here) {
-            Presence::Here
+            if path.contains('.') { Presence::Here } else { Presence::Folder }
         } else {
             Presence::Missing
         }
@@ -218,10 +245,13 @@ pub fn fake() -> Fake {
         here: vec![
             r"C:\Program Files\Here Tool\tool.exe",
             r"C:\Program Files\Old.exe",
+            r"C:\Program Files",
             r"C:\Program Files (x86)\Narrow\app.exe",
             r"C:\Here",
             r"C:\Here\app.exe",
             r"C:\Here\lib.dll",
+            r"C:\Tools\a.exe b\c.exe",
+            r"C:\Tools\php.exe",
         ],
         unknown: vec![r"C:\Locked\app.exe"],
     }
@@ -232,11 +262,11 @@ mod tests {
     use super::*;
 
     fn program(line: &str) -> Option<String> {
-        missing_program(line, &fake())
+        missing_program(line, &fake()).map(|gone| gone[0].clone())
     }
 
     fn path(text: &str) -> Option<String> {
-        missing_path(text, &fake())
+        missing_path(text, &fake()).map(|gone| gone[0].clone())
     }
 
     #[test]
@@ -283,7 +313,30 @@ mod tests {
     fn without_quotes_no_shorter_program_may_be_there() {
         assert_eq!(program(r"C:\Program Files\Old App\app.exe"), None, r"C:\Program Files\Old.exe runs");
         assert!(program(r"C:\Program Files\Gone App\app.exe -k").is_some());
+        assert!(program(r"C:\Program Files (x86)\Gone\app.exe").is_some(), r"C:\Program Files is a folder");
         assert!(program(r#""C:\Program Files\Old App\app.exe""#).is_some(), "with quotes it is clear");
+    }
+
+    #[test]
+    fn without_quotes_no_longer_program_may_be_there_either() {
+        assert_eq!(program(r"C:\Tools\a.exe b\c.exe"), None);
+        assert_eq!(program(r"C:\Tools\a.exe b\c.exe -x"), None);
+        assert_eq!(program(r"C:\Tools\a.exe b\c"), None, "Windows adds the .exe itself");
+        assert!(program(r#"C:\Tools\a.exe b\d.exe "%1""#).is_some());
+        assert!(program(r#""C:\Tools\a.exe" b\c.exe"#).is_some(), "with quotes it is clear");
+    }
+
+    #[test]
+    fn a_file_without_an_ending_is_not_clear() {
+        let file = |text| missing_file(text, &fake()).is_some();
+        assert!(!file(r"C:\Tools\php") && !file(r"C:\Old.App\php") && file(r"C:\Tools\perl.exe"));
+    }
+
+    /// Both have to be missing still when the entry goes.
+    #[test]
+    fn a_variable_with_two_meanings_names_two_places() {
+        let gone = missing_program(r"%ProgramFiles%\Gone\app.exe", &fake()).unwrap();
+        assert_eq!(gone, [r"C:\Program Files\Gone\app.exe", r"C:\Program Files (x86)\Gone\app.exe"]);
     }
 
     #[test]
