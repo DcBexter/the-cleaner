@@ -385,7 +385,7 @@ mod tests {
     /// search would find it any more.
     #[test]
     fn a_suggestion_goes_together_with_the_commands_of_its_type() {
-        let root = format!(r"HKCU\Software\The Cleaner Test\{}\Classes", crate::journal::new_run());
+        let root = format!(r"HKCU\Software\The Cleaner Test\type {}\Classes", crate::journal::new_run());
         let set = |key: &str, name: &str, text: &str| {
             let data = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
             registry::set_value(&format!(r"{root}\{key}"), name, &RegData { kind: 1, data }).unwrap();

@@ -718,7 +718,7 @@ mod tests {
             return;
         }
         let _shared = crate::journal::REAL.read();
-        let name = format!("The Cleaner Test {}", crate::journal::new_run());
+        let name = format!("The Cleaner Test helper {}", crate::journal::new_run());
         let mut task = vec!["/Create", "/TN", &name, "/TR", "cmd.exe /c exit", "/SC", "ONCE", "/ST", "00:00", "/F"];
         task.extend(["/RU", "SYSTEM"]);
         assert!(tool("schtasks.exe", &task).success());

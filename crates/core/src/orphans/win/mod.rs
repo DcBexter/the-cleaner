@@ -530,7 +530,7 @@ mod tests {
     fn an_entry_that_changed_since_the_search_stays() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("app.exe");
-        let branch = format!(r"HKCU\Software\The Cleaner Test\{}", crate::journal::new_run());
+        let branch = format!(r"HKCU\Software\The Cleaner Test\entry {}", crate::journal::new_run());
         let class = format!(r"{branch}\class");
         plant(&class, "", "old.dll");
         plant(&branch, "Tool", "app.exe");

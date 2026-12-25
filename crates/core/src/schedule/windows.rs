@@ -198,7 +198,7 @@ mod tests {
         if std::env::var_os("CLEANER_SYSTEM_TESTS").is_none() {
             return;
         }
-        let name = format!("The Cleaner Test {}", crate::journal::new_run());
+        let name = format!("The Cleaner Test schedule {}", crate::journal::new_run());
         assert_eq!(current_of(&name), None);
         for every in [Every::Week, Every::Month] {
             set_to(&name, Path::new(PROGRAM), every).unwrap();
