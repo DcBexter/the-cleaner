@@ -2,15 +2,15 @@
 
 use super::parts::{self, ROW};
 use super::say::{amount, bytes, clean_up, get, many, number, t};
-use super::work::{Found, Stream};
+use super::work::{Found, Freed, Stream};
 use super::{Act, Env};
 use cleaner_core::finding::{Area, Finding, Report, Risk, WayBack};
 use cleaner_core::settings::Settings;
 use cleaner_core::text::Text;
 use eframe::egui::{self, Rect, Response, Ui, pos2, vec2};
 use egui::accesskit::Role;
-use rust_bausteine::look::{self, bold, icon, pal, step};
-use std::collections::{HashMap, HashSet};
+use rust_bausteine::look::{self, Pal, bold, icon, pal, step};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 pub struct Line {
@@ -57,7 +57,7 @@ impl Group {
             Self::Open => t("Beim letzten Aufräumen ging es nicht", "Did not work at the last cleaning"),
             Self::Safe => t("Entsteht von selbst neu oder fehlt niemandem", "Comes back by itself or nobody misses it"),
             Self::Costs => {
-                t("Muss danach neu geladen oder gebaut werden", "Has to be loaded or built again afterwards")
+                t("Kostet danach Zeit oder fehlt Ihnen vielleicht", "Takes time afterwards or you may miss it")
             }
             Self::Touchy => {
                 t("Kann Eigenes enthalten, bitte einzeln ansehen", "May be your own, please look at each one")
@@ -97,6 +97,8 @@ struct Sum {
 pub struct Chosen {
     pub count: u64,
     pub bytes: u64,
+    /// The part of `bytes` that is safe and reviewed
+    safe: u64,
     pub admin: bool,
     pub traces: u64,
     /// Something in it costs something or is touchy, so there is a question first.
@@ -105,14 +107,25 @@ pub struct Chosen {
 
 /// What the last cleaning came to.
 struct Outcome {
-    bytes: u64,
+    freed: Freed,
     done: u64,
     open: u64,
+}
+
+/// How the last search ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// Everything was looked at.
+    Whole,
+    Stopped,
+    Crashed,
 }
 
 pub struct View {
     pub lines: Vec<Line>,
     scan: Option<Stream<Found>>,
+    /// Only counts while no search runs.
+    end: End,
     shown: Vec<Row>,
     /// `shown` and the sums have to be made again.
     stale: bool,
@@ -128,6 +141,8 @@ pub struct View {
     areas: HashMap<Area, u64>,
     pub chosen: Chosen,
     outcome: Option<Outcome>,
+    /// Why findings stayed open at the last cleaning, until the search after it finds them again
+    reasons: HashMap<String, Text>,
 }
 
 impl View {
@@ -135,6 +150,7 @@ impl View {
         Self {
             lines: Vec::new(),
             scan: None,
+            end: End::Whole,
             shown: Vec::new(),
             stale: true,
             sorted: false,
@@ -147,14 +163,22 @@ impl View {
             areas: HashMap::new(),
             chosen: Chosen::default(),
             outcome: None,
+            reasons: HashMap::new(),
         }
     }
 
-    /// Forgets everything and takes what this search brings.
-    pub fn begin(&mut self, scan: Stream<Found>) {
-        self.lines.clear();
+    /// Forgets everything and takes what this search brings. `after_work`: nobody asked for it, it makes up for one
+    /// that had to stop. Then the result of the cleaning stays in sight.
+    pub fn begin(&mut self, scan: Stream<Found>, after_work: bool) {
+        let old = std::mem::take(&mut self.lines);
+        self.reasons.clear();
+        if after_work {
+            self.reasons.extend(old.into_iter().filter_map(|line| Some((line.finding.id, line.open?))));
+        } else {
+            self.outcome = None;
+        }
         self.scan = Some(scan);
-        (self.stale, self.sorted, self.current, self.outcome) = (true, false, None, None);
+        (self.stale, self.sorted, self.current) = (true, false, None);
     }
 
     pub fn searching(&self) -> bool {
@@ -163,8 +187,9 @@ impl View {
 
     /// Ends the search. What was found stays.
     pub fn stop(&mut self) {
-        self.scan = None;
-        self.stale = true;
+        if self.scan.take().is_some() {
+            (self.end, self.stale) = (End::Stopped, true);
+        }
     }
 
     /// Takes in what the search has found. True when it has just ended.
@@ -173,10 +198,11 @@ impl View {
         let (new, end) = scan.take();
         self.stale |= !new.is_empty() || end;
         self.lines.extend(new.into_iter().map(|(finding, running)| {
-            let ticked = settings.ticked(&finding);
-            Line { finding, ticked, running: running.as_deref().map(capital), open: None }
+            let (ticked, open) = (settings.ticked(&finding), self.reasons.remove(&finding.id));
+            Line { finding, ticked, running: running.as_deref().map(capital), open }
         }));
         if end {
+            self.end = if scan.whole() { End::Whole } else { End::Crashed };
             self.scan = None;
         }
         end
@@ -188,7 +214,7 @@ impl View {
     }
 
     /// After a cleaning: what is gone leaves the list, what stayed says why.
-    pub fn cleaned(&mut self, report: &Report, gone: &[String]) {
+    pub fn cleaned(&mut self, report: &Report, gone: &[String], freed_all: Freed) {
         let open: HashMap<&str, &Text> = report.open.iter().map(|open| (&*open.id, &open.why)).collect();
         let freed: HashMap<&str, u64> = report.done.iter().map(|done| (&*done.id, done.bytes)).collect();
         let gone: HashSet<&str> = gone.iter().map(String::as_str).collect();
@@ -201,10 +227,22 @@ impl View {
             }
             !gone.contains(id)
         });
-        self.outcome =
-            Some(Outcome { bytes: freed.values().sum(), done: gone.len() as u64, open: report.open.len() as u64 });
+        self.outcome = Some(Outcome { freed: freed_all, done: gone.len() as u64, open: report.open.len() as u64 });
         self.folded.remove(&Group::Open);
         (self.current, self.stale) = (None, true);
+    }
+
+    /// Nobody wants to see this finding again, or this part of one.
+    pub fn ignore(&mut self, id: &str) {
+        let has = |line: &Line| line.finding.parts.iter().any(|part| part.id == id);
+        let Some(line) = self.lines.iter_mut().find(|line| has(line)) else { return self.forget(id) };
+        match line.finding.clone().without(&BTreeSet::from([id.to_owned()])) {
+            Some(rest) => (line.finding, self.stale) = (rest, true),
+            None => {
+                let whole = line.finding.id.clone();
+                self.forget(&whole);
+            }
+        }
     }
 
     pub fn forget(&mut self, id: &str) {
@@ -274,6 +312,7 @@ impl View {
             if line.ticked {
                 chosen.count += 1;
                 chosen.bytes += finding.bytes;
+                chosen.safe += if finding.risk == Risk::Safe && !finding.fresh { finding.bytes } else { 0 };
                 chosen.admin |= finding.admin;
                 chosen.traces += u64::from(finding.area == Area::Traces);
                 chosen.ask |= finding.risk != Risk::Safe;
@@ -319,7 +358,7 @@ impl View {
         let frame = super::padded(ui, step::L, step::M);
         egui::Panel::top("clean head").frame(frame).show(ui, |ui| self.head(ui, env, acts));
         if self.lines.is_empty() {
-            return self.nothing(ui);
+            return self.nothing(ui, acts);
         }
         super::detail(ui, "clean detail", 178.0, |ui| self.explanation(ui, env, acts));
         super::body(ui, |ui| {
@@ -329,50 +368,83 @@ impl View {
         });
     }
 
-    fn nothing(&self, ui: &mut Ui) {
+    fn nothing(&self, ui: &mut Ui, acts: &mut Vec<Act>) {
         egui::CentralPanel::default().show(ui, |ui| {
-            if self.searching() {
-                return;
+            let p = pal(ui);
+            let below = t("Es gibt nichts, was sich zu löschen lohnt.", "There is nothing worth deleting.");
+            match self.unfinished() {
+                _ if self.searching() => {}
+                None => {
+                    let head = t("Hier ist alles aufgeräumt", "Everything is tidy here");
+                    parts::empty(ui, icon::CHECK_CIRCLE, p.good, head, below);
+                }
+                Some(why) => {
+                    let below = t("Bis dahin wurde nichts gefunden.", "Nothing was found until then.");
+                    parts::empty(ui, icon::PAUSE_CIRCLE, p.weak, why, below);
+                    ui.vertical_centered(|ui| go_on(ui, acts));
+                }
             }
-            let good = pal(ui).good;
-            parts::empty(
-                ui,
-                icon::CHECK_CIRCLE,
-                good,
-                t("Hier ist alles aufgeräumt", "Everything is tidy here"),
-                t("Es gibt nichts, was sich zu löschen lohnt.", "There is nothing worth deleting."),
-            );
         });
+    }
+
+    /// Why there may be more than what is in the list
+    fn unfinished(&self) -> Option<&'static str> {
+        match self.end {
+            _ if self.searching() => None,
+            End::Whole => None,
+            End::Stopped => Some(t("Suche angehalten", "Search stopped")),
+            End::Crashed => Some(t("Die Suche ist abgebrochen", "The search broke off")),
+        }
     }
 
     /// In five seconds: how much can go without a worry, what else there is, and the button.
     fn head(&mut self, ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
-        let safe =
-            self.lines.iter().filter(|line| line.finding.risk == Risk::Safe).map(|line| line.finding.bytes).sum();
+        // a rule nobody has reviewed yet promises nothing
+        let is_safe = |line: &&Line| line.finding.risk == Risk::Safe && !line.finding.fresh;
+        let safe = self.lines.iter().filter(is_safe).map(|line| line.finding.bytes).sum();
         ui.horizontal(|ui| {
             ui.set_min_height(78.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 let right = egui::Layout::top_down(egui::Align::Max);
-                ui.allocate_ui_with_layout(vec2(280.0, 78.0), right, |ui| self.button(ui, env, acts));
+                ui.allocate_ui_with_layout(vec2(280.0, 78.0), right, |ui| self.button(ui, env, safe, acts));
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     if let Some((freed, finished, of)) = env.cleaning {
                         ui.label(parts::title(t("Räumt auf …", "Cleaning up …"), 26.0));
                         let text = format!(
                             "{} {} · {} {} {}",
                             bytes(freed),
-                            t("sind schon frei", "are free already"),
+                            t("sind schon erledigt", "are done already"),
                             number(finished),
                             t("von", "of"),
                             number(of)
                         );
                         ui.label(parts::weak(ui, text));
                     } else if let Some(outcome) = &self.outcome {
-                        outcome.show(ui);
+                        outcome.show(ui, acts);
+                        if !self.lines.is_empty() {
+                            self.stopped(ui, acts);
+                        }
                     } else if self.lines.is_empty() && self.searching() {
                         ui.label(parts::title(t("Suche läuft …", "Searching …"), 26.0));
                         let text =
                             t("Die ersten Funde erscheinen gleich.", "The first findings will be here in a moment.");
                         ui.label(parts::weak(ui, text));
+                    } else if self.lines.is_empty() {
+                        // the middle of the window says the rest
+                        ui.label(parts::title(
+                            if self.unfinished().is_some() {
+                                t("Noch nichts gefunden", "Nothing found yet")
+                            } else {
+                                t("Nichts zu tun", "Nothing to do")
+                            },
+                            26.0,
+                        ));
+                    } else if self.searching() || self.unfinished().is_some() {
+                        let (de, en) = ("Bisher können {} gefahrlos weg", "So far {} can go without a worry");
+                        ui.label(parts::title(t(de, en).replace("{}", &bytes(safe)), 26.0));
+                        if !self.stopped(ui, acts) {
+                            self.shares(ui, safe);
+                        }
                     } else {
                         let text = format!("{} {}", bytes(safe), t("können gefahrlos weg", "can go without a worry"));
                         ui.label(parts::title(text, 26.0));
@@ -381,6 +453,16 @@ impl View {
                 });
             });
         });
+    }
+
+    /// Says so when the search did not get to its end.
+    fn stopped(&self, ui: &mut Ui, acts: &mut Vec<Act>) -> bool {
+        let Some(why) = self.unfinished() else { return false };
+        let text = format!("{why}, {}", t("es kann noch mehr geben.", "there may be more."));
+        let warn = pal(ui).warn;
+        parts::marked(ui, icon::WARNING_CIRCLE, &text, warn);
+        go_on(ui, acts);
+        true
     }
 
     /// A bar with the three kinds of risk and what each one adds up to.
@@ -414,7 +496,7 @@ impl View {
         });
     }
 
-    fn button(&self, ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
+    fn button(&self, ui: &mut Ui, env: &Env, safe: u64, acts: &mut Vec<Act>) {
         if env.cleaning.is_some() {
             ui.horizontal(|ui| {
                 if look::button(ui, t("Abbrechen", "Cancel")).clicked() {
@@ -453,6 +535,10 @@ impl View {
             let text = t("Spuren lassen sich nicht zurückholen", "Traces cannot be brought back");
             let warn = pal(ui).warn;
             parts::marked(ui, icon::WARNING, text, warn);
+        } else if chosen.count > 0 && chosen.safe < safe {
+            // otherwise nobody knows why the button names less than the large line beside it
+            let text = t("Sicheres ist nicht dabei", "of safe things are left out");
+            ui.label(parts::weak(ui, format!("{} {text}", bytes(safe - chosen.safe))));
         }
     }
 
@@ -489,16 +575,19 @@ impl View {
 
     fn list(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         self.refresh();
+        if self.shown.is_empty() {
+            return self.no_match(ui);
+        }
         let (at, reveal) = (self.current_at(), std::mem::take(&mut self.reveal));
         let (mut toggle, mut fold) = (None, None);
-        let did = parts::list(ui, "clean", self.shown.len(), at, reveal, |ui, at, rect, r| match self.shown[at] {
-            Row::Head(group) => match self.head_row(ui, rect, r, group) {
+        let did = parts::list(ui, "clean", self.shown.len(), at, reveal, |ui, at, rect, r, p| match self.shown[at] {
+            Row::Head(group) => match self.head_row(ui, rect, r, p, group) {
                 HeadDid::Tick => toggle = Some(Row::Head(group)),
                 HeadDid::Fold => fold = Some(group),
                 HeadDid::Nothing => {}
             },
             Row::Line(line) => {
-                if self.line_row(ui, rect, r, &self.lines[line]) {
+                if self.line_row(ui, rect, r, p, &self.lines[line]) {
                     toggle = Some(Row::Line(line));
                 }
             }
@@ -538,6 +627,23 @@ impl View {
         }
     }
 
+    /// Search and filter leave nothing over.
+    fn no_match(&mut self, ui: &mut Ui) {
+        let (head, below) = if self.searching() {
+            (t("Noch nichts dabei", "Nothing here yet"), t("Die Suche läuft noch.", "The search is still going on."))
+        } else {
+            (t("Nichts gefunden", "Nothing found"), t("Es gibt keinen passenden Fund.", "No finding fits."))
+        };
+        let weak = pal(ui).weak;
+        parts::empty(ui, icon::MAGNIFYING_GLASS, weak, head, below);
+        ui.vertical_centered(|ui| {
+            if ui.link(t("Alles zeigen", "Show everything")).clicked() {
+                self.query.clear();
+                (self.filter, self.stale) = (None, true);
+            }
+        });
+    }
+
     fn set_ticks(&mut self, lines: &[usize], on: bool, acts: &mut Vec<Act>) {
         let mut own = Vec::new();
         for &at in lines {
@@ -552,8 +658,7 @@ impl View {
         acts.push(Act::Ticks(own));
     }
 
-    fn head_row(&self, ui: &Ui, rect: Rect, r: &Response, group: Group) -> HeadDid {
-        let p = pal(ui);
+    fn head_row(&self, ui: &Ui, rect: Rect, r: &Response, p: &Pal, group: Group) -> HeadDid {
         let sum = self.groups.get(&group).copied().unwrap_or_default();
         let open = !self.folded.contains(&group) || !self.query.trim().is_empty();
         let findings = many(sum.count, t("Fund", "finding"), t("Funde", "findings"));
@@ -599,8 +704,7 @@ impl View {
     }
 
     /// Paints a finding. True when its box was clicked.
-    fn line_row(&self, ui: &Ui, rect: Rect, r: &Response, line: &Line) -> bool {
-        let p = pal(ui);
+    fn line_row(&self, ui: &Ui, rect: Rect, r: &Response, p: &Pal, line: &Line) -> bool {
         let finding = &line.finding;
         let (name, what) = (get(&finding.title), get(&finding.what));
         let size = amount(finding.bytes, finding.count);
@@ -640,38 +744,39 @@ impl View {
                 "Eine Zeile anklicken, dann steht hier, was dahintersteckt und was danach anders ist.",
                 "Click a row to read here what is behind it and what is different afterwards.",
             );
-            ui.label(parts::weak(ui, text));
-            ui.take_available_space();
+            if !self.shown.is_empty() {
+                ui.label(parts::weak(ui, text));
+            }
             return;
         };
         let finding = &line.finding;
-        super::footer(ui, "clean buttons", |ui| {
+        parts::headline(ui, get(&finding.title), |ui| {
+            if look::button(ui, t("Nicht mehr vorschlagen", "Do not suggest again")).clicked() {
+                acts.push(Act::Ignore(finding.id.clone(), get(&finding.title).to_owned()));
+            }
             let place = place(finding);
             ui.add_enabled_ui(place.is_some() && !env.demo, |ui| {
                 if look::button(ui, t("Ordner öffnen", "Open folder")).clicked() {
                     acts.extend(place.map(Act::Folder));
                 }
             });
-            if look::button(ui, t("Nicht mehr vorschlagen", "Do not suggest again")).clicked() {
-                acts.push(Act::Ignore(finding.id.clone(), get(&finding.title).to_owned()));
-            }
         });
         let half = (ui.available_width() * 0.54).floor();
         ui.horizontal_top(|ui| {
             ui.allocate_ui(vec2(half, ui.available_height()), |ui| {
                 ui.set_min_width(half);
-                ui.vertical(|ui| {
-                    ui.add(egui::Label::new(parts::title(get(&finding.title), 15.0)).truncate());
-                    let area = egui::ScrollArea::vertical()
-                        .id_salt("facts")
-                        .min_scrolled_height(0.0)
-                        .auto_shrink([false, false]);
-                    area.show(ui, |ui| facts(ui, line));
-                });
+                ui.vertical(|ui| parts::reading(ui, "facts", |ui| facts(ui, line)));
             });
             ui.add_space(step::L);
-            ui.vertical(|ui| examples(ui, finding));
+            ui.vertical(|ui| examples(ui, finding, acts));
         });
+    }
+}
+
+/// The way on from a search that did not get to its end.
+fn go_on(ui: &mut Ui, acts: &mut Vec<Act>) {
+    if ui.link(t("Weiter suchen", "Go on searching")).clicked() {
+        acts.push(Act::Search);
     }
 }
 
@@ -682,28 +787,32 @@ enum HeadDid {
 }
 
 impl Outcome {
-    fn show(&self, ui: &mut Ui) {
+    fn show(&self, ui: &mut Ui, acts: &mut Vec<Act>) {
         let p = pal(ui);
-        let head = if self.bytes > 0 {
-            format!("{} {}", bytes(self.bytes), t("sind frei geworden", "are free now"))
-        } else if self.done > 0 {
-            many(self.done, t("Fund erledigt", "finding done"), t("Funde erledigt", "findings done"))
-        } else {
-            t("Nichts hat sich geändert", "Nothing has changed").to_owned()
-        };
+        let head = self.freed.head().unwrap_or_else(|| match self.done {
+            0 => t("Nichts hat sich geändert", "Nothing has changed").to_owned(),
+            done => many(done, t("Fund erledigt", "finding done"), t("Funde erledigt", "findings done")),
+        });
         ui.label(parts::title(head, 26.0));
-        if self.done > 0 {
+        if let Some(note) = self.freed.bin_note() {
+            ui.horizontal(|ui| {
+                ui.label(note);
+                if ui.link(t("Papierkorb öffnen", "Open the recycle bin")).clicked() {
+                    acts.push(Act::OpenBin);
+                }
+            });
+        } else if self.done > 0 {
             let text =
                 many(self.done, t("Fund ist weg.", "finding is gone."), t("Funde sind weg.", "findings are gone."));
             parts::marked(ui, icon::CHECK_CIRCLE, &text, p.good);
         }
         if self.open > 0 {
-            let blieb = many(
+            let open = many(
                 self.open,
                 t("Fund blieb offen", "finding stayed open"),
                 t("Funde blieben offen", "findings stayed open"),
             );
-            let text = format!("{blieb}, {}", t("die Gründe stehen in der Liste.", "the reasons are in the list."));
+            let text = format!("{open}, {}", t("die Gründe stehen in der Liste.", "the reasons are in the list."));
             parts::marked(ui, icon::WARNING_CIRCLE, &text, p.warn);
         }
     }
@@ -729,7 +838,6 @@ fn place(finding: &Finding) -> Option<PathBuf> {
 fn facts(ui: &mut Ui, line: &Line) {
     let finding = &line.finding;
     let p = pal(ui);
-    ui.spacing_mut().item_spacing.y = step::XS;
     if let Some(why) = &line.open {
         parts::marked(ui, icon::WARNING_CIRCLE, get(why), p.warn);
     } else if let Some(name) = &line.running {
@@ -769,8 +877,9 @@ pub fn way_back(finding: &Finding) -> &'static str {
     }
 }
 
-/// Where the largest parts of a finding are.
-fn examples(ui: &mut Ui, finding: &Finding) {
+/// Where the largest parts of a finding are. A single change can be left out for good, of files that would be a promise
+/// nobody can keep.
+fn examples(ui: &mut Ui, finding: &Finding, acts: &mut Vec<Act>) {
     let all = finding.parts.len() as u64;
     let head = if all < finding.count {
         format!("{}, {} {} {}", t("Wo", "Where"), number(all), t("von", "of"), number(finding.count))
@@ -778,10 +887,10 @@ fn examples(ui: &mut Ui, finding: &Finding) {
         t("Wo", "Where").to_owned()
     };
     ui.label(parts::weak(ui, head));
-    ui.add_space(step::XS);
     ui.spacing_mut().item_spacing.y = step::XS;
-    let p = pal(ui);
-    let high = 20.0;
+    let (p, apart) = (pal(ui), finding.is_apart() && all > 1);
+    let high = if apart { look::sizes(ui.ctx()).height } else { 20.0 };
+    parts::steady_bar(ui);
     let area = egui::ScrollArea::vertical().id_salt("where").min_scrolled_height(0.0).auto_shrink([false, false]);
     area.show_rows(ui, high, finding.parts.len(), |ui, range| {
         for part in &finding.parts[range] {
@@ -789,6 +898,13 @@ fn examples(ui: &mut Ui, finding: &Finding) {
                 ui.set_height(high);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(step::M);
+                    if apart {
+                        let name = format!("{} {}", t("Nicht mehr vorschlagen:", "Do not suggest again:"), part.name);
+                        if look::icon_button(ui, icon::EYE_SLASH, &name).clicked() {
+                            let name = format!("{}: {}", get(&finding.title), part.name);
+                            acts.push(Act::Ignore(part.id.clone(), name));
+                        }
+                    }
                     if part.bytes > 0 {
                         ui.label(parts::weak(ui, bytes(part.bytes)).size(12.5));
                     }

@@ -172,8 +172,10 @@ impl View {
             }
         }
         let mut on = set.update_rules;
-        let text =
-            t("Regeln selbst aktualisieren, höchstens einmal am Tag", "Update the rules by itself, at most once a day");
+        let text = t(
+            "Neue Regeln selbst von GitHub laden, höchstens einmal am Tag",
+            "Load new rules from GitHub by itself, at most once a day",
+        );
         if ui.checkbox(&mut on, text).changed() {
             acts.push(Act::Set(Box::new(move |settings| settings.update_rules = on)));
         }

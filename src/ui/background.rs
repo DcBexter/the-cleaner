@@ -141,9 +141,9 @@ impl View {
             ];
             parts::heads(ui, &heads);
             let mut toggle = None;
-            let did = parts::list(ui, "background", self.shown.len(), at, false, |ui, at, rect, r| {
+            let did = parts::list(ui, "background", self.shown.len(), at, false, |ui, at, rect, r, p| {
                 let item = &self.items[self.shown[at]];
-                if row(ui, rect, r, item, self.waiting.contains(&item.id), env.working) {
+                if row(ui, rect, r, p, item, self.waiting.contains(&item.id), env.working) {
                     toggle = Some(self.shown[at]);
                 }
             });
@@ -154,6 +154,7 @@ impl View {
                 toggle = self.items.iter().position(|item| Some(&item.id) == self.current.as_ref());
             }
             if let Some(at) = toggle.filter(|_| !env.working) {
+                self.current = Some(self.items[at].id.clone());
                 self.toggle(at, acts);
             }
         });
@@ -232,7 +233,16 @@ impl View {
         let (can, admin, waits) = (can_switch(item), item.admin, self.waiting.contains(&item.id));
         let (on, folder) = (item.on, item.path.clone());
         let mut toggle = false;
-        super::footer(ui, "background buttons", |ui| {
+        let p = pal(ui);
+        // the strip for the collected switches has the main button then
+        let plain = waits || !on || !self.waiting.is_empty();
+        parts::headline(ui, get(&item.title), |ui| {
+            ui.add_enabled_ui(folder.is_some() && !env.demo, |ui| {
+                if parts::button(ui, t("Ordner öffnen", "Open folder"), false).clicked() {
+                    // of a program, so its folder is wanted: `run::show` never starts a file
+                    acts.extend(folder.map(Act::Folder));
+                }
+            });
             if can {
                 let text = match (waits, on) {
                     (true, _) => t("Doch nicht", "Never mind"),
@@ -240,74 +250,54 @@ impl View {
                     (_, false) => t("Einschalten", "Switch on"),
                 };
                 ui.add_enabled_ui(!env.working, |ui| {
-                    toggle = if waits || !on {
-                        parts::button(ui, text, admin && !waits).clicked()
-                    } else {
-                        parts::main_button(ui, text, admin).clicked()
-                    };
+                    let button = if plain { parts::button } else { parts::main_button };
+                    toggle = button(ui, text, admin && !waits).clicked();
                 });
             }
-            ui.add_enabled_ui(folder.is_some() && !env.demo, |ui| {
-                if parts::button(ui, t("Ordner öffnen", "Open folder"), false).clicked() {
-                    // of a program, so its folder is wanted: `run::show` never starts a file
-                    acts.extend(folder.map(Act::Folder));
-                }
-            });
+            let (sign, name, color) = advice(item, p);
+            parts::marked(ui, sign, name, color);
         });
         if toggle {
             return self.toggle(at, acts);
         }
-        let p = pal(ui);
-        ui.horizontal(|ui| {
-            let (sign, name, color) = advice(item, p);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                parts::marked(ui, sign, name, color);
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(parts::title(get(&item.title), 15.0)).truncate());
-                });
-            });
-        });
-        egui::ScrollArea::vertical().id_salt("background").min_scrolled_height(0.0).auto_shrink([false, false]).show(
-            ui,
-            |ui| {
-                ui.spacing_mut().item_spacing.y = step::XS;
-                let what = item.what.as_ref().map(get).unwrap_or(t(
-                    "Dazu haben wir keine geprüfte Auskunft.",
-                    "We have no reviewed information about this.",
+        parts::reading(ui, "background", |ui| {
+            let what = item
+                .what
+                .as_ref()
+                .map(get)
+                .unwrap_or(t("Dazu haben wir keine geprüfte Auskunft.", "We have no reviewed information about this."));
+            parts::fact(ui, t("Was", "What"), what);
+            if let Some(locked) = &item.locked {
+                parts::fact(ui, t("Gesperrt", "Locked"), get(locked));
+            }
+            if let Some(why) = item.why.as_ref().filter(|why| Some(*why) != item.locked.as_ref()) {
+                parts::fact(ui, t("Warum", "Why"), get(why));
+            }
+            let mut uses = vec![state(item).to_owned()];
+            if item.running {
+                uses.push(format!(
+                    "{} {}",
+                    duration(item.cpu),
+                    t("Rechenzeit seit dem Start", "of processor time since it started")
                 ));
-                parts::fact(ui, t("Was", "What"), what);
-                if let Some(locked) = &item.locked {
-                    parts::fact(ui, t("Gesperrt", "Locked"), get(locked));
-                }
-                if let Some(why) = item.why.as_ref().filter(|why| Some(*why) != item.locked.as_ref()) {
-                    parts::fact(ui, t("Warum", "Why"), get(why));
-                }
-                let mut uses = vec![state(item).to_owned()];
-                if item.running {
-                    uses.push(format!(
-                        "{} {}",
-                        duration(item.cpu),
-                        t("Rechenzeit seit dem Start", "of processor time since it started")
-                    ));
-                    uses.push(format!("{} {}", bytes(item.memory), t("Speicher", "memory")));
-                }
-                parts::fact(ui, t("Jetzt", "Now"), &uses.join(" · "));
-                let path = item.path.as_ref().map(|path| path.display().to_string());
-                match (&item.publisher, path) {
-                    (None, None) => {}
-                    (Some(publisher), None) => parts::fact(ui, t("Woher", "From"), publisher),
-                    (publisher, Some(path)) => {
-                        if let Some(publisher) = publisher {
-                            parts::fact(ui, t("Woher", "From"), publisher);
-                        }
-                        parts::fact_with(ui, t("Datei", "File"), |ui| parts::path(ui, &path, p.text));
+                uses.push(format!("{} {}", bytes(item.memory), t("Speicher", "memory")));
+            }
+            parts::fact(ui, t("Jetzt", "Now"), &uses.join(" · "));
+            let path = item.path.as_ref().map(|path| path.display().to_string());
+            match (&item.publisher, path) {
+                (None, None) => {}
+                (Some(publisher), None) => parts::fact(ui, t("Woher", "From"), publisher),
+                (publisher, Some(path)) => {
+                    if let Some(publisher) = publisher {
+                        parts::fact(ui, t("Woher", "From"), publisher);
                     }
+                    parts::fact_with(ui, t("Datei", "File"), |ui| parts::path(ui, &path, p.text));
                 }
-                if let Some(source) = &item.source {
-                    parts::fact_with(ui, t("Quelle", "Source"), |ui| parts::source(ui, source));
-                }
-            },
-        );
+            }
+            if let Some(source) = &item.source {
+                parts::fact_with(ui, t("Quelle", "Source"), |ui| parts::source(ui, source));
+            }
+        });
     }
 }
 
@@ -366,8 +356,7 @@ impl Columns {
 }
 
 /// Paints an entry. True when its switch was clicked.
-fn row(ui: &Ui, rect: Rect, r: &Response, item: &Item, waits: bool, working: bool) -> bool {
-    let p = pal(ui);
+fn row(ui: &Ui, rect: Rect, r: &Response, p: &Pal, item: &Item, waits: bool, working: bool) -> bool {
     let name = get(&item.title);
     let (sign, advice, color) = advice(item, p);
     let on = item.on != waits;

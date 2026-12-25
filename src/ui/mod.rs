@@ -16,7 +16,7 @@ mod work;
 
 use crate::{PROGRAM, fetch};
 use cleaner_core::background::Item;
-use cleaner_core::finding::{Finding, Report};
+use cleaner_core::finding::{Finding, Report, WayBack};
 use cleaner_core::programs::Program;
 use cleaner_core::run::{self, Shown};
 use cleaner_core::settings::{Problem, Settings};
@@ -28,8 +28,8 @@ use say::{Clock, get, t};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
-use work::{Saver, Stream};
+use std::time::{Duration, Instant};
+use work::{About, Change, Freed, Saver, Stream};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -69,8 +69,6 @@ impl Tab {
     }
 }
 
-type Change = Box<dyn Fn(&mut Settings) + Send>;
-
 /// What somebody wants, from a view to [`App::act`].
 enum Act {
     Search,
@@ -79,10 +77,11 @@ enum Act {
     CancelJob,
     /// Own ticks to remember, `None` for back to ours
     Ticks(Vec<(String, Option<bool>)>),
-    /// ID and name
+    /// ID and name, of a finding or of one part of it
     Ignore(String, String),
     Suggest(String),
     Folder(PathBuf),
+    OpenBin,
     SystemSettings(&'static str),
     Go(Tab),
     Remove(Program),
@@ -90,12 +89,11 @@ enum Act {
     /// The card it belongs to, and what to do
     Fix(String, Box<Finding>),
     CheckSpeed,
-    Undo {
-        run: u64,
+    Undo(u64),
+    AskClear,
+    Clear {
         admin: bool,
     },
-    AskClear,
-    Clear,
     OpenLog,
     Set(Change),
     /// The kept sites: what was found so far does not know them, so the search starts again.
@@ -115,16 +113,35 @@ enum Doing {
     Fix(String),
     Remove(Program),
     Leftovers,
-    Switch,
-    Undo { run: u64, admin: bool },
+    /// The entries by ID, and whether they shall be on
+    Switch(HashMap<String, bool>),
+    Undo {
+        /// Files that were deleted in the same run stay away.
+        rest: bool,
+    },
+    Clear,
 }
 
 struct Job {
     stream: Stream<Report>,
     doing: Doing,
-    /// The names behind the IDs, for what stays open
-    names: HashMap<String, String>,
+    /// By ID. Nobody is ever shown an ID.
+    about: HashMap<String, About>,
 }
+
+/// What is going on, for the line at the bottom.
+struct Busy {
+    text: String,
+    /// How far it is
+    more: String,
+    /// It can be called off.
+    cancel: bool,
+}
+
+/// Work that is done sooner says nothing, a line that flashes up only distracts.
+const SOON: Duration = Duration::from_millis(250);
+/// After this somebody may think it hangs.
+const LONG: Duration = Duration::from_mins(10);
 
 /// What a view has to know besides its own data.
 struct Env<'a> {
@@ -185,18 +202,16 @@ pub struct App {
     /// How a program would be removed, being looked up
     asking: Option<(Program, Stream<Option<Finding>>)>,
     leftovers: Option<(String, Stream<Vec<Finding>>)>,
+    /// What went on in the last picture, and since when
+    busy: Option<(String, Instant)>,
+    /// A search has to wait until the work is done.
+    search_later: bool,
     /// New rules have come in after the search.
     new_rules: Option<String>,
     /// The window should close, as soon as the work is at a good point.
     closing: bool,
     frames: u32,
 }
-
-const UNREAD_HELP: (&str, &str) = (
-    "Meist hilft es, andere Programme zu schließen oder die Rechte der Datei zu prüfen und das Programm dann neu zu \
-    starten.",
-    "It mostly helps to close other programs or to check the rights of the file, and then to start the program again.",
-);
 
 /// What to say when the settings cannot be loaded.
 fn problem_text(problem: &Problem, file: &Path) -> String {
@@ -221,32 +236,25 @@ fn problem_text(problem: &Problem, file: &Path) -> String {
                 "The settings could not be read. The file stays as it is, and changes are only saved again once it can \
                 be read at start.",
             ),
-            t(UNREAD_HELP.0, UNREAD_HELP.1),
+            t(
+                "Meist hilft es, andere Programme zu schließen oder die Rechte der Datei zu prüfen und das Programm \
+                dann neu zu starten.",
+                "It mostly helps to close other programs or to check the rights of the file, and then to start the \
+                program again.",
+            ),
             file.display()
         ),
     }
 }
 
-/// What to say when the settings cannot be saved.
+/// What to say when a change of the settings did not get into the file.
 fn save_text(error: &std::io::Error, file: &Path) -> String {
-    // so `settings::save` refuses when the file could not be read at the start
-    if error.kind() == std::io::ErrorKind::Other {
-        return format!(
-            "{}\n{}\n{}",
-            t(
-                "Die Änderung wurde nicht gespeichert, weil sich die Einstellungen beim Start nicht lesen ließen.",
-                "The change was not saved, because the settings could not be read at the start.",
-            ),
-            t(UNREAD_HELP.0, UNREAD_HELP.1),
-            file.display()
-        );
-    }
     format!(
         "{}\n{}\n{error}",
         t(
-            "Die Einstellungen ließen sich nicht speichern. Ist auf dem Laufwerk noch Platz, und sind Ordner und Datei \
-            beschreibbar?",
-            "The settings could not be saved. Is there room on the drive, and may the folder and the file be written?",
+            "Die Änderung wurde nicht gespeichert. Ist auf dem Laufwerk noch Platz, und lässt sich die Datei lesen und \
+            schreiben?",
+            "The change was not saved. Is there room on the drive, and can the file be read and written?",
         ),
         file.display()
     )
@@ -257,12 +265,15 @@ impl App {
         look::set_up(ctx, look::Density::Normal);
         let logo = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
         let demo = start.demo;
+        // with sample data nothing is read and nothing is saved
+        let file = if demo { None } else { Settings::file() }.unwrap_or_default();
+        let settings = if file.as_os_str().is_empty() { Ok(Settings::default()) } else { Settings::load(&file) };
         let mut app = App {
             clock: if demo { Clock::demo() } else { Clock::system() },
             set: Settings::default(),
             look: Look::default(),
             saver: None,
-            file: Settings::file().unwrap_or_default(),
+            file,
             updater: Updater::new(PROGRAM),
             logo: ctx.load_texture("logo", logo, egui::TextureOptions::LINEAR),
             tab: Tab::Clean,
@@ -276,26 +287,26 @@ impl App {
             job: None,
             asking: None,
             leftovers: None,
+            busy: None,
+            search_later: false,
             new_rules: None,
             closing: false,
             frames: 0,
             start,
         };
-        if !demo {
-            let loaded =
-                if app.file.as_os_str().is_empty() { Ok(Settings::default()) } else { Settings::load(&app.file) };
-            match loaded {
-                Ok(settings) => {
-                    app.look = settings.extra();
-                    app.set = settings;
+        match settings {
+            Ok(settings) => {
+                app.look = settings.extra();
+                app.set = settings;
+                if !demo {
                     app.updater.start(ctx, &app.look.update);
                 }
-                // Without `start`: perhaps the file says not to look for updates.
-                Err(problem) => app.dialog = Some(Note::plain(Tab::Settings.name(), problem_text(&problem, &app.file))),
             }
-            if !app.file.as_os_str().is_empty() {
-                app.saver = Some(Saver::new(ctx, app.file.clone()));
-            }
+            // Without `start`: perhaps the file says not to look for updates.
+            Err(problem) => app.dialog = Some(Note::plain(Tab::Settings.name(), problem_text(&problem, &app.file))),
+        }
+        if !app.file.as_os_str().is_empty() {
+            app.saver = Some(Saver::new(ctx, app.file.clone()));
         }
         if !app.start.language.is_empty() {
             app.look.language.clone_from(&app.start.language);
@@ -304,7 +315,7 @@ impl App {
             app.look.theme = if app.start.dark { "dark" } else { "light" }.to_owned();
         }
         app.apply_look(ctx);
-        // it takes a moment, so it runs already while the window opens
+        // Not any earlier, although it needs no window: beside it the graphics driver takes twice as long to open one.
         app.search(ctx);
         app
     }
@@ -318,9 +329,15 @@ impl App {
         });
     }
 
+    /// Starts from the beginning. A folder cannot be measured and deleted at the same time, so work comes first.
     fn search(&mut self, ctx: &egui::Context) {
+        if self.job.is_some() {
+            self.search_later = true;
+            return;
+        }
         self.new_rules = None;
-        self.clean.begin(work::search(ctx, self.start.demo, self.set.wanted()));
+        let after_work = std::mem::take(&mut self.search_later);
+        self.clean.begin(work::search(ctx, self.start.demo, self.set.wanted()), after_work);
     }
 
     /// Changes the settings here and in the file.
@@ -354,12 +371,12 @@ impl App {
     fn again(&mut self, ctx: &egui::Context) {
         let demo = self.start.demo;
         match self.tab {
-            Tab::Clean if self.job.is_none() => self.search(ctx),
+            Tab::Clean => self.search(ctx),
             Tab::Programs => self.programs.begin(work::installed(ctx, demo)),
             Tab::Background => self.background.begin(work::background(ctx, demo)),
             Tab::Speed => self.speed.begin(work::speed(ctx, demo)),
             Tab::History => self.history.begin(work::runs(ctx, demo)),
-            Tab::Clean | Tab::Settings => {}
+            Tab::Settings => {}
         }
     }
 
@@ -404,7 +421,7 @@ impl App {
             self.dialog = Some(if found.is_empty() {
                 let text =
                     t("Es ist entfernt und hat nichts hinterlassen.", "It is removed and has left nothing behind.");
-                Note::good(name, text)
+                Note::good(name, text, None)
             } else {
                 Dialog::Ask(Ask::leftovers(name, found))
             });
@@ -418,9 +435,11 @@ impl App {
             self.finished(ctx, job, report);
             if self.closing {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if self.search_later {
+                self.search(ctx);
             }
         }
-        if self.job.is_some() {
+        if self.job.is_some() || self.asking.is_some() || self.leftovers.is_some() {
             // how far it is says nobody aloud
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -449,18 +468,17 @@ impl App {
         };
         // What nobody says a word about was already as wanted, so it counts as done.
         let open = |id: &String| report.open.iter().any(|open| open.id == *id);
-        let gone: Vec<String> = job.names.keys().filter(|id| !open(id)).cloned().collect();
-        let why: Vec<(String, String)> = report
-            .open
-            .iter()
-            .map(|open| (job.names.get(&open.id).unwrap_or(&open.id).clone(), get(&open.why).to_owned()))
-            .collect();
+        let gone: Vec<String> = job.about.keys().filter(|id| !open(id)).cloned().collect();
+        let name = |id: &str| job.about.get(id).map_or(t("Eine Änderung", "A change"), |about| &about.name).to_owned();
+        let why: Vec<(String, String)> =
+            report.open.iter().map(|open| (name(&open.id), get(&open.why).to_owned())).collect();
+        let freed = Freed::of(&report, &job.about);
         if self.history.asked() || self.tab == Tab::History {
             self.history.begin(work::runs(ctx, demo));
         }
         match job.doing {
-            Doing::Clean => return self.clean.cleaned(&report, &gone),
-            Doing::Switch => self.background.switched(&gone),
+            Doing::Clean => return self.clean.cleaned(&report, &gone, freed),
+            Doing::Switch(_) => self.background.switched(&gone),
             Doing::Fix(card) if why.is_empty() => {
                 self.speed.forget(&card);
                 gone.iter().for_each(|id| self.clean.forget(id));
@@ -470,33 +488,50 @@ impl App {
                 self.leftovers = Some((program.title.clone(), work::leftovers(ctx, demo, program)));
             }
             Doing::Leftovers if why.is_empty() => {
-                let size = report.done.iter().map(|done| done.bytes).sum();
-                let text = format!("{} {}", say::bytes(size), t("sind frei geworden.", "are free now."));
-                self.dialog = Some(Note::good(t("Reste entfernt", "Leftovers removed"), text));
+                let size = freed.head().unwrap_or_else(|| t("Alles ist weg", "Everything is gone").to_owned());
+                let text = format!("{size}. {}", freed.bin_note().unwrap_or_default());
+                let bin = (freed.bin > 0).then(|| (t("Papierkorb öffnen", "Open the recycle bin"), Act::OpenBin));
+                self.dialog = Some(Note::good(t("Reste entfernt", "Leftovers removed"), text.trim_end(), bin));
             }
-            Doing::Undo { .. } if why.is_empty() => {
-                let count = report.done.iter().map(|done| done.count).sum();
-                let changes = say::many(count, t("Änderung", "change"), t("Änderungen", "changes"));
-                let text = format!("{changes} {}", t("zurückgeholt.", "undone."));
-                self.dialog = Some(Note::good(t("Alles ist wie vorher", "Everything is as before"), text));
-                // what was found since then may be wrong now
-                self.background.begin(work::background(ctx, demo));
-                self.search(ctx);
-            }
-            Doing::Undo { run, admin } => {
-                let mut note =
-                    Note::open(t("Nicht alles ließ sich zurückholen", "Not everything could be undone"), why);
-                if !admin && !cleaner_core::context::is_elevated() {
-                    let text = t("Mit Adminrechten versuchen", "Try with administrator rights");
-                    note.again = Some((text, Act::Undo { run, admin: true }));
+            Doing::Undo { rest } => {
+                if why.is_empty() {
+                    let count = report.done.iter().map(|done| done.count).sum();
+                    let head = say::many(
+                        count,
+                        t("Änderung zurückgeholt", "change undone"),
+                        t("Änderungen zurückgeholt", "changes undone"),
+                    );
+                    let mut names: Vec<String> = report.done.iter().map(|done| name(&done.id)).collect();
+                    names.sort();
+                    names.dedup();
+                    let mut text = names.join(", ");
+                    if rest {
+                        text += t(
+                            "\nGelöschte Dateien aus diesem Lauf kommen damit nicht zurück.",
+                            "\nFiles that were deleted in this run do not come back with it.",
+                        );
+                    }
+                    self.dialog = Some(Note::good(&head, text, None));
+                } else {
+                    let head = t("Nicht alles ließ sich zurückholen", "Not everything could be undone");
+                    self.dialog = Some(Note::open(head, why));
                 }
-                self.dialog = Some(Dialog::Note(note));
+                if !report.done.is_empty() {
+                    // what was found since then may be wrong now
+                    self.background.begin(work::background(ctx, demo));
+                    self.search(ctx);
+                }
+                return;
+            }
+            Doing::Clear if !why.is_empty() => {
+                let head = t("Der Verlauf ist nicht ganz leer", "The history is not quite empty");
+                self.dialog = Some(Note::open(head, why));
                 return;
             }
             _ => {}
         }
         if !why.is_empty() {
-            self.dialog = Some(Dialog::Note(Note::open(t("Das blieb offen", "This stayed open"), why)));
+            self.dialog = Some(Note::open(t("Das blieb offen", "This stayed open"), why));
         }
     }
 
@@ -519,6 +554,7 @@ impl App {
                 if let Some(job) = &self.job {
                     job.stream.progress.cancel();
                 }
+                (self.asking, self.leftovers) = (None, None);
             }
             Act::Ticks(ticks) => self.change(Box::new(move |settings| {
                 for (id, own) in &ticks {
@@ -529,7 +565,7 @@ impl App {
                 }
             })),
             Act::Ignore(id, name) => {
-                self.clean.forget(&id);
+                self.clean.ignore(&id);
                 self.look.hidden.insert(id.clone(), name);
                 self.save_look();
                 self.change(Box::new(move |settings| _ = settings.ignored.insert(id.clone())));
@@ -541,6 +577,7 @@ impl App {
                 self.search(ctx);
             }
             Act::Folder(path) => self.show_outside(Shown::Folder(&path), &path.display().to_string()),
+            Act::OpenBin => self.show_outside(Shown::Bin, t("Papierkorb", "Recycle bin")),
             Act::SystemSettings(page) => self.show_outside(Shown::Settings(page), page),
             Act::OpenLog => {
                 if let Some(dir) = work::journal_dir() {
@@ -558,23 +595,36 @@ impl App {
             Act::Switch(items) => {
                 let switch = if demo { cleaner_core::demo::switch } else { cleaner_core::background::switch };
                 let findings: Vec<Finding> = items.iter().filter_map(|item| switch(item, !item.on)).collect();
-                self.begin(ctx, Doing::Switch, findings);
+                let to = items.into_iter().map(|item| (item.id, !item.on)).collect();
+                self.begin(ctx, Doing::Switch(to), findings);
             }
             Act::Fix(card, finding) => self.dialog = Some(Dialog::Ask(Ask::fix(card, *finding))),
             Act::CheckSpeed => self.speed.begin(work::speed(ctx, demo)),
-            Act::Undo { run, admin } => {
-                if self.job.is_none() {
-                    let stream = work::undo(ctx, demo, run, admin);
-                    self.job = Some(Job { stream, doing: Doing::Undo { run, admin }, names: HashMap::new() });
+            Act::Undo(id) => {
+                if let Some(run) = self.history.run_of(id).filter(|_| self.job.is_none()) {
+                    let about = |name: &str| About { name: name.to_owned(), back: WayBack::History };
+                    let entries = run.entries.iter().filter(|entry| !get(&entry.title).is_empty());
+                    let mut names: HashMap<_, _> =
+                        entries.map(|entry| (entry.finding.clone(), about(get(&entry.title)))).collect();
+                    // so the core calls the run as a whole
+                    names.insert(id.to_string(), about(&self.clock.moment(run.time)));
+                    let rest = run.entries.iter().any(|entry| entry.back != WayBack::History && entry.count > 0);
+                    let stream = work::undo(ctx, demo, id, run.admin);
+                    self.job = Some(Job { stream, doing: Doing::Undo { rest }, about: names });
                 }
             }
-            Act::AskClear => self.dialog = Some(Dialog::Clear),
-            Act::Clear => {
-                if let Some(Err(error)) = work::journal(true).map(|journal| journal.clear()) {
-                    let head = t("Der Verlauf ließ sich nicht leeren", "The history could not be cleared");
-                    self.dialog = Some(Note::plain(head, work::failed(&error)));
+            Act::AskClear => self.dialog = Some(Dialog::Clear { admin: self.history.has_admin() }),
+            Act::Clear { admin } => {
+                if self.job.is_none() {
+                    let about = [
+                        (work::OWN_RUNS, t("Verlauf dieses Kontos", "History of this account")),
+                        (work::ADMIN_RUNS, t("Läufe mit Adminrechten", "Runs with administrator rights")),
+                    ];
+                    let about =
+                        about.map(|(id, name)| (id.to_owned(), About { name: name.to_owned(), back: WayBack::None }));
+                    let stream = work::clear(ctx, admin);
+                    self.job = Some(Job { stream, doing: Doing::Clear, about: about.into() });
                 }
-                self.history.begin(work::runs(ctx, demo));
             }
             Act::Set(change) => self.change(change),
             Act::Sites(change) => {
@@ -600,13 +650,15 @@ impl App {
         if self.job.is_some() || findings.is_empty() {
             return;
         }
-        let names = findings.iter().map(|finding| (finding.id.clone(), get(&finding.title).to_owned())).collect();
-        if matches!(doing, Doing::Clean) {
-            // a folder cannot be measured and deleted at the same time
+        let about = |finding: &Finding| About { name: get(&finding.title).to_owned(), back: finding.way_back() };
+        let about = findings.iter().map(|finding| (finding.id.clone(), about(finding))).collect();
+        if matches!(doing, Doing::Clean) && self.clean.searching() {
             self.clean.stop();
+            self.search_later = true;
         }
-        let stream = work::carry_out(ctx, self.start.demo, findings, self.set.wanted(), self.set.log);
-        self.job = Some(Job { stream, doing, names });
+        let switches = if let Doing::Switch(to) = &doing { to.clone() } else { HashMap::new() };
+        let stream = work::carry_out(ctx, self.start.demo, findings, switches, self.set.wanted(), self.set.log);
+        self.job = Some(Job { stream, doing, about });
     }
 
     fn show_outside(&mut self, what: Shown, name: &str) {
@@ -675,8 +727,11 @@ impl App {
         }
         let cleaning = self.job.as_ref().filter(|job| matches!(job.doing, Doing::Clean)).map(|job| {
             let (freed, finished) = job.stream.progress.done();
-            (freed, finished, job.names.len() as u64)
+            (freed, finished, job.about.len() as u64)
         });
+        if let Some(act) = self.busy_line(ui, cleaning) {
+            acts.push(act);
+        }
         let working = self.job.is_some() || self.asking.is_some() || self.leftovers.is_some();
         let env = Env { clock: &self.clock, demo: self.start.demo, working, cleaning };
         match self.tab {
@@ -718,6 +773,81 @@ impl App {
             None => {}
         }
         self.screenshot(&ctx);
+    }
+
+    /// What is going on right now, whatever tab is in front. It keeps other buttons grey, so it has to be said.
+    fn busy(&self, cleaning: Option<(u64, u64, u64)>) -> Option<Busy> {
+        let told = |de: &'static str, en: &'static str, name: &str| t(de, en).replace("{}", name);
+        let of = |text: String, cancel| Some(Busy { text, more: String::new(), cancel });
+        if let Some((program, _)) = &self.asking {
+            let text = told(
+                "{}: Es wird nachgesehen, wie es sich entfernen lässt …",
+                "{}: Looking for the way to remove it …",
+                &program.title,
+            );
+            return of(text, true);
+        }
+        if let Some((name, _)) = &self.leftovers {
+            return of(told("Suche nach Resten von {} …", "Searching for leftovers of {} …", name), true);
+        }
+        let job = self.job.as_ref()?;
+        if self.closing {
+            let text =
+                t("Schließt, sobald der letzte Schritt fertig ist …", "Closes as soon as the last step is done …");
+            return of(text.to_owned(), false);
+        }
+        if job.stream.progress.cancelled() {
+            let text = t("Hält an, sobald der letzte Schritt fertig ist …", "Stops as soon as the last step is done …");
+            return of(text.to_owned(), false);
+        }
+        match &job.doing {
+            Doing::Clean => {
+                let (size, finished, of) = cleaning.unwrap_or_default();
+                let more = format!("{} · {finished} {} {of}", say::bytes(size), t("von", "of"));
+                Some(Busy { text: t("Räumt auf …", "Cleaning up …").to_owned(), more, cancel: true })
+            }
+            Doing::Fix(_) => {
+                let name = job.about.values().next().map_or("", |about| &about.name);
+                of(told("Wird behoben: {} …", "Being fixed: {} …", name), false)
+            }
+            // a program that is half removed is worse than one that is still there
+            Doing::Remove(program) => of(told("{} wird entfernt …", "Removing {} …", &program.title), false),
+            Doing::Leftovers => of(t("Reste werden entfernt …", "Removing leftovers …").to_owned(), true),
+            Doing::Switch(_) => of(t("Wird umgeschaltet …", "Switching …").to_owned(), false),
+            Doing::Undo { .. } => of(t("Wird zurückgeholt …", "Undoing …").to_owned(), false),
+            Doing::Clear => of(t("Verlauf wird geleert …", "Clearing the history …").to_owned(), false),
+        }
+    }
+
+    fn busy_line(&mut self, ui: &mut Ui, cleaning: Option<(u64, u64, u64)>) -> Option<Act> {
+        let Some(busy) = self.busy(cleaning) else {
+            self.busy = None;
+            return None;
+        };
+        if self.busy.as_ref().is_none_or(|(text, _)| *text != busy.text) {
+            self.busy = Some((busy.text.clone(), Instant::now()));
+        }
+        let since = self.busy.as_ref().map_or(Duration::ZERO, |(_, since)| since.elapsed());
+        // the view itself shows how far the cleaning is
+        if since < SOON || (cleaning.is_some() && self.tab == Tab::Clean && busy.cancel) {
+            return None;
+        }
+        let mut act = None;
+        strip(ui, "busy", |ui| {
+            ui.horizontal(|ui| {
+                parts::busy_sign(ui);
+                let r = ui.label(&busy.text);
+                r.ctx.accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
+                let more = if since > LONG { t("Es dauert noch.", "It is still going on.") } else { &busy.more };
+                if !more.is_empty() {
+                    ui.label(parts::weak(ui, more));
+                }
+                if busy.cancel && look::button(ui, t("Abbrechen", "Cancel")).clicked() {
+                    act = Some(Act::CancelJob);
+                }
+            });
+        });
+        act
     }
 
     fn navigation(&mut self, ui: &mut Ui) {
@@ -776,6 +906,8 @@ impl App {
         self.frames += 1;
         match self.frames {
             1 => {
+                // a dialog that still fades in is no picture
+                ctx.all_styles_mut(|style| style.animation_time = 0.0);
                 if let Some(scale) = self.start.scale {
                     ctx.set_pixels_per_point(scale);
                 }
@@ -838,13 +970,7 @@ fn detail(ui: &mut Ui, name: &'static str, high: f32, content: impl FnOnce(&mut 
     });
 }
 
-/// The buttons below an explanation. First in the code, so the text above takes exactly the room that is left.
-fn footer(ui: &mut Ui, name: &'static str, buttons: impl FnOnce(&mut Ui)) {
-    let frame = Frame::new().inner_margin(Margin { top: step::S as i8, ..Margin::ZERO });
-    Panel::bottom(name).frame(frame).show_separator_line(false).show(ui, |ui| ui.horizontal(buttons));
-}
-
-/// One line at the bottom that wants an answer.
+/// One line at the bottom that says something or wants an answer.
 fn strip(ui: &mut Ui, name: &'static str, content: impl FnOnce(&mut Ui)) {
     let frame = padded(ui, step::L, step::S).fill(pal(ui).card);
     Panel::bottom(name).frame(frame).show(ui, content);

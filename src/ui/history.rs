@@ -2,23 +2,29 @@
 
 use super::parts;
 use super::say::{amount, bytes, get, many, number, t};
-use super::work::Stream;
+use super::work::{Freed, Stream};
 use super::{Act, Env};
+use cleaner_core::finding::WayBack;
 use cleaner_core::journal::{Entry, KEEP_DAYS, Run};
 use eframe::egui::{self, Rect, Response, Ui, pos2};
 use egui::accesskit::Role;
-use rust_bausteine::look::{icon, pal, step};
+use rust_bausteine::look::{Pal, icon, pal, step};
+
+/// So the paths behind them start in one line. It fits the longest word.
+const STATE: f32 = 170.0;
 
 pub struct View {
     runs: Vec<Run>,
     stream: Option<Stream<Vec<Run>>>,
     asked: bool,
     current: Option<u64>,
+    /// Where the keyboard is in the entries of this run
+    entry: Option<usize>,
 }
 
 impl View {
     pub fn new() -> Self {
-        Self { runs: Vec::new(), stream: None, asked: false, current: None }
+        Self { runs: Vec::new(), stream: None, asked: false, current: None, entry: None }
     }
 
     pub fn asked(&self) -> bool {
@@ -40,6 +46,12 @@ impl View {
         let (new, end) = stream.take();
         if let Some(runs) = new.into_iter().last() {
             self.runs = runs;
+            for run in &mut self.runs {
+                // what the button brings back comes first
+                let undoable = run.undoable;
+                run.entries.sort_by_key(|entry| !(undoable > 0 && was_changed(entry)));
+            }
+            self.entry = None;
             if !self.runs.iter().any(|run| Some(run.run) == self.current) {
                 self.current = self.runs.first().map(|run| run.run);
             }
@@ -47,6 +59,15 @@ impl View {
         if end {
             self.stream = None;
         }
+    }
+
+    pub fn run_of(&self, id: u64) -> Option<&Run> {
+        self.runs.iter().find(|run| run.run == id)
+    }
+
+    /// Emptying the history needs administrator rights then.
+    pub fn has_admin(&self) -> bool {
+        self.runs.iter().any(|run| run.admin)
     }
 
     pub fn show(&mut self, ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
@@ -68,14 +89,11 @@ impl View {
         super::body(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(step::S);
-                let freed = self.runs.iter().map(|run| run.bytes).sum();
-                let text = format!(
-                    "{} {} {} {}",
-                    bytes(freed),
-                    t("in den letzten", "in the last"),
-                    number(KEEP_DAYS as u64),
-                    t("Tagen", "days")
-                );
+                let mut freed = Freed::default();
+                self.runs.iter().flat_map(|run| &run.entries).for_each(|entry| freed.add(entry.bytes, entry.back));
+                let days = number(KEEP_DAYS as u64);
+                let text = t("In {} Tagen {} frei geworden", "In {} days {} became free");
+                let text = text.replacen("{}", &days, 1).replacen("{}", &bytes(freed.free), 1);
                 ui.label(parts::title(text, 15.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(step::S);
@@ -87,27 +105,34 @@ impl View {
                             acts.push(Act::OpenLog);
                         }
                     });
+                    if freed.bin > 0 {
+                        let text = format!("{} {}", bytes(freed.bin), t("in den Papierkorb", "to the recycle bin"));
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(parts::weak(ui, text)).truncate());
+                        });
+                    }
                 });
             });
             ui.add_space(step::XS);
             let at = self.runs.iter().position(|run| Some(run.run) == self.current);
-            let did = parts::list(ui, "history", self.runs.len(), at, false, |ui, at, rect, r| {
-                row(ui, rect, r, &self.runs[at], env);
+            let did = parts::list(ui, "history", self.runs.len(), at, false, |ui, at, rect, r, p| {
+                row(ui, rect, r, p, &self.runs[at], env);
             });
             if let Some(run) = did.moved.and_then(|at| self.runs.get(at)) {
-                self.current = Some(run.run);
+                (self.current, self.entry) = (Some(run.run), None);
             }
         });
     }
 
-    fn run(&self, ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
+    fn run(&mut self, ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
         let Some(run) = self.runs.iter().find(|run| Some(run.run) == self.current) else { return };
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if run.undoable > 0 {
                     ui.add_enabled_ui(!env.working, |ui| {
-                        if parts::main_button(ui, t("Zurückholen", "Undo"), false).clicked() {
-                            acts.push(Act::Undo { run: run.run, admin: false });
+                        let text = t("{} zurückholen", "Undo {}").replace("{}", &changes(run.undoable));
+                        if parts::main_button(ui, &text, run.admin).clicked() {
+                            acts.push(Act::Undo(run.run));
                         }
                     });
                 }
@@ -126,26 +151,54 @@ impl View {
             ui.label(parts::weak(ui, text));
             return;
         }
-        parts::list(ui, "entries", run.entries.len(), None, false, |ui, at, rect, r| {
-            entry(ui, rect, r, &run.entries[at]);
+        let did = parts::list(ui, "entries", run.entries.len(), self.entry, false, |ui, at, rect, r, p| {
+            entry(ui, rect, r, p, run, &run.entries[at]);
         });
+        self.entry = did.moved.or(self.entry);
+    }
+}
+
+pub fn changes(count: usize) -> String {
+    many(count as u64, t("Änderung", "change"), t("Änderungen", "changes"))
+}
+
+/// A change with a backup, not something that was deleted.
+pub fn was_changed(entry: &Entry) -> bool {
+    entry.back == WayBack::History && entry.count > 0
+}
+
+/// What became of an entry and whether it can come back: a sign and a word. Nothing when it stayed as it was.
+fn state(run: &Run, entry: &Entry) -> Option<(&'static str, &'static str)> {
+    match entry.back {
+        _ if entry.count == 0 && entry.bytes == 0 => None,
+        WayBack::History if run.undoable > 0 => {
+            Some((icon::ARROW_COUNTER_CLOCKWISE, t("lässt sich zurückholen", "can be undone")))
+        }
+        WayBack::History if run.undone => Some((icon::CHECK, t("zurückgeholt", "undone"))),
+        WayBack::History => None,
+        WayBack::Bin => Some((icon::TRASH, t("im Papierkorb", "in the recycle bin"))),
+        WayBack::None => Some((icon::X, t("endgültig weg", "gone for good"))),
     }
 }
 
 /// What can still be brought back of a run.
 fn back(run: &Run) -> String {
     if run.undoable > 0 {
-        let changes = many(run.undoable as u64, t("Änderung", "change"), t("Änderungen", "changes"));
-        format!("{changes} {}", t("zurückholbar", "can be undone"))
+        format!("{} {}", changes(run.undoable), t("zurückholbar", "can be undone"))
     } else if run.undone {
         t("Zurückgeholt", "Undone").to_owned()
     } else {
-        t("Endgültig gelöscht oder im Papierkorb", "Deleted for good or in the recycle bin").to_owned()
+        let gone = |to| run.entries.iter().any(|entry| entry.back == to && entry.count > 0);
+        match (gone(WayBack::Bin), gone(WayBack::None)) {
+            (true, true) => t("Teils im Papierkorb", "Partly in the recycle bin"),
+            (true, false) => t("Im Papierkorb", "In the recycle bin"),
+            _ => t("Endgültig gelöscht", "Deleted for good"),
+        }
+        .to_owned()
     }
 }
 
-fn row(ui: &Ui, rect: Rect, r: &Response, run: &Run, env: &Env) {
-    let p = pal(ui);
+fn row(ui: &Ui, rect: Rect, r: &Response, p: &Pal, run: &Run, env: &Env) {
     let (when, back) = (env.clock.moment(run.time), back(run));
     let open = run.entries.iter().filter(|entry| entry.open.is_some()).count() as u64;
     let done = many(run.entries.len() as u64 - open, t("Fund", "finding"), t("Funde", "findings"));
@@ -170,8 +223,7 @@ fn row(ui: &Ui, rect: Rect, r: &Response, run: &Run, env: &Env) {
     parts::put_small(ui, at(from, right - 100.0), &format!("{sign}  {back}"), p.weak);
 }
 
-fn entry(ui: &Ui, rect: Rect, r: &Response, entry: &Entry) {
-    let p = pal(ui);
+fn entry(ui: &Ui, rect: Rect, r: &Response, p: &Pal, run: &Run, entry: &Entry) {
     let name = get(&entry.title);
     let name = if name.is_empty() { &*entry.finding } else { name };
     let size = if entry.open.is_some() && entry.bytes == 0 {
@@ -179,13 +231,15 @@ fn entry(ui: &Ui, rect: Rect, r: &Response, entry: &Entry) {
     } else {
         amount(entry.bytes, entry.count)
     };
+    let state = state(run, entry);
     let (note, color) = match &entry.open {
         Some(why) => (format!("{}  {}", icon::WARNING_CIRCLE, get(why)), p.warn),
         None => (entry.path.clone(), p.weak),
     };
     r.widget_info(|| {
+        let state = state.map_or("", |(_, word)| word);
         let said = entry.open.as_ref().map_or(&*entry.path, get);
-        egui::WidgetInfo::labeled(Role::Row, true, format!("{name}, {size}, {said}"))
+        egui::WidgetInfo::labeled(Role::Row, true, format!("{name}, {size}, {state}, {said}"))
     });
     let at = |from: f32, to: f32| Rect::from_min_max(pos2(from, rect.top()), pos2(to, rect.bottom()));
     let right = rect.right() - step::S;
@@ -193,5 +247,11 @@ fn entry(ui: &Ui, rect: Rect, r: &Response, entry: &Entry) {
     let split = left + rect.width() * 0.36;
     parts::put_right(ui, rect.with_max_x(right), &size, if entry.open.is_some() { p.warn } else { p.text });
     parts::put_text(ui, at(left, split - step::M), name, p.text);
-    parts::put_small(ui, at(split, right - 118.0), &note, color);
+    let end = right - 118.0;
+    let mut from = split;
+    if let Some((sign, word)) = state {
+        let color = if was_changed(entry) && run.undoable > 0 { p.accent } else { p.weak };
+        from = parts::put_small(ui, at(split, end), &format!("{sign}  {word}"), color) + step::M;
+    }
+    parts::put_small(ui, at(from.max(split + STATE), end), &note, color);
 }

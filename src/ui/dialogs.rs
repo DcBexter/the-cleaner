@@ -12,8 +12,10 @@ use rust_bausteine::look::{self, icon, pal, step};
 pub enum Dialog {
     Ask(Ask),
     Note(Note),
-    /// Empty the history?
-    Clear,
+    /// Empty the history? With administrator rights when there are runs that had them
+    Clear {
+        admin: bool,
+    },
     /// Which rules fit this computer
     Rules {
         query: String,
@@ -48,8 +50,8 @@ impl Ask {
         let safe: u64 = findings.iter().filter(|finding| finding.risk == Risk::Safe).map(|finding| finding.bytes).sum();
         let head = format!("{}?", say::clean_up(sum));
         let mut lead = t(
-            "Das hier entsteht nicht von selbst neu oder kann Eigenes enthalten:",
-            "This does not come back by itself or may contain something of your own:",
+            "Das hier fehlt danach, muss neu geladen werden oder kann Eigenes enthalten:",
+            "This is gone afterwards, has to be loaded again or may contain something of your own:",
         )
         .to_owned();
         if safe > 0 {
@@ -211,21 +213,21 @@ pub struct Note {
     /// What it is about and why
     why: Vec<(String, String)>,
     good: bool,
-    /// Another way to try it
-    pub again: Option<(&'static str, Act)>,
+    /// One more button
+    pub more: Option<(&'static str, Act)>,
 }
 
 impl Note {
     pub fn plain(head: &str, text: impl Into<String>) -> Dialog {
-        Dialog::Note(Self { head: head.to_owned(), text: text.into(), why: Vec::new(), good: false, again: None })
+        Dialog::Note(Self { head: head.to_owned(), text: text.into(), why: Vec::new(), good: false, more: None })
     }
 
-    pub fn good(head: &str, text: impl Into<String>) -> Dialog {
-        Dialog::Note(Self { head: head.to_owned(), text: text.into(), why: Vec::new(), good: true, again: None })
+    pub fn good(head: &str, text: impl Into<String>, more: Option<(&'static str, Act)>) -> Dialog {
+        Dialog::Note(Self { head: head.to_owned(), text: text.into(), why: Vec::new(), good: true, more })
     }
 
-    pub fn open(head: &str, why: Vec<(String, String)>) -> Self {
-        Self { head: head.to_owned(), text: String::new(), why, good: false, again: None }
+    pub fn open(head: &str, why: Vec<(String, String)>) -> Dialog {
+        Dialog::Note(Self { head: head.to_owned(), text: String::new(), why, good: false, more: None })
     }
 
     fn show(&mut self, ctx: &egui::Context) -> (bool, Option<Act>) {
@@ -244,17 +246,14 @@ impl Note {
                 }
             });
             look::buttons(ui, |ui| {
-                if let Some((text, _)) = &self.again {
-                    let again = parts::main_button(ui, text, true).clicked();
-                    return (again, look::button(ui, t("Schließen", "Close")).clicked());
-                }
-                (false, look::main_button(ui, "OK").clicked())
+                let ok = look::main_button(ui, "OK").clicked();
+                (self.more.as_ref().is_some_and(|(text, _)| look::button(ui, text).clicked()), ok)
             })
         });
-        let (again, ok) = answer.inner;
+        let (more, ok) = answer.inner;
         let enter = answer.is_top_modal && parts::enter(ctx);
-        if again {
-            return (true, self.again.take().map(|(_, act)| act));
+        if more {
+            return (true, self.more.take().map(|(_, act)| act));
         }
         (ok || enter || answer.should_close(), None)
     }
@@ -266,7 +265,7 @@ impl Dialog {
         match self {
             Self::Ask(ask) => ask.show(ctx),
             Self::Note(note) => note.show(ctx),
-            Self::Clear => {
+            Self::Clear { admin } => {
                 let answer = look::dialog(ctx, t("Verlauf leeren?", "Clear the history?"), 420.0, |ui| {
                     let text = t(
                         "Protokoll und Sicherungen sind dann weg. Danach lässt sich nichts mehr zurückholen.",
@@ -274,13 +273,13 @@ impl Dialog {
                     );
                     ui.label(text);
                     look::buttons(ui, |ui| {
-                        let yes = look::danger_button(ui, t("Leeren", "Clear")).clicked();
+                        let yes = parts::danger_button(ui, t("Leeren", "Clear"), *admin).clicked();
                         (yes, look::button(ui, t("Abbrechen", "Cancel")).clicked())
                     })
                 });
                 let (yes, no) = answer.inner;
                 let enter = answer.is_top_modal && parts::enter(ctx);
-                (yes || no || enter || answer.should_close(), yes.then_some(Act::Clear))
+                (yes || no || enter || answer.should_close(), yes.then_some(Act::Clear { admin: *admin }))
             }
             Self::Rules { query } => {
                 let head = t("Regeln für diesen Computer", "Rules for this computer");

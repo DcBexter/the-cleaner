@@ -1,17 +1,19 @@
 //! Everything that takes time, in threads of its own, for the real computer and for the sample data. The window only
 //! picks up what has come in and never waits.
 
-use super::say::t;
+use super::say::{bytes, t};
 use cleaner_core::context::{self, Context};
-use cleaner_core::finding::{Finding, Open, Report};
+use cleaner_core::finding::{Finding, Open, Report, WayBack};
 use cleaner_core::journal::{Journal, Run};
 use cleaner_core::settings::Settings;
 use cleaner_core::text::{self, Text};
 use cleaner_core::{Progress, Wanted, background, demo, elevate, programs, scan, speed, sweep};
 use eframe::egui;
 use rust_bausteine::files;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::{self, JoinHandle};
 
@@ -19,6 +21,8 @@ use std::thread::{self, JoinHandle};
 pub struct Stream<T> {
     results: Receiver<T>,
     pub progress: Arc<Progress>,
+    /// The work came to its end by itself.
+    whole: Arc<AtomicBool>,
 }
 
 /// Draws the window once more when the thread ends, whatever the reason.
@@ -33,8 +37,8 @@ impl Drop for Wake {
 impl<T: Send + 'static> Stream<T> {
     pub fn start(ctx: &egui::Context, work: impl FnOnce(&Progress, &(dyn Fn(T) + Sync)) + Send + 'static) -> Stream<T> {
         let (sender, results) = channel();
-        let progress = Arc::new(Progress::new());
-        let (ctx, shared) = (ctx.clone(), Arc::clone(&progress));
+        let (progress, whole) = (Arc::new(Progress::new()), Arc::new(AtomicBool::new(false)));
+        let (ctx, shared, ended) = (ctx.clone(), Arc::clone(&progress), Arc::clone(&whole));
         thread::spawn(move || {
             let _wake = Wake(ctx.clone());
             // dropped before `_wake`, so the window sees that this was all
@@ -44,8 +48,14 @@ impl<T: Send + 'static> Stream<T> {
                     ctx.request_repaint();
                 }
             });
+            ended.store(true, Relaxed);
         });
-        Stream { results, progress }
+        Stream { results, progress, whole }
+    }
+
+    /// After the end: did it get through, or did it crash?
+    pub fn whole(&self) -> bool {
+        self.whole.load(Relaxed)
     }
 
     /// One result at the end.
@@ -166,14 +176,82 @@ pub fn speed(ctx: &egui::Context, sample: bool) -> Stream<speed::Card> {
     })
 }
 
+/// What cleaning has brought: room on the drive, and what still takes it up in the recycle bin.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Freed {
+    pub free: u64,
+    pub bin: u64,
+}
+
+impl Freed {
+    pub fn add(&mut self, bytes: u64, back: WayBack) {
+        *(if back == WayBack::Bin { &mut self.bin } else { &mut self.free }) += bytes;
+    }
+
+    /// `about` knows where each finding went.
+    pub fn of(report: &Report, about: &HashMap<String, About>) -> Self {
+        let mut freed = Self::default();
+        for done in &report.done {
+            freed.add(done.bytes, about.get(&done.id).map_or(WayBack::None, |about| about.back));
+        }
+        freed
+    }
+
+    /// The large line: never says something is free that is not.
+    pub fn head(self) -> Option<String> {
+        match self {
+            Self { free: 0, bin: 0 } => None,
+            Self { free: 0, bin } => Some(format!("{} {}", bytes(bin), t("im Papierkorb", "in the recycle bin"))),
+            Self { free, .. } => Some(format!("{} {}", bytes(free), t("sind frei geworden", "are free now"))),
+        }
+    }
+
+    /// The line below it, only when something is in the recycle bin.
+    pub fn bin_note(self) -> Option<String> {
+        match self {
+            Self { bin: 0, .. } => None,
+            Self { free: 0, .. } => {
+                Some(t("Der Platz wird frei, sobald er leer ist.", "The room is free once it is empty.").to_owned())
+            }
+            Self { bin, .. } => {
+                Some(format!("{} {}", bytes(bin), t("liegen noch im Papierkorb.", "are still in the recycle bin.")))
+            }
+        }
+    }
+}
+
+/// What the window remembers about a finding while it is worked on, for the time after.
+pub struct About {
+    pub name: String,
+    pub back: WayBack,
+}
+
 /// Where log and backups of this user are.
 pub fn journal(log: bool) -> Option<Journal> {
-    Journal::default_dir(&Context::new()).map(|dir| Journal::new(dir, log))
+    journal_dir().map(|dir| Journal::new(dir, log))
 }
 
 pub fn journal_dir() -> Option<PathBuf> {
     Journal::default_dir(&Context::new())
 }
+
+/// Empties the history. That of the runs with administrator rights only when there are some, because the system asks
+/// for them.
+pub fn clear(ctx: &egui::Context, admin: bool) -> Stream<Report> {
+    Stream::once(ctx, move |_| {
+        let own = journal(true).map_or(Ok(()), |journal| journal.clear()).map_err(|e| Text::same(failed(&e)));
+        // with these rights the journal has emptied both
+        let others = if admin && !context::is_elevated() { elevate::clear() } else { Ok(()) };
+        let open = [(OWN_RUNS, own), (ADMIN_RUNS, others)]
+            .into_iter()
+            .filter_map(|(id, result)| Some(Open { id: id.to_owned(), why: result.err()? }));
+        Report { open: open.collect(), ..Report::default() }
+    })
+}
+
+/// What [`clear`] names when it stays.
+pub const OWN_RUNS: &str = "own";
+pub const ADMIN_RUNS: &str = "admin";
 
 pub fn runs(ctx: &egui::Context, sample: bool) -> Stream<Vec<Run>> {
     Stream::once(
@@ -213,11 +291,13 @@ fn nowhere() -> Text {
 }
 
 /// Carries out findings. What needs administrator rights goes to the helper in one go, at the same time as the rest,
-/// so there is one question right at the start and nobody waits for the other part.
+/// so there is one question right at the start and nobody waits for the other part. `switches` says for entries of the
+/// background whether they shall be on: the helper only gets IDs.
 pub fn carry_out(
     ctx: &egui::Context,
     sample: bool,
     findings: Vec<Finding>,
+    switches: HashMap<String, bool>,
     wanted: Wanted,
     log: bool,
 ) -> Stream<Report> {
@@ -227,7 +307,8 @@ pub fn carry_out(
         }
         let (admin, own): (Vec<_>, Vec<_>) =
             findings.into_iter().partition(|finding| finding.admin && !context::is_elevated());
-        let ids: Vec<String> = admin.iter().map(|finding| finding.id.clone()).collect();
+        let told = |id: &String| switches.get(id).map_or_else(|| id.clone(), |on| elevate::switch_to(id, *on));
+        let ids: Vec<String> = admin.iter().map(|finding| told(&finding.id)).collect();
         thread::scope(|scope| {
             let helper = (!ids.is_empty()).then(|| scope.spawn(|| elevate::sweep(&ids, &wanted, progress)));
             let report = match journal(log) {
@@ -237,7 +318,14 @@ pub fn carry_out(
             };
             let Some(helper) = helper else { return report };
             let crashed = |_| Err(text::t("Der Helfer ist abgestürzt.", "The helper has crashed."));
-            merged(report, helper.join().unwrap_or_else(crashed), &ids)
+            let mut report = merged(report, helper.join().unwrap_or_else(crashed), &ids);
+            // the helper answers with what it was told, the window knows the entry itself
+            for id in report.done.iter_mut().map(|d| &mut d.id).chain(report.open.iter_mut().map(|o| &mut o.id)) {
+                if let Some(own) = admin.iter().find(|finding| told(&finding.id) == *id) {
+                    id.clone_from(&own.id);
+                }
+            }
+            report
         })
     })
 }
@@ -265,10 +353,9 @@ fn merged(mut own: Report, admin: Result<Report, Text>, ids: &[String]) -> Repor
     own
 }
 
-type Change = Box<dyn Fn(&mut Settings) + Send>;
+pub type Change = Box<dyn Fn(&mut Settings) + Send>;
 
-/// Writes the settings in a thread of its own, one change after the other: read, change, write. So a slow drive never
-/// holds up the window, and what the terminal or a second window has set stays.
+/// Writes the settings in a thread of its own, one change after the other. So a slow drive never holds up the window.
 pub struct Saver {
     changes: Option<Sender<Change>>,
     pub errors: Receiver<std::io::Error>,
@@ -282,10 +369,7 @@ impl Saver {
         let ctx = ctx.clone();
         let thread = thread::spawn(move || {
             for change in work {
-                // A file that could not be read is not replaced either, `save` sees to that.
-                let mut settings = Settings::load(&file).unwrap_or_default();
-                change(&mut settings);
-                if let Err(error) = settings.save(&file) {
+                if let Err(error) = Settings::change(&file, change) {
                     let _ = failed.send(error);
                     ctx.request_repaint();
                 }

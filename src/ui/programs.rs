@@ -7,7 +7,7 @@ use super::{Act, Env};
 use cleaner_core::programs::{Kind, Program};
 use eframe::egui::{self, Align2, Rect, Response, Ui, pos2};
 use egui::accesskit::Role;
-use rust_bausteine::look::{icon, pal, step};
+use rust_bausteine::look::{Pal, icon, pal, step};
 use std::cmp::Reverse;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -137,8 +137,8 @@ impl View {
             ];
             heads.extend(c.date.map(|x| (x, Align2::LEFT_CENTER, t("Installiert am", "Installed on"))));
             parts::heads(ui, &heads);
-            let did = parts::list(ui, "programs", self.shown.len(), at, reveal, |ui, at, rect, r| {
-                row(ui, rect, r, &self.list[self.shown[at]], env);
+            let did = parts::list(ui, "programs", self.shown.len(), at, reveal, |ui, at, rect, r, p| {
+                row(ui, rect, r, p, &self.list[self.shown[at]], env);
             });
             if let Some(at) = did.moved.and_then(|at| self.shown.get(at)) {
                 self.current = Some(self.list[*at].id.clone());
@@ -189,48 +189,40 @@ impl View {
             ui.label(parts::weak(ui, text));
             return;
         };
-        super::footer(ui, "program buttons", |ui| {
-            let can = program.needed.is_none() && !env.working;
-            ui.add_enabled_ui(can, |ui| {
-                if parts::main_button(ui, t("Entfernen …", "Remove …"), program.admin).clicked() {
-                    acts.push(Act::Remove(program.clone()));
-                }
-            });
+        let head = match &program.version {
+            Some(version) => format!("{} {version}", program.title),
+            None => program.title.clone(),
+        };
+        parts::headline(ui, &head, |ui| {
             ui.add_enabled_ui(program.folder.is_some() && !env.demo, |ui| {
                 if parts::button(ui, t("Ordner öffnen", "Open folder"), false).clicked() {
                     acts.extend(program.folder.clone().map(Act::Folder));
                 }
             });
+            ui.add_enabled_ui(program.needed.is_none() && !env.working, |ui| {
+                if parts::main_button(ui, t("Entfernen …", "Remove …"), program.admin).clicked() {
+                    acts.push(Act::Remove(program.clone()));
+                }
+            });
         });
-        let head = match &program.version {
-            Some(version) => format!("{} {version}", program.title),
-            None => program.title.clone(),
-        };
-        ui.add(egui::Label::new(parts::title(head, 15.0)).truncate());
-        egui::ScrollArea::vertical().id_salt("program").min_scrolled_height(0.0).auto_shrink([false, false]).show(
-            ui,
-            |ui| {
-                ui.spacing_mut().item_spacing.y = step::XS;
-                let mut from = vec![kind(program.kind).to_owned()];
-                from.extend(program.publisher.clone());
-                from.extend(
-                    program
-                        .installed
-                        .map(|time| format!("{} {}", t("installiert am", "installed on"), env.clock.day(time))),
-                );
-                from.extend(program.preinstalled.then(|| t("mitgeliefert", "preinstalled").to_owned()));
-                parts::fact(ui, t("Woher", "From"), &from.join(" · "));
-                if let Some(folder) = &program.folder {
-                    let text = pal(ui).text;
-                    parts::fact_with(ui, t("Ordner", "Folder"), |ui| {
-                        parts::path(ui, &folder.display().to_string(), text)
-                    });
-                }
-                if let Some(needed) = &program.needed {
-                    parts::fact(ui, t("Bleibt", "Stays"), get(needed));
-                }
-            },
-        );
+        parts::reading(ui, "program", |ui| {
+            let mut from = vec![kind(program.kind).to_owned()];
+            from.extend(program.publisher.clone());
+            from.extend(
+                program
+                    .installed
+                    .map(|time| format!("{} {}", t("installiert am", "installed on"), env.clock.day(time))),
+            );
+            from.extend(program.preinstalled.then(|| t("mitgeliefert", "preinstalled").to_owned()));
+            parts::fact(ui, t("Woher", "From"), &from.join(" · "));
+            if let Some(folder) = &program.folder {
+                let text = pal(ui).text;
+                parts::fact_with(ui, t("Ordner", "Folder"), |ui| parts::path(ui, &folder.display().to_string(), text));
+            }
+            if let Some(needed) = &program.needed {
+                parts::fact(ui, t("Bleibt", "Stays"), get(needed));
+            }
+        });
     }
 }
 
@@ -261,8 +253,7 @@ impl Columns {
     }
 }
 
-fn row(ui: &Ui, rect: Rect, r: &Response, program: &Program, env: &Env) {
-    let p = pal(ui);
+fn row(ui: &Ui, rect: Rect, r: &Response, p: &Pal, program: &Program, env: &Env) {
     let size = program.bytes.map_or_else(|| t("unbekannt", "unknown").to_owned(), bytes);
     let publisher = program.publisher.as_deref().unwrap_or_default();
     r.widget_info(|| {

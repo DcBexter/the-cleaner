@@ -7,7 +7,7 @@ use eframe::egui::{
 use eframe::egui::{pos2, vec2};
 use egui::accesskit::{Role, Toggled};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
-use rust_bausteine::look::{self, bold, icon, pal, step};
+use rust_bausteine::look::{self, Pal, bold, icon, pal, step};
 use std::sync::Arc;
 
 /// The height of every row in every list.
@@ -75,6 +75,9 @@ pub fn tab(ui: &mut Ui, name: &str, on: bool) -> Response {
     r.widget_info(|| egui::WidgetInfo::selected(Role::Tab, true, on, name));
     if r.hovered() || r.has_focus() {
         ui.painter().rect_filled(rect.shrink2(vec2(0.0, step::XS)), 5.0, p.hover);
+    }
+    if r.has_focus() {
+        ui.painter().rect_stroke(rect.shrink2(vec2(0.0, step::XS)), 5.0, (2.0, p.accent), egui::StrokeKind::Inside);
     }
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, name, font, color);
     if on {
@@ -217,6 +220,14 @@ pub fn switch(ui: &Ui, rect: Rect, id: Id, on: bool, enabled: bool, name: &str) 
     r.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default }).clicked()
 }
 
+/// The colours for text in the current row. Weak and coloured text is too hard to read on its background.
+const fn on_selected(p: &Pal) -> Pal {
+    Pal { weak: p.text, accent: p.text, warn: p.text, good: p.text, ..*p }
+}
+
+static SELECTED_DARK: Pal = on_selected(&look::DARK);
+static SELECTED_LIGHT: Pal = on_selected(&look::LIGHT);
+
 /// What the keyboard or the mouse did in a [`list`].
 #[derive(Default)]
 pub struct Did {
@@ -229,14 +240,15 @@ pub struct Did {
 }
 
 /// A list that draws only the rows in sight. It is one stop for the Tab key; inside of it the arrows, Page up and down,
-/// Home and End lead on. `row` paints a row and says aloud what it is. `reveal` scrolls to the current row.
+/// Home and End lead on. `row` paints a row with the colours it gets, and says aloud what it is. `reveal` scrolls to the
+/// current row.
 pub fn list(
     ui: &mut Ui,
     name: &str,
     rows: usize,
     current: Option<usize>,
     reveal: bool,
-    mut row: impl FnMut(&mut Ui, usize, Rect, &Response),
+    mut row: impl FnMut(&mut Ui, usize, Rect, &Response, &Pal),
 ) -> Did {
     let mut did = Did::default();
     let (id, offset_id) = (Id::unique(("row", name)), Id::unique(("offset", name)));
@@ -289,8 +301,9 @@ pub fn list(
             let (rect, _) = ui.allocate_exact_size(vec2(width, ROW), Sense::hover());
             let sense = if Some(at) == stop { Sense::click() } else { Sense::CLICK };
             let r = ui.interact(rect, id.with(at), sense);
-            let p = pal(ui);
+            let mut p = pal(ui);
             if Some(at) == current {
+                p = if ui.visuals().dark_mode { &SELECTED_DARK } else { &SELECTED_LIGHT };
                 ui.painter().rect_filled(rect, 6.0, p.selected);
             } else if r.hovered() {
                 ui.painter().rect_filled(rect, 6.0, p.hover);
@@ -298,13 +311,13 @@ pub fn list(
             if r.has_focus() {
                 let filter = EventFilter { vertical_arrows: true, ..Default::default() };
                 ui.memory_mut(|memory| memory.set_focus_lock_filter(r.id, filter));
-                ui.painter().rect_stroke(rect, 6.0, (1.5, p.accent), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(rect, 6.0, (1.5, pal(ui).accent), egui::StrokeKind::Inside);
             }
             if r.clicked() {
                 r.request_focus();
                 did.moved = Some(at);
             }
-            row(ui, at, rect, &r);
+            row(ui, at, rect, &r, p);
         }
     });
     ui.data_mut(|data| data.insert_temp(offset_id, seen.state.clamped_offset().y));
@@ -322,6 +335,68 @@ fn offset_for(at: usize, now: f32, high: f32) -> Option<f32> {
     } else {
         None
     }
+}
+
+/// From here on scroll bars are there as long as there is more to read, not only under the pointer.
+pub fn steady_bar(ui: &mut Ui) {
+    use egui::style::ScrollStyle;
+    ui.spacing_mut().scroll = ScrollStyle {
+        foreground_color: true,
+        dormant_background_opacity: 0.0,
+        dormant_handle_opacity: 0.4,
+        ..ScrollStyle::thin()
+    };
+}
+
+/// An explanation that may be longer than its place. Then its scroll bar is always there, and it is a stop for the Tab
+/// key where the arrows lead on.
+pub fn reading(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
+    let id = Id::unique(("reading", name));
+    let mut area = egui::ScrollArea::vertical().id_salt(name).min_scrolled_height(0.0).auto_shrink([false, false]);
+    let high = ui.available_height();
+    if ui.memory(|memory| memory.has_focus(id)) {
+        let step = ui.input_mut(|input| {
+            let mut hit = |key| f32::from(input.consume_key(Modifiers::NONE, key));
+            ROW * (hit(Key::ArrowDown) - hit(Key::ArrowUp)) + high * (hit(Key::PageDown) - hit(Key::PageUp))
+        });
+        if step != 0.0 {
+            let offset = ui.data(|data| data.get_temp::<f32>(id)).unwrap_or(0.0);
+            area = area.vertical_scroll_offset((offset + step).max(0.0));
+        }
+    }
+    let seen = ui
+        .scope(|ui| {
+            steady_bar(ui);
+            area.show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = step::XS;
+                content(ui);
+            })
+        })
+        .inner;
+    ui.data_mut(|data| data.insert_temp(id, seen.state.clamped_offset().y));
+    if seen.content_size.y <= seen.inner_rect.height() + 1.0 {
+        return;
+    }
+    let r = ui.interact(seen.inner_rect, id, Sense::focusable_noninteractive());
+    r.widget_info(|| egui::WidgetInfo::labeled(Role::Group, true, t("Erklärung", "Explanation")));
+    if r.has_focus() {
+        let filter = EventFilter { vertical_arrows: true, ..Default::default() };
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(id, filter));
+        ui.painter().rect_stroke(seen.inner_rect, 4.0, (1.5, pal(ui).accent), egui::StrokeKind::Outside);
+    }
+}
+
+/// The first line of an explanation: what it is about, and the buttons at the right. They come from the right to the
+/// left.
+pub fn headline(ui: &mut Ui, text: &str, buttons: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            buttons(ui);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(title(text, 15.0)).truncate());
+            });
+        });
+    });
 }
 
 /// A fact in an explanation: a word in front, then what it says.
@@ -397,5 +472,26 @@ mod tests {
         assert_eq!(offset_for(9, 0.0, 10.0 * ROW), None);
         assert_eq!(offset_for(10, 0.0, 10.0 * ROW), Some(ROW));
         assert_eq!(offset_for(3, 5.0 * ROW, 10.0 * ROW), Some(3.0 * ROW));
+    }
+
+    /// WCAG 2: 4.5 to 1 for small text, 3 to 1 for a frame that shows where the keyboard is.
+    #[test]
+    fn everything_can_be_told_from_its_background() {
+        let light = |color: Color32| {
+            let [r, g, b, _] = egui::Rgba::from(color).to_array();
+            0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+        };
+        let contrast = |a, b| (light(a) / light(b)).max(light(b) / light(a));
+        for (p, selected) in [(&look::DARK, &SELECTED_DARK), (&look::LIGHT, &SELECTED_LIGHT)] {
+            let rows = [(p, p.back), (p, p.hover), (selected, p.selected)];
+            for (p, back) in rows {
+                for text in [p.text, p.weak, p.accent, p.warn] {
+                    assert!(contrast(text, back) >= 4.5, "{text:?} on {back:?}: {:.2}", contrast(text, back));
+                }
+            }
+            for back in [p.back, p.hover, p.selected] {
+                assert!(contrast(p.accent, back) >= 3.0, "the frame on {back:?}: {:.2}", contrast(p.accent, back));
+            }
+        }
     }
 }
