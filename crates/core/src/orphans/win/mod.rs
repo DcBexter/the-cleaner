@@ -163,7 +163,7 @@ const KINDS: &[Kind] = &[
             "„Öffnen mit“ schlägt sie nicht mehr vor. Bei Dateien, die damit verbunden waren, fragt Windows nach einem Programm.",
             "“Open with” no longer suggests them. For files that were linked to them Windows asks for a program.",
         ),
-        search: classes::open_with,
+        search: |computer| classes::open_with(computer, classes::ROOTS),
     },
     Kind {
         id: "orphan:com",
@@ -625,6 +625,10 @@ mod tests {
         // And this type still has a program for one of its entries.
         plant(&format!(r"{classes}\CleanerTest.2\shell\open\command"), "", r#""C:\Windows\notepad.exe" "%1""#);
         plant(&format!(r"{classes}\CleanerTest.2\shell\edit\command"), "", quoted);
+        // One with a picture of Windows stays and loses its command. The suggestion for it is one of this user.
+        plant(&format!(r"{classes}\CleanerTest.3\shell\open\command"), "", quoted);
+        plant(&format!(r"{classes}\CleanerTest.3\DefaultIcon"), "", r"C:\Windows\System32\imageres.dll,1");
+        plant(r"HKCU\Software\Classes\.cleanertest\OpenWithProgids", "CleanerTest.3", "");
         plant(&format!(r"{classes}\cleanertest-link"), "URL Protocol", "");
         plant(&format!(r"{classes}\cleanertest-link\shell\open\command"), "", quoted);
         plant(environment::MACHINE, "JAVA_HOME_CLEANERTEST", r"C:\Cleaner Test Gone");
@@ -647,8 +651,8 @@ mod tests {
             ("orphan:firewall", 1),
             ("orphan:uninstall", 1),
             ("orphan:context-menu", 4),
-            // Two types, one entry of another, the suggestion for the ending, and the program
-            ("orphan:open-with", 5),
+            // Two types, one entry of two others, two suggestions for the ending, and the program
+            ("orphan:open-with", 7),
             ("orphan:com", 2),
             ("orphan:environment", 2),
             ("orphan:shortcuts", 2),

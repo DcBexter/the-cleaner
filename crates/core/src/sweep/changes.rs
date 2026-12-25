@@ -6,7 +6,7 @@ use super::registry::SavedKey;
 use super::units::Link;
 use super::{Outcome, explain, failed, missing, registry, rights, services, tasks, units};
 use crate::finding::{Change, RegData, Start};
-use crate::journal::Journal;
+use crate::journal::{Journal, MOVED};
 use crate::text::{Text, t};
 use crate::{context, places};
 use serde::{Deserialize, Serialize};
@@ -60,13 +60,63 @@ pub(super) trait Keeper {
 /// Is this change possible? Only reads. Sources ask it while searching, so nothing is offered that is refused later. For
 /// long lists of registry keys [`registry::allowed`] is the quick first question.
 pub fn possible(change: &Change) -> Result<(), Text> {
-    // Outside of the profile it is made with administrator rights, even when this process has none.
+    // Then it is made with administrator rights, even when this process has none.
     if let Change::MoveFile { from: path, .. } | Change::WriteText { path, .. } = change.plain()
-        && places::needs_admin(path)
+        && needs_admin(path)
     {
         check_place(path, true)?;
     }
     look(change).map(|_| ())
+}
+
+/// Does it take administrator rights to move this file away and bring it back? Asked of the system: folders for all users
+/// often let whoever is signed in delete, but not put anything there, and then nothing could be undone.
+pub(crate) fn needs_admin(path: &Path) -> bool {
+    if context::is_elevated() {
+        return places::needs_admin(path);
+    }
+    let there = path.ancestors().skip(1).find(|folder| folder.exists());
+    !there.is_some_and(|folder| sys::may_change(path, folder))
+}
+
+/// Deletes for good what [`Change::MoveFile`] put into a folder called [`MOVED`]. Afterwards nobody can bring it back.
+pub(crate) fn drop_moved(change: &Change) -> Result<(), Text> {
+    let Change::MoveFile { to, .. } = change.plain() else { return Ok(()) };
+    if !to.ancestors().skip(1).any(is_moved_folder) {
+        return Ok(());
+    }
+    check_place(to, context::is_elevated())?;
+    if is_file_or_link(to) {
+        fs::remove_file(to).map_err(|e| failed(&e))?;
+    }
+    drop_empty(to);
+    Ok(())
+}
+
+fn is_moved_folder(folder: &Path) -> bool {
+    folder.file_name().is_some_and(|name| name == MOVED)
+}
+
+/// Takes away the folders that were only made for this moved file, up to the one called [`MOVED`].
+fn drop_empty(moved: &Path) {
+    let Some(top) = moved.ancestors().skip(1).find(|folder| is_moved_folder(folder)) else { return };
+    // Stops at the first one that still has something in it.
+    let mut folders = moved.ancestors().skip(1).take_while(|folder| folder.starts_with(top));
+    while folders.next().is_some_and(|folder| fs::remove_dir(folder).is_ok()) {}
+}
+
+/// The same for a change among the traces ([`crate::finding::Area::Traces`]). Those are not saved, so a key may be as
+/// large as it likes, and nothing below it is read.
+pub fn possible_trace(change: &Change) -> Result<(), Text> {
+    match change {
+        Change::RegKey { key } if goes_unread(change) => registry::is_reachable(key).map(|_| ()),
+        _ => possible(change),
+    }
+}
+
+/// A key on the list that needs no look into it. Those of classes do.
+fn goes_unread(change: &Change) -> bool {
+    matches!(change, Change::RegKey { key } if !registry::is_class(key)) && registry::allowed(change).is_ok()
 }
 
 /// The change under the condition that everything is still as it is now, and that all of `missing` are still missing. An
@@ -224,11 +274,7 @@ pub(super) fn apply_all(list: &[Change], keeper: &mut dyn Keeper) -> Outcome {
 /// it at that moment, programs write to such keys all the time.
 fn forget(change: &Change) -> Result<(), Text> {
     match change {
-        // The keys of classes have to be looked at first.
-        Change::RegKey { key } if !registry::is_class(key) => {
-            registry::allowed(change)?;
-            registry::delete_all(key)
-        }
+        Change::RegKey { key } if goes_unread(change) => registry::delete_all(key),
         _ => match look(change)? {
             Some(before) => make(change.plain(), &before),
             None => Ok(()),
@@ -446,7 +492,7 @@ fn bring_back(change: &Change, before: &Before) -> Result<(), Text> {
             check_place(from, elevated)?;
             check_place(to, elevated)?;
             match (is_file_or_link(from), is_file_or_link(to)) {
-                (false, true) => move_file(to, from),
+                (false, true) => move_file(to, from).inspect(|()| drop_empty(to)),
                 (true, false) => Ok(()),
                 _ => Err(moved_on()),
             }
@@ -551,7 +597,7 @@ fn check_place(path: &Path, elevated: bool) -> Result<(), Text> {
     }
     // A folder that is still missing is created in the nearest one there is.
     let there = folder.ancestors().find(|folder| folder.exists()).ok_or_else(odd)?;
-    if rights::only_admins(there).map_err(|e| failed(&e))? {
+    if rights::only_admins_add(there).map_err(|e| failed(&e))? {
         return Ok(());
     }
     Err(t(
@@ -633,6 +679,13 @@ mod sys {
     use std::os::unix::fs::{MetadataExt, chown};
     use std::path::Path;
 
+    /// May this process take the file out of this folder, and put it back?
+    pub(super) fn may_change(_file: &Path, folder: &Path) -> bool {
+        let Ok(folder) = CString::new(folder.as_os_str().as_bytes()) else { return false };
+        // SAFETY: the text ends with zero and lives during the call.
+        unsafe { libc::access(folder.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+    }
+
     pub(super) fn move_new(from: &Path, to: &Path) -> io::Result<()> {
         let [old, new] = [from, to].map(|path| CString::new(path.as_os_str().as_bytes()));
         let (old, new) = (old?, new?);
@@ -675,10 +728,29 @@ mod sys {
 #[cfg(windows)]
 mod sys {
     use crate::sweep::rights::io_error;
+    use std::fs::OpenOptions;
     use std::io;
+    use std::os::windows::fs::OpenOptionsExt;
     use std::path::Path;
-    use windows::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW, REPLACE_FILE_FLAGS, ReplaceFileW};
+    use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    use windows::Win32::Storage::FileSystem::{
+        DELETE, FILE_ADD_FILE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, MOVEFILE_WRITE_THROUGH,
+        MoveFileExW, REPLACE_FILE_FLAGS, ReplaceFileW,
+    };
     use windows::core::{HSTRING, PCWSTR};
+
+    /// May this process take the file out of this folder, and put it back? Only opens both and changes nothing.
+    pub(super) fn may_change(file: &Path, folder: &Path) -> bool {
+        let opens = |path: &Path, right: u32| {
+            let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+            match OpenOptions::new().access_mode(right).custom_flags(flags.0).open(path) {
+                Ok(_) => true,
+                // Windows looks at the rights first. In use by somebody else means that they were enough.
+                Err(e) => e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32),
+            }
+        };
+        opens(folder, FILE_ADD_FILE.0) && (opens(file, DELETE.0) || !file.exists())
+    }
 
     pub(super) fn move_new(from: &Path, to: &Path) -> io::Result<()> {
         // SAFETY: only reads the texts. Without the flag to replace Windows refuses a target that is there.
@@ -696,6 +768,22 @@ mod sys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A desktop on another drive belongs to its user. In the start menu of all users most may only delete, and what
+    /// they took out of there they could not put back.
+    #[test]
+    fn whoever_can_bring_a_file_back_needs_no_administrator() {
+        if context::is_elevated() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.lnk");
+        assert!(!needs_admin(&file) && !needs_admin(&dir.path().join("not there yet").join("b")));
+        fs::write(&file, "x").unwrap();
+        assert!(!needs_admin(&file));
+        let shared = if cfg!(windows) { r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs" } else { "/usr/bin" };
+        assert!(needs_admin(&Path::new(shared).join("a.lnk")));
+    }
 
     /// Keeps in memory. `on_save` runs in between, as another program might.
     #[derive(Default)]
@@ -986,6 +1074,44 @@ mod tests {
         registry::set_rules(&key, &format!("D:P(A;OICI;KA;;;{me})"));
     }
 
+    /// The service manager makes the key of a service itself, with the usual rights. A password in it must not be open
+    /// to everybody afterwards.
+    #[cfg(windows)]
+    #[test]
+    fn a_key_that_windows_makes_again_gets_its_own_rights_too() {
+        let branch = Branch::new("made");
+        let [key, _sub] = ["service", r"service\Security"].map(|name| branch.key(name));
+        let me = rights::account();
+        // Afterwards nobody may add anything, not even us.
+        registry::set_rules(&key, &format!("D:P(A;OICI;KA;;;SY)(A;;KRSDWDWO;;;{me})"));
+        let before = registry::tree(&key).unwrap().unwrap();
+        assert!(before.len() == 2);
+        registry::set_rules(&key, &format!("D:P(A;OICI;KA;;;{me})"));
+        registry::delete_all(&key).unwrap();
+        let again = branch.key("service");
+        assert_ne!(registry::tree(&again).unwrap().unwrap()[0].rights, before[0].rights);
+        registry::restore_into(&before).unwrap();
+        assert_eq!(registry::tree(&key).unwrap().unwrap(), before);
+        registry::set_rules(&key, &format!("D:P(A;OICI;KA;;;{me})"));
+    }
+
+    /// Windows lets only administrators make somebody else the owner. Without those rights a key of the user becomes his,
+    /// and the list of who may do what comes back all the same.
+    #[cfg(windows)]
+    #[test]
+    fn without_rights_for_the_owner_the_rest_comes_back() {
+        let branch = Branch::new("owner");
+        let [ours, theirs] = ["ours", "theirs"].map(|name| format!(r"{}\{name}", branch.0));
+        let rules = format!("D:P(A;OICI;KA;;;SY)(A;OICI;KA;;;{})", rights::account());
+        branch.key("ours");
+        registry::set_rules(&ours, &rules);
+        let of_system = registry::rights_from(&format!("O:SYG:SY{rules}"));
+        registry::restore(&[SavedKey { key: theirs.clone(), values: vec![], rights: Some(of_system.clone()) }])
+            .unwrap();
+        let rights = |key: &str| registry::tree(key).unwrap().unwrap().remove(0).rights.unwrap();
+        assert!(rights(&theirs) == if context::is_elevated() { of_system } else { rights(&ours) });
+    }
+
     /// Winapp2 names a key and then the ones below it, in either order.
     #[cfg(windows)]
     #[test]
@@ -1029,6 +1155,25 @@ mod tests {
         assert_eq!(registry::value(&key, "File").unwrap(), Some(new));
         let (outcome, saved) = apply(&[if_still(change, None).unwrap()]);
         assert!(outcome.count == 1 && back(&saved));
+    }
+
+    /// Such as the views of folders: thousands of them, in a key that would be too large to save.
+    #[cfg(windows)]
+    #[test]
+    fn traces_are_offered_however_many_there_are() {
+        let branch = Branch::new("many");
+        let key = branch.key("Bags");
+        let values = (0..5_001).map(|n| (n.to_string(), RegData { kind: 4, data: vec![0; 4] })).collect();
+        registry::restore(&[SavedKey { key: key.clone(), values, rights: None }]).unwrap();
+        let change = Change::RegKey { key: key.clone() };
+        assert!(possible(&change).is_err_and(|why| why.en.contains("too large")));
+        assert_eq!(possible_trace(&change), Ok(()));
+        let outcome = apply_all(&[change], &mut Memory { nothing: true, ..Memory::default() });
+        assert!(outcome.open.is_none() && gone(&key));
+        // What is refused later is not offered here either.
+        for key in [r"HKLM\SOFTWARE\Microsoft\Tracing", r"HKLM\SOFTWARE\Classes\CLSID"] {
+            assert!(possible_trace(&Change::RegKey { key: key.into() }).is_err(), "{key}");
+        }
     }
 
     /// Windows and programs write to such keys all the time.

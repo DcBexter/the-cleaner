@@ -1,6 +1,9 @@
 //! systemd units, of the user or of the system, through `systemctl`. Switching one on or off sets and removes links, for
 //! the units it names under `Also=` too. `systemctl` sets the usual ones from the [Install] section; somebody may have
 //! set others by hand, so all of them are saved and compared after undoing.
+//!
+//! Packages switch the units of a user on for everybody, with links in `/etc/systemd/user`. Those are not his to remove.
+//! He gets a mask instead, a link to `/dev/null` in his own folder that stands before all others.
 
 use crate::finding::wildcard;
 use crate::run::{self, Limits};
@@ -100,6 +103,11 @@ pub(super) fn may(name: &str, on: bool) -> bool {
     plain && !stem.is_empty() && (on || !is(NEVER) || is(OPTIONAL))
 }
 
+/// What a mask says
+const NOTHING: &str = "/dev/null";
+/// Links here switch a unit on for every user. `systemctl --user` calls it just as `enabled` as with a link of his own.
+const FOR_EVERYBODY: [&str; 2] = ["/etc/systemd/user", "/run/systemd/user"];
+
 fn program() -> Result<&'static Path, Text> {
     let program = ["/usr/bin/systemctl", "/bin/systemctl"].iter().map(Path::new).find(|path| path.is_file());
     program.ok_or_else(|| t("Hier läuft kein systemd", "There is no systemd here"))
@@ -113,12 +121,12 @@ fn arguments<'a>(user: bool, args: &[&'a str]) -> Vec<&'a str> {
 /// Only for questions: this has a time limit.
 fn systemctl(user: bool, args: &[&str]) -> Result<String, Text> {
     let limits = Limits { timeout: Duration::from_secs(60), max_output: 64 * 1024 };
-    let out = run::run(program()?, &arguments(user, args), limits, &AtomicBool::new(false)).map_err(|e| failed(&e))?;
+    let out = run::run(program()?, &arguments(user, args), limits, &AtomicBool::new(false)).map_err(|e| e.text())?;
     if out.success() { Ok(out.stdout) } else { Err(reported("")) }
 }
 
 fn systemctl_change(user: bool, args: &[&str]) -> Result<(), Text> {
-    let out = run::finish(program()?, &arguments(user, args), &|| {}).map_err(|e| failed(&e))?;
+    let out = run::finish(program()?, &arguments(user, args), &|| {}).map_err(|e| e.text())?;
     if out.success() { Ok(()) } else { Err(reported(&out.stdout)) }
 }
 
@@ -129,7 +137,8 @@ fn reported(said: &str) -> Text {
 
 /// What systemd knows about a unit.
 struct Shown {
-    /// `None` for one that is neither simply on nor off: without an [Install] section, generated, masked or linked.
+    /// `None` for one that is neither simply on nor off: without an [Install] section, generated, linked, or masked by
+    /// somebody else.
     on: Option<bool>,
     names: Vec<String>,
     /// The units under `Also=`
@@ -143,10 +152,17 @@ fn show(name: &str, user: bool) -> Result<Shown, Text> {
         shown.lines().find_map(|line| line.strip_prefix(field)?.strip_prefix('=')).unwrap_or_default().to_owned()
     };
     let words = |text: String| text.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
-    let files = [vec![field("FragmentPath")], words(field("DropInPaths"))].concat();
+    let mut files = [vec![field("FragmentPath")], words(field("DropInPaths"))].concat();
+    let own_mask = user && has_mask(folder(user)?, name);
+    if own_mask {
+        // systemd only names the mask. What the unit takes along stands in the file behind it.
+        let behind = unit_path(user)?.iter().map(|folder| folder.join(name)).find(|file| file.is_file());
+        files.extend(behind.and_then(|file| file.into_os_string().into_string().ok()));
+    }
     let texts = files.iter().filter_map(|file| fs::read_to_string(file).ok());
     Ok(Shown {
         on: match field("UnitFileState").as_str() {
+            _ if own_mask => for_everybody(&[name.to_owned()].into()).then_some(false),
             "enabled" => Some(true),
             "disabled" => Some(false),
             _ => None,
@@ -174,12 +190,30 @@ fn also(text: &str) -> Vec<String> {
     found
 }
 
-/// The unit with all it takes along: its other names, the units under `Also=`, and theirs.
-fn family(name: &str, user: bool) -> Result<(Option<bool>, BTreeSet<String>), Text> {
+/// Is one of these on for all users?
+fn for_everybody(units: &BTreeSet<String>) -> bool {
+    FOR_EVERYBODY.iter().any(|folder| !links(Path::new(folder), units).is_empty())
+}
+
+fn has_mask(folder: &Path, name: &str) -> bool {
+    fs::read_link(folder.join(name)).is_ok_and(|target| target == Path::new(NOTHING))
+}
+
+/// A unit with all it takes along.
+struct Family {
+    /// Is the unit itself on?
+    on: Option<bool>,
+    /// Those of all that are on: the unit and the ones under `Also=`, without their other names
+    active: Vec<String>,
+    /// The unit, its other names, the units under `Also=`, and theirs
+    all: BTreeSet<String>,
+}
+
+fn family(name: &str, user: bool) -> Result<Family, Text> {
     if !may(name, true) {
         return Err(refused(name));
     }
-    let mut on = None;
+    let (mut on, mut active) = (None, Vec::new());
     let (mut all, mut waiting) = (BTreeSet::new(), vec![name.to_owned()]);
     while let Some(next) = waiting.pop() {
         if !all.insert(next.clone()) {
@@ -193,10 +227,13 @@ fn family(name: &str, user: bool) -> Result<(Option<bool>, BTreeSet<String>), Te
         if next == name {
             on = shown.on;
         }
+        if shown.on == Some(true) {
+            active.push(next);
+        }
         all.extend(shown.names);
         waiting.extend(shown.also);
     }
-    Ok((on, all))
+    Ok(Family { on, active, all })
 }
 
 fn refused(name: &str) -> Text {
@@ -213,17 +250,29 @@ pub(super) struct State {
 /// The state before a switch, when that is allowed. For off, all it takes along has to be allowed as well: an alias such
 /// as `display-manager.service` or something under `Also=` must not get past the list.
 pub(super) fn before(name: &str, user: bool, on: bool) -> Result<State, Text> {
-    let (now, all) = family(name, user)?;
+    let Family { on: now, all, .. } = family(name, user)?;
     // Everything that talks over D-Bus has such an alias, only the bus itself is needed.
     if let Some(other) = all.iter().find(|other| !may(other, on) && !other.starts_with("dbus-org.")) {
         return Err(refused(other));
+    }
+    if user && !on && for_everybody(&all) {
+        let own = folder(user)?;
+        let is_file = |unit: &&String| fs::symlink_metadata(own.join(unit)).is_ok_and(|meta| meta.is_file());
+        if let Some(unit) = all.iter().find(is_file) {
+            return Err(t(
+                &format!(
+                    "{name} ist für alle Benutzer eingeschaltet, und {unit} in Ihrem Ordner ist dem Ausschalten im Weg"
+                ),
+                &format!("{name} is on for all users, and {unit} in your folder is in the way of switching it off"),
+            ));
+        }
     }
     state_of(name, now, user, &all)
 }
 
 fn state(name: &str, user: bool) -> Result<State, Text> {
-    let (now, all) = family(name, user)?;
-    state_of(name, now, user, &all)
+    let Family { on, all, .. } = family(name, user)?;
+    state_of(name, on, user, &all)
 }
 
 fn state_of(name: &str, on: Option<bool>, user: bool, all: &BTreeSet<String>) -> Result<State, Text> {
@@ -231,21 +280,24 @@ fn state_of(name: &str, on: Option<bool>, user: bool, all: &BTreeSet<String>) ->
     Ok(State { on: on.ok_or_else(cannot)?, links: links(folder(user)?, all) })
 }
 
-/// Where `systemctl` sets its links: `/etc/systemd/system`, `~/.config/systemd/user`. Asked once, lists have hundreds
-/// of units.
+/// Where `systemctl` sets its links: `/etc/systemd/system`, `~/.config/systemd/user`.
 fn folder(user: bool) -> Result<&'static Path, Text> {
-    static FOLDERS: [OnceLock<PathBuf>; 2] = [OnceLock::new(), OnceLock::new()];
-    let known = &FOLDERS[usize::from(user)];
-    if let Some(folder) = known.get() {
-        return Ok(folder);
+    // Before it come only those that are gone after a restart, and the ones for `systemctl set-property`.
+    let wanted = if user { "user" } else { "system" };
+    let folder = unit_path(user)?.iter().find(|path| path.file_name().is_some_and(|name| name == wanted));
+    folder.map(PathBuf::as_path).ok_or_else(|| t("systemd nennt keinen Ordner", "systemd names no folder"))
+}
+
+/// All folders with units, the first one with a file for a unit counts. Asked once, lists have hundreds of units.
+fn unit_path(user: bool) -> Result<&'static [PathBuf], Text> {
+    static PATHS: [OnceLock<Vec<PathBuf>>; 2] = [OnceLock::new(), OnceLock::new()];
+    let known = &PATHS[usize::from(user)];
+    if let Some(paths) = known.get() {
+        return Ok(paths);
     }
     let shown = systemctl(user, &["show", "--property=UnitPath"])?;
     let paths = shown.trim().strip_prefix("UnitPath=").unwrap_or_default();
-    // Before it come only those that are gone after a restart, and the ones for `systemctl set-property`.
-    let wanted = if user { "user" } else { "system" };
-    let folder = paths.split_whitespace().map(Path::new).find(|path| path.file_name().is_some_and(|n| n == wanted));
-    let folder = folder.ok_or_else(|| t("systemd nennt keinen Ordner", "systemd names no folder"))?;
-    Ok(known.get_or_init(|| folder.to_path_buf()))
+    Ok(known.get_or_init(|| paths.split_whitespace().map(PathBuf::from).collect()))
 }
 
 /// The links for these units, directly in the folder (aliases) and one level down (`*.wants`, `*.requires`).
@@ -269,38 +321,68 @@ fn links(folder: &Path, units: &BTreeSet<String>) -> Vec<Link> {
 
 /// From the next start on, what runs now keeps running.
 pub(super) fn switch(name: &str, user: bool, on: bool) -> Result<(), Text> {
-    systemctl_change(user, &[if on { "enable" } else { "disable" }, "--", name])?;
-    if state(name, user)?.on != on {
-        return Err(t(&format!("{name} blieb, wie es war"), &format!("{name} stayed as it was")));
+    if on {
+        if user {
+            let folder = folder(user)?;
+            change("unmask", user, family(name, user)?.all.iter().filter(|unit| has_mask(folder, unit)))?;
+        }
+        // Without the mask it is on for everybody again.
+        if !state(name, user)?.on {
+            systemctl_change(user, &["enable", "--", name])?;
+        }
+    } else {
+        systemctl_change(user, &["disable", "--", name])?;
+        if user {
+            // What is still on is on for everybody.
+            change("mask", user, family(name, user)?.active.iter())?;
+        }
     }
-    Ok(())
+    if state(name, user)?.on == on { Ok(()) } else { Err(stayed(name)) }
+}
+
+/// `systemctl` with one command for these units, if there are any.
+fn change<'a>(what: &'a str, user: bool, units: impl Iterator<Item = &'a String>) -> Result<(), Text> {
+    let args: Vec<&str> = [what, "--"].into_iter().chain(units.map(String::as_str)).collect();
+    if args.len() > 2 { systemctl_change(user, &args) } else { Ok(()) }
+}
+
+fn stayed(name: &str) -> Text {
+    t(&format!("{name} blieb, wie es war"), &format!("{name} stayed as it was"))
 }
 
 /// Back to how it was, with exactly these links.
 pub(super) fn restore(name: &str, user: bool, on: bool, old: &[Link]) -> Result<(), Text> {
-    // `systemctl` first: on Debian it also keeps the links for the old way to start.
-    if state(name, user)?.on != on {
+    // For the system `systemctl` first: on Debian it also keeps the links for the old way to start. For a user the links
+    // are all there is.
+    if !user && state(name, user)?.on != on {
         switch(name, user, on)?;
-    }
-    let now = state(name, user)?;
-    if now.links == old {
-        return Ok(());
     }
     let folder = folder(user)?;
     let inside = |link: &Link| {
         link.path.strip_prefix(folder).is_ok_and(|rest| (1..=2).contains(&rest.components().count()))
             && !link.path.components().any(|part| part == std::path::Component::ParentDir)
     };
+    let now = state(name, user)?;
+    if now.links == old {
+        return Ok(());
+    }
     if !old.iter().all(inside) {
         return Err(t("Die Sicherung passt nicht zur Unit", "The backup does not fit the unit"));
     }
     set_links(&now.links, old).map_err(|e| failed(&e))?;
-    systemctl_change(user, &["daemon-reload"])
+    systemctl_change(user, &["daemon-reload"])?;
+    if state(name, user)?.on == on { Ok(()) } else { Err(stayed(name)) }
 }
 
 #[cfg(unix)]
 fn set_links(now: &[Link], old: &[Link]) -> std::io::Result<()> {
-    now.iter().filter(|link| !old.contains(link)).try_for_each(|link| fs::remove_file(&link.path))?;
+    for link in now.iter().filter(|link| !old.contains(link)) {
+        fs::remove_file(&link.path)?;
+        // `systemctl` leaves no empty `*.wants` behind either.
+        if let Some(folder) = link.path.parent().filter(|folder| folder.extension().is_some()) {
+            let _ = fs::remove_dir(folder);
+        }
+    }
     old.iter().filter(|link| !now.contains(link)).try_for_each(|link| {
         fs::create_dir_all(link.path.parent().unwrap_or(&link.path))?;
         std::os::unix::fs::symlink(&link.target, &link.path)

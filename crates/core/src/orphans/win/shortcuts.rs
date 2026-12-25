@@ -4,9 +4,9 @@ use super::key::Key;
 use super::{Computer, FOLDERS, Hit, share};
 use crate::context::is_elevated;
 use crate::finding::Change;
-use crate::journal::{Journal, new_run};
+use crate::journal::{Journal, MOVED, new_run};
 use crate::orphans::command::{Presence, Probe, expand, missing_path};
-use crate::places;
+use crate::sweep;
 use crate::sweep::tasks::Com;
 use std::fs;
 use std::os::windows::fs::MetadataExt;
@@ -68,13 +68,13 @@ pub fn find(computer: &Computer) -> Vec<Hit> {
     })
 }
 
-/// The folder beside our history where shortcuts wait until they are brought back or 90 days are over. Moving only
-/// works on the same drive, so for a desktop somewhere else it is a folder beside that, and there they stay.
+/// The folder where shortcuts wait until they are brought back or their backup goes, as a rule with our history. Moving
+/// only works on the same drive, so for a desktop somewhere else it is a folder beside that.
 fn kept_in(computer: &Computer, top: &Path, run: u64) -> Option<PathBuf> {
     let ours = if is_elevated() { Journal::admin_dir() } else { Journal::default_dir(computer.cx) };
     let drive = |path: &Path| path.components().next().map(|drive| drive.as_os_str().to_ascii_uppercase());
-    let ours = ours.filter(|ours| drive(ours) == drive(top)).map(|ours| ours.join("moved"));
-    Some(ours.or_else(|| Some(top.parent()?.join(".the-cleaner")))?.join(run.to_string()))
+    let beside = ours.filter(|ours| drive(ours) == drive(top)).or_else(|| Some(top.parent()?.to_owned()))?;
+    Some(beside.join(MOVED).join(run.to_string()))
 }
 
 /// On a drive of this computer. A desktop on a server is not read.
@@ -105,7 +105,7 @@ fn collect(folder: &Path, depth: u8, files: &mut Vec<PathBuf>) {
 
 /// The shortcut when its target is missing. One that cannot be read stays.
 fn check(link: Link, computer: &Computer) -> Option<Hit> {
-    let admin = places::needs_admin(link.file.parent()?);
+    let admin = sweep::needs_admin(&link.file);
     let probe = &computer.probe(admin);
     let missing = missing_path(&target(&link.file).ok()??, probe)?;
     if moved_to(&link.file).is_some_and(|place| probe.look(&place) != Presence::Missing) {

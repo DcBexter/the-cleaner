@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::thread;
 
 /// Of the computer and of this user. What the user has goes first in Windows.
-const ROOTS: &[(&str, bool)] = &[(r"HKLM\SOFTWARE\Classes", true), (r"HKCU\Software\Classes", false)];
+pub const ROOTS: &[(&str, bool)] = &[(r"HKLM\SOFTWARE\Classes", true), (r"HKCU\Software\Classes", false)];
 
 /// Where an entry shows up for every file, folder or drive. Those for one file type stand below
 /// `SystemFileAssociations`.
@@ -122,7 +122,8 @@ fn dead_verb(verb: &Key, computer: &Computer, admin: bool) -> Option<Missing> {
         let known = || computer.classes.lock().unwrap_or_else(|e| e.into_inner());
         let asked = known().get(&class).cloned();
         let dead = asked.unwrap_or_else(|| {
-            let dead = dead_handler(computer, &class);
+            // Its class may have gone before, for example with the finding about those.
+            let dead = if is_nowhere(&class) { Some(Vec::new()) } else { dead_handler(computer, &class) };
             known().insert(class, dead.clone());
             dead
         });
@@ -213,8 +214,9 @@ fn is_empty(kind: &Kind, probe: &dyn Probe) -> bool {
         && kind.key.names().iter().all(|n| ["shell", "defaulticon"].contains(&n.to_lowercase().as_str()))
 }
 
-pub fn open_with(computer: &Computer) -> Vec<Hit> {
-    let roots = ROOTS.iter().copied().chain([(EXPLORER, false)]).collect();
+/// `lists` are the [`ROOTS`], in tests a branch of their own.
+pub fn open_with(computer: &Computer, lists: &[(&'static str, bool)]) -> Vec<Hit> {
+    let roots = lists.iter().copied().chain([(EXPLORER, false)]).collect();
     let classes =
         share(roots, 3, |roots| roots.into_iter().flat_map(|(root, admin)| types(root, admin, computer)).collect());
     // A type may stand in both roots.
@@ -232,7 +234,11 @@ pub fn open_with(computer: &Computer) -> Vec<Hit> {
     let mut dead = BTreeMap::new();
     for (name, kinds) in kinds {
         if kinds.iter().all(|kind| !kind.verbs.alive && kind.key.child("CurVer").is_none()) {
-            dead.insert(name, kinds.iter().flat_map(|kind| kind.verbs.all_missing()).collect::<Missing>());
+            // They may go before the suggestion does, but whoever sets up the program again changes them.
+            let missing = kinds.iter().flat_map(|kind| kind.verbs.all_missing()).collect::<Missing>();
+            let key = |kind: &Kind, verb: &str| format!(r"{}\{}\shell\{verb}", kind.root, kind.name);
+            let keys = kinds.iter().flat_map(|kind| kind.verbs.dead.iter().map(move |(verb, _)| key(kind, verb)));
+            dead.insert(name, (missing, keys.collect::<Vec<_>>()));
         }
         for kind in kinds {
             let key = format!(r"{}\{}", kind.root, kind.name);
@@ -247,14 +253,13 @@ pub fn open_with(computer: &Computer) -> Vec<Hit> {
         }
     }
     for Suggestion { key, ending, name, admin } in suggestions {
-        let Some(missing) = dead.get(&name.to_lowercase()) else { continue };
-        // The type may be registered again with a program somewhere else.
-        let keys = ROOTS.iter().map(|(root, _)| format!(r"{root}\{name}")).collect();
+        let Some((missing, keys)) = dead.get(&name.to_lowercase()) else { continue };
         let whose = if key.starts_with(EXPLORER) { " (Explorer)" } else { "" };
         let label = format!("{ending}{whose}: {name}");
+        let keys = keys.clone();
         hits.push(Hit { keys, ..Hit::new(&label, missing.clone(), Change::RegValue { key, name }, admin) });
     }
-    for &(root, admin) in ROOTS {
+    for &(root, admin) in lists {
         let Some(programs) = Key::open(&format!(r"{root}\Applications")) else { continue };
         for name in programs.names() {
             let Some(shell) = programs.child(&format!(r"{name}\shell")) else { continue };
@@ -346,6 +351,15 @@ fn dead_handler(computer: &Computer, class: &str) -> Option<Missing> {
     (!dead.is_empty()).then_some(dead)
 }
 
+/// Surely not registered, neither here nor by an app from the store.
+fn is_nowhere(class: &str) -> bool {
+    let mut lists = class_lists().map(|(key, _)| key).chain([r"HKLM\SOFTWARE\Classes\PackagedCom\ClassIndex".into()]);
+    is_class(class)
+        && lists.all(|key| {
+            Key::open(&key).is_none_or(|classes| classes.try_child(class).is_ok_and(|class| class.is_none()))
+        })
+}
+
 fn in_service(app: &str) -> bool {
     ROOTS.iter().any(|(root, _)| {
         Key::open(&format!(r"{root}\AppID\{app}")).is_some_and(|key| key.text("LocalService").is_some())
@@ -360,6 +374,52 @@ fn is_foreign(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context::Context;
+    use crate::finding::{Area, Finding, Plan, RegData, Risk};
+    use crate::journal::Journal;
+    use crate::progress::Progress;
+    use crate::sweep;
+    use crate::text::Text;
+
+    /// Such a type keeps its picture and only loses its commands. Then the suggestion must not count as changed: no later
+    /// search would find it any more.
+    #[test]
+    fn a_suggestion_goes_together_with_the_commands_of_its_type() {
+        let root = format!(r"HKCU\Software\The Cleaner Test\{}\Classes", crate::journal::new_run());
+        let set = |key: &str, name: &str, text: &str| {
+            let data = text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+            registry::set_value(&format!(r"{root}\{key}"), name, &RegData { kind: 1, data }).unwrap();
+        };
+        let gone = r#""C:\Cleaner Test Gone\app.exe" "%1""#;
+        set(r"Old.type\shell\open\command", "", gone);
+        // Its class went already, with the finding about classes.
+        set(r"Old.type\shell\open\DropTarget", "Clsid", "{C1EA7E57-0000-4000-8000-0000000000FF}");
+        set(r"Old.type\DefaultIcon", "", r"C:\Windows\System32\imageres.dll,1");
+        set(r".old\OpenWithProgids", "Old.type", "");
+        let cx = Context::new();
+        let find = || {
+            let hits = open_with(&Computer::of(&cx), &[(String::leak(root.clone()), false)]);
+            hits.into_iter().map(|hit| hit.checked().expect("allowed").change).collect::<Vec<_>>()
+        };
+        let mut changes = find();
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        // Set up again before anything went
+        set(r"Old.type\shell\open\command", "", r#""C:\Cleaner Test Gone\new.exe" "%1""#);
+        assert!(changes.iter().all(|change| sweep::possible(change).is_err()));
+        set(r"Old.type\shell\open\command", "", gone);
+        // The commands first, as when they belong to the computer and the suggestion to the user
+        changes.sort_by_key(|change| matches!(change.plain(), Change::RegValue { .. }));
+        let dir = tempfile::tempdir().unwrap();
+        let text = || Text::same("x");
+        let plan = Plan::Changes(changes);
+        let finding = Finding::new("orphan:x", Area::Orphans, Risk::Touchy, text(), text(), text(), plan);
+        let report = sweep::sweep(&[finding], &Journal::at(dir.path().join("h"), false), &Progress::new());
+        assert!(report.open.is_empty(), "{:?}", report.open);
+        assert!(registry::value(&format!(r"{root}\.old\OpenWithProgids"), "Old.type").unwrap().is_none());
+        assert!(find().is_empty());
+        let branch = root.strip_suffix(r"\Classes").unwrap();
+        registry::delete_tree(&registry::tree(branch).unwrap().unwrap()).unwrap();
+    }
 
     #[test]
     fn classes_have_a_number_and_foreign_ones_no_microsoft_in_the_path() {

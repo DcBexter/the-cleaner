@@ -116,6 +116,8 @@ mod windows {
         registry::restore(&tree).unwrap();
         // One part with rights of its own. The state has those too, with the owner.
         registry::set_rules(&format!(r"{key}\Sub"), "D:P(A;OICI;KA;;;SY)(A;OICI;KA;;;BA)");
+        // And the whole as Windows Installer leaves it: everybody has the right for links, which alone makes none.
+        registry::set_rules(&key, "D:P(A;OICI;KA;;;SY)(A;OICI;KA;;;BA)(A;OICI;CCSWRPWPRC;;;WD)");
         there_and_back(Change::RegKey { key: key.clone() }, || registry::tree(&key).unwrap());
 
         // Everybody may write to one part, so somebody could put a link there while we are at work.
@@ -168,6 +170,8 @@ mod windows {
         ];
         services::restore(&name, &serde_json::to_string(&own).unwrap()).unwrap();
         assert_eq!(services::start(&name), Ok(Start::Delayed));
+        // A password in it may be for administrators only.
+        registry::set_rules(&key, "D:P(A;OICI;KA;;;SY)(A;OICI;KA;;;BA)");
         let before = asked(&name);
         assert!(before[0].contains("DELAYED") && before[2].contains("60000"), "{before:?}");
 
@@ -314,6 +318,50 @@ mod linux {
         call("/usr/bin/systemctl", &[scope, "daemon-reload"]);
     }
 
+    /// Packages switch the units of users on for all of them, where only root can remove the links.
+    fn unit_for_everybody(own: &Path) {
+        let folder = Path::new("/etc/systemd/user");
+        let stem = unique().to_lowercase().replace(' ', "-");
+        let [name, also] = ["service", "socket"].map(|ending| format!("{stem}.{ending}"));
+        let root = |args: &[&str]| call("/usr/bin/sudo", &[&["-n"], args].concat());
+        let unused = tempfile::tempdir().unwrap();
+        let texts = [
+            format!("[Service]\nExecStart=/opt/surely-not-here/x\n[Install]\nWantedBy=default.target\nAlso={also}\n"),
+            format!("[Socket]\nListenStream=%t/{stem}\n[Install]\nWantedBy=sockets.target\n"),
+        ];
+        for (name, text) in [&name, &also].into_iter().zip(texts) {
+            let file = unused.path().join(name);
+            fs::write(&file, text).unwrap();
+            root(&["/usr/bin/install", "-m644", file.to_str().unwrap(), folder.join(name).to_str().unwrap()]);
+        }
+        root(&["/usr/bin/systemctl", "--global", "enable", &name]);
+        call("/usr/bin/systemctl", &["--user", "daemon-reload"]);
+        let is = |unit: &str| {
+            let out = Command::new("/usr/bin/systemctl").args(["--user", "is-enabled", unit]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        let state = || (links(own, &stem), links(folder, &stem), is(&name), is(&also));
+        assert_eq!((state().1.len(), is(&name), is(&also)), (2, "enabled".into(), "enabled".into()));
+        there_and_back(Change::Unit { name: name.clone(), user: true, on: false }, state);
+
+        // Switched off for good, both of them, and on again without the history.
+        crate::sweep::units::switch(&name, true, false).unwrap();
+        assert_eq!([is(&name), is(&also)], ["masked", "masked"]);
+        there_and_back(Change::Unit { name: name.clone(), user: true, on: true }, state);
+        crate::sweep::units::switch(&name, true, true).unwrap();
+        assert_eq!((links(own, &stem).len(), is(&name), is(&also)), (0, "enabled".into(), "enabled".into()));
+
+        // A file of the user has the place of the mask.
+        fs::copy(folder.join(&name), own.join(&name)).unwrap();
+        call("/usr/bin/systemctl", &["--user", "daemon-reload"]);
+        let off = Change::Unit { name: name.clone(), user: true, on: false };
+        assert!(crate::sweep::possible(&off).unwrap_err().en.contains("for all users"));
+        fs::remove_file(own.join(&name)).unwrap();
+        root(&["/usr/bin/systemctl", "--global", "disable", &name]);
+        root(&["/usr/bin/rm", folder.join(&name).to_str().unwrap(), folder.join(&also).to_str().unwrap()]);
+        call("/usr/bin/systemctl", &["--user", "daemon-reload"]);
+    }
+
     #[test]
     fn a_unit_of_the_system() {
         if !on_a_runner() {
@@ -334,7 +382,9 @@ mod linux {
         let id = fs::metadata("/proc/self").unwrap().uid();
         let place = format!("/run/user/{id}");
         if std::env::var("XDG_RUNTIME_DIR").is_ok_and(|dir| dir == place) {
-            return unit(&home.join(".config/systemd/user"), true, "default.target");
+            let own = home.join(".config/systemd/user");
+            unit(&own, true, "default.target");
+            return unit_for_everybody(&own);
         }
         // The runner has no session, so its own systemd has to be started first.
         call("/usr/bin/sudo", &["-n", "/usr/bin/loginctl", "enable-linger", &id.to_string()]);

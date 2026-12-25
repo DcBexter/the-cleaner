@@ -19,10 +19,9 @@ mod units;
 
 #[cfg(test)]
 pub(crate) use changes::Before;
-pub use changes::possible;
-pub(crate) use changes::{Backup, undo};
 #[allow(unused_imports, reason = "for orphans and background, which have to make their changes with it")]
-pub(crate) use changes::{if_still, if_still_with};
+pub(crate) use changes::{Backup, drop_moved, if_still, if_still_with, needs_admin, undo};
+pub use changes::{possible, possible_trace};
 
 use crate::context;
 use crate::finding::{Area, Done, Finding, Open, Plan, Report, Rows};

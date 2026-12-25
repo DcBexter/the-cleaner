@@ -110,6 +110,7 @@ const TRACES: &[&str] = &[
     r"hkcu\software\microsoft\office\*\*\reading locations",
     r"hkcu\software\microsoft\office\*\*\security\trusted documents\trustrecords",
     r"hkcu\software\microsoft\office\*\common\officestart\web\templates",
+    r"hkcu\identities\*\software\microsoft\outlook express\*\recent stationery list",
     // Browsers that do not keep to `Software`
     r"hkcu\360\**",
     r"hkcu\aol\**",
@@ -118,7 +119,6 @@ const TRACES: &[&str] = &[
     r"hklm\software\microsoft\microsoft sql server\*\tools\shell\*mrulist",
     r"hklm\software\microsoft\radar\heapleakdetection\diagnosedapplications",
     r"hklm\software\microsoft\esent\process",
-    r"hklm\software\microsoft\windows\currentversion\installservice\state\categorycache",
     r"hklm\software\microsoft\windows\windows error reporting\*livekernelreports\*",
 ];
 
@@ -134,10 +134,13 @@ const TRACE_VALUES: &[(&str, &str)] = &[
     (r"hkcu\software\microsoft\office\common", "fontbmpcache"),
     (r"hkcu\software\microsoft\office\*\mse", "lastloadedsolution"),
     (r"hkcu\software\microsoft\office\*\common\internet", "userwhlinknavigation"),
+    // The places of appointments, in the middle of a mail profile
+    (r"hkcu\software\microsoft\office\*\outlook\profiles\*\0a0d020000000000c000000000000046", "101f0445"),
     (r"hkcu\software\microsoft\office\*\outlook\diagnostics\bootdiagnosticsdata", "bootdiagnosticslogfile"),
     (r"software\microsoft\windows\windows error reporting\debug", "storelocation"),
     (r"hklm\software\microsoft\windows\windows error reporting\fulllivekernelreports", "lastfulllivereport"),
     (r"hklm\software\microsoft\*games\**", "zone"),
+    (r"hklm\software\odbc\temporary (volatile) jet dsn *", "defaultdir"),
 ];
 /// Hives of Windows itself, in which services leave the same traces as a user. The usual lists count there too, but
 /// only for programs and traces.
@@ -435,12 +438,13 @@ pub(crate) fn text_of(data: &RegData) -> String {
 
 #[cfg(windows)]
 pub(crate) use win::{
-    announce, delete_all, delete_tree, delete_value, flat, is_reachable, is_there, restore, set_value, tree, value,
+    announce, delete_all, delete_tree, delete_value, flat, is_reachable, is_there, restore, restore_into, set_value,
+    tree, value,
 };
 
 /// To build traps and rights, the way somebody else would.
 #[cfg(all(test, windows))]
-pub(crate) use win::{create_over, plant_link, remove_link, set_rules, write_if_there};
+pub(crate) use win::{create_over, plant_link, remove_link, rights_from, set_rules, write_if_there};
 
 #[cfg(not(windows))]
 pub(crate) use none::{
@@ -507,11 +511,8 @@ mod win {
     use std::io;
     use windows::Wdk::System::Registry::NtDeleteKey;
     use windows::Win32::Foundation::{
-        ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE, HLOCAL, LPARAM, LocalFree,
+        ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE, LPARAM,
         RtlNtStatusToDosError, STATUS_CANNOT_DELETE, WIN32_ERROR, WPARAM,
-    };
-    use windows::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
     use windows::Win32::Security::{
         DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
@@ -670,22 +671,18 @@ mod win {
         Closed,
     }
 
+    fn closed() -> Result<rights::Local, Text> {
+        rights::descriptor("D:P(A;;KA;;;OW)(A;;KA;;;SY)(A;;KA;;;BA)").map_err(|e| super::super::failed(&e))
+    }
+
     /// Creates a key that is not there. One that came in between, link or not, is an error.
     fn fresh(parent: HKEY, name: &str, key: &str, rights: Rights) -> Result<Hkey, Text> {
-        let mut descriptor = PSECURITY_DESCRIPTOR::default();
-        if rights == Rights::Closed {
-            let rules = w!("D:P(A;;KA;;;OW)(A;;KA;;;SY)(A;;KA;;;BA)");
-            // SAFETY: the text is a constant, `descriptor` is valid memory for the result, freed below.
-            unsafe {
-                ConvertStringSecurityDescriptorToSecurityDescriptorW(rules, SDDL_REVISION_1, &mut descriptor, None)
-            }
-            .map_err(|e| super::super::failed(&e))?;
-        }
-        let attributes = SECURITY_ATTRIBUTES {
+        let rules = if rights == Rights::Closed { Some(closed()?) } else { None };
+        let attributes = rules.as_ref().map(|rules| SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor.0,
+            lpSecurityDescriptor: rules.0,
             bInheritHandle: false.into(),
-        };
+        });
         let access = KEY_READ | KEY_SET_VALUE | KEY_CREATE_SUB_KEY | REG_SAM_FLAGS(CHANGE_RIGHTS);
         let (mut out, mut how) = (HKEY::default(), REG_CREATE_KEY_DISPOSITION::default());
         // SAFETY: `parent` is open, `attributes` lives during the call, both results are valid memory.
@@ -697,13 +694,11 @@ mod win {
                 None,
                 REG_OPTION_OPEN_LINK,
                 access,
-                (rights == Rights::Closed).then_some(&raw const attributes),
+                attributes.as_ref().map(|attributes| &raw const *attributes),
                 &mut out,
                 Some(&mut how),
             )
         };
-        // SAFETY: the memory comes from the call above or is null, both are fine here.
-        let _ = unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
         done(rc, key)?;
         let hkey = Hkey(out);
         if how == REG_CREATED_NEW_KEY { Ok(hkey) } else { Err(changing(key)) }
@@ -996,29 +991,40 @@ mod win {
         for saved in keys {
             let rights = if saved.rights.is_some() { Rights::Closed } else { Rights::Inherited };
             let Some((hkey, is_new)) = reach(&saved.key, KEY_SET_VALUE, Some(rights))? else { continue };
-            for (name, value) in &saved.values {
-                // For a text without a zero at the end Windows looks one character further and takes a zero it finds
-                // there along. So something else stands there, and every byte comes back as it was.
-                let mut data = value.data.clone();
-                data.extend([0xFF; 2]);
-                // SAFETY: the data lives during the call.
-                let rc = unsafe {
-                    RegSetValueExW(
-                        hkey.0,
-                        &HSTRING::from(name),
-                        None,
-                        REG_VALUE_TYPE(value.kind),
-                        Some(&data[..value.data.len()]),
-                    )
-                };
-                done(rc, name)?;
-            }
+            write(&hkey, saved)?;
             if let Some(rights) = saved.rights.as_ref().filter(|_| is_new) {
                 new.push((hkey, rights, &saved.key));
             }
         }
         // Last, because the old rights may not let us add the keys below.
         new.iter().try_for_each(|(hkey, rights, key)| set_rights(hkey, rights, key))
+    }
+
+    /// The same when Windows has just made the first key for us, as it does for a service. That one has the usual
+    /// rights so far, and gets its own like the others.
+    pub(crate) fn restore_into(keys: &[SavedKey]) -> Result<(), Text> {
+        let Some((SavedKey { key, rights: Some(rights), .. }, _)) = keys.split_first() else { return restore(keys) };
+        let access = REG_SAM_FLAGS(CHANGE_RIGHTS);
+        let (hkey, _) = reach(key, access, None)?.ok_or_else(|| changing(key))?;
+        let rules = closed()?;
+        // SAFETY: `hkey` is open for this, the rules live during the call.
+        let rc = unsafe { RegSetKeySecurity(hkey.0, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR(rules.0)) };
+        done(rc, key)?;
+        restore(keys)?;
+        set_rights(&hkey, rights, key)
+    }
+
+    fn write(hkey: &Hkey, saved: &SavedKey) -> Result<(), Text> {
+        for (name, value) in &saved.values {
+            // For a text without a zero at the end Windows looks one character further and takes a zero it finds there
+            // along. So something else stands there, and every byte comes back as it was.
+            let mut data = value.data.clone();
+            data.extend([0xFF; 2]);
+            let (kind, data) = (REG_VALUE_TYPE(value.kind), &data[..value.data.len()]);
+            // SAFETY: the data lives during the call.
+            done(unsafe { RegSetValueExW(hkey.0, &HSTRING::from(name), None, kind, Some(data)) }, name)?;
+        }
+        Ok(())
     }
 
     /// Tells the running programs that the variables have changed, so a new prompt has the new PATH.
@@ -1084,19 +1090,26 @@ mod win {
             .ok()
     }
 
+    /// The bytes that [`SavedKey::rights`] has for this short form.
+    #[cfg(test)]
+    pub(crate) fn rights_from(rules: &str) -> Vec<u8> {
+        let rules = rights::descriptor(rules).unwrap();
+        // SAFETY: Windows made the descriptor in one piece of memory, and says how long that is.
+        unsafe {
+            let len = windows::Win32::Security::GetSecurityDescriptorLength(PSECURITY_DESCRIPTOR(rules.0));
+            std::slice::from_raw_parts(rules.0.cast::<u8>(), len as usize).to_vec()
+        }
+    }
+
     /// Sets the rights of a key from their short form.
     #[cfg(test)]
     pub(crate) fn set_rules(key: &str, rules: &str) {
         let (root, path) = split(key).unwrap();
         let hkey = open(root, path, FOLLOW, REG_SAM_FLAGS(CHANGE_RIGHTS), key).unwrap().unwrap();
-        let mut descriptor = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: `descriptor` is valid memory for the result, the few bytes are left to the end of the test.
-        unsafe {
-            let rules = HSTRING::from(rules);
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(&rules, SDDL_REVISION_1, &mut descriptor, None)
-                .unwrap();
-            RegSetKeySecurity(hkey.0, DACL_SECURITY_INFORMATION, descriptor).ok().unwrap();
-        }
+        let rules = rights::descriptor(rules).unwrap();
+        // SAFETY: the rules live during the call.
+        let rc = unsafe { RegSetKeySecurity(hkey.0, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR(rules.0)) };
+        rc.ok().unwrap();
     }
 }
 
@@ -1235,6 +1248,53 @@ mod tests {
         ] {
             assert!(!key(place), "{place}");
         }
+    }
+
+    /// Winapp2 names traces below keys of Windows that the lists above have to know. What we refuse is refused for a
+    /// reason, and nothing else is missing.
+    #[test]
+    fn of_winapp2_only_these_are_refused() {
+        let list = include_str!("../../../../rules/winapp2/winapp2.ini");
+        let entries = list.lines().filter(|line| line.starts_with("RegKey")).filter_map(|line| line.split_once('='));
+        let refused: Vec<&str> = entries
+            .map(|(_, entry)| entry)
+            .filter(|entry| {
+                let mut parts = entry.split('|');
+                let key = parts.next().unwrap_or_default().to_owned();
+                let mut names = parts.peekable();
+                if names.peek().is_none() {
+                    return allowed(&Change::RegKey { key }).is_err();
+                }
+                names.any(|name| allowed(&Change::RegValue { key: key.clone(), name: name.into() }).is_err())
+            })
+            .collect();
+        let meant = [
+            // Settings, no traces: which program opens what, the media keys, scan profiles, autostart that somebody
+            // switched off, crash dumps, where Windows asks for its files, and a list of the disk cleanup itself.
+            r"hkcu\software\microsoft\windows\currentversion\explorer\fileexts",
+            r"hku\.default\software\microsoft\windows\currentversion\explorer\fileexts",
+            r"hkcu\software\classes\mime\database\content type",
+            r"hkcu\software\microsoft\keyboard\native media players",
+            r"hkcu\software\microsoft\windows\currentversion\wia",
+            r"hk*\software\microsoft\windows\currentversion\run*\apr_deactivated",
+            r"hklm\software\microsoft\windows\windows error reporting\localdumps",
+            r"hklm\software\microsoft\windows\currentversion\setup|installation sources",
+            r"hklm\software\*microsoft\windows\currentversion\explorer\volumecaches\active setup temp folders|folder",
+            // Everybody may write there, so with administrator rights nothing goes.
+            r"hklm\software\*microsoft\tracing",
+            r"hklm\software\microsoft\windows\currentversion\installservice\state\categorycache",
+            // Below `SYSTEM`. Windows writes it again from memory when it shuts down.
+            r"hklm\system\currentcontrolset\control\session manager\appcompatcache|*",
+            // A program for passwords: its driver, and classes whose names do not say whose they are.
+            r"hklm\system\currentcontrolset\*\*block_reader",
+            r"hklm\software\classes\.mpf",
+            r"hklm\software\classes\mpr.dochostuihandler",
+        ];
+        let more: Vec<_> = refused
+            .iter()
+            .filter(|entry| !meant.iter().any(|pattern| wildcard(pattern, &entry.to_lowercase())))
+            .collect();
+        assert!(more.is_empty() && !refused.is_empty(), "{more:#?}");
     }
 
     #[test]

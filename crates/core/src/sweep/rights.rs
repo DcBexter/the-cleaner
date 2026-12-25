@@ -13,7 +13,16 @@ pub(crate) fn only_admins(path: &Path) -> io::Result<bool> {
     }
     // Next to a program a library could be planted, so its folder is checked as strictly as the program.
     let strict = if std::fs::metadata(path)?.is_dir() { 1 } else { 2 };
-    sys::only_admins(path, strict)
+    sys::only_admins(path, strict, false)
+}
+
+/// The same about a folder where files are moved in or out: others may take something away, as long as they cannot put
+/// anything in its place. Windows lets whoever is signed in delete, but not add, in the start menu of all users.
+pub(super) fn only_admins_add(folder: &Path) -> io::Result<bool> {
+    if !folder.is_absolute() {
+        return Ok(false);
+    }
+    sys::only_admins(folder, 1, true)
 }
 
 /// The account of this process: its SID, on Linux the number of the user. Backups name it, because `HKCU` and the units
@@ -26,7 +35,7 @@ pub(crate) fn account() -> &'static str {
 #[cfg(windows)]
 pub(crate) use sys::sid_of;
 #[cfg(windows)]
-pub(super) use sys::{key_is_closed, may_give_away, own_token};
+pub(super) use sys::{Local, descriptor, key_is_closed, may_give_away, own_token};
 
 /// Creates one folder for our own data with administrator rights: others may look at the names, and with `readable`
 /// into the files, but never write. One that is already there is left as it is, ask [`only_admins`] afterwards.
@@ -47,7 +56,8 @@ mod sys {
     /// As many as Linux itself follows
     const MAX_LINKS: usize = 40;
 
-    pub(super) fn only_admins(path: &Path, strict: usize) -> io::Result<bool> {
+    /// Linux has one right for both, taking away and adding.
+    pub(super) fn only_admins(path: &Path, strict: usize, _others_delete: bool) -> io::Result<bool> {
         // The way as it is written, and from every link on it the way it leads to: whoever can swap one of them in the
         // middle decides where it ends.
         let mut waiting = vec![path.to_path_buf()];
@@ -128,24 +138,32 @@ mod sys {
     /// Delete, change the rights, take over, everything (generic)
     const TAKE: u32 = 0x1_0000 | 0x4_0000 | 0x8_0000 | 0x1000_0000;
     const GENERIC_WRITE: u32 = 0x4000_0000;
+    /// Delete a file or folder, and what is inside
+    const DELETE: u32 = 0x1_0000 | 0x40;
     /// And delete what is inside
     const SWAP: u32 = TAKE | 0x40;
     /// Write or add files, append or add folders, write attributes: those turn an empty folder into a link
     const WRITE: u32 = SWAP | 0x2 | 0x4 | 0x10 | 0x100 | GENERIC_WRITE;
-    /// Set values, create keys and links
-    const WRITE_KEY: u32 = TAKE | 0x2 | 0x4 | 0x20 | GENERIC_WRITE;
+    /// Set values and create keys. The right for links (0x20) alone makes none: a link is a key too, so it takes 0x4 as
+    /// well. Windows Installer gives everybody 0x20 on all its entries.
+    const WRITE_KEY: u32 = TAKE | 0x2 | 0x4 | GENERIC_WRITE;
     const INHERIT_ONLY: u8 = 0x8;
 
-    pub(super) fn only_admins(path: &Path, strict: usize) -> io::Result<bool> {
+    /// `others_delete`: that is fine where they cannot add anything, neither there nor in the folder around it.
+    pub(super) fn only_admins(path: &Path, strict: usize, others_delete: bool) -> io::Result<bool> {
         let real = fs::canonicalize(path)?;
         // A share belongs to someone else, whatever it says.
         if !places::same(&long(path)?, &real) || real.to_string_lossy().to_lowercase().starts_with(r"\\?\unc\") {
             return Ok(false);
         }
+        // May others take away the place we just looked at?
+        let mut deleted = false;
         for (level, place) in real.ancestors().enumerate() {
-            if !closed(place, if level < strict { WRITE } else { SWAP })? {
+            let all = closed(place, if level < strict || deleted { WRITE } else { SWAP })?;
+            if !all && !(others_delete && closed(place, WRITE & !DELETE)?) {
                 return Ok(false);
             }
+            deleted = !all;
         }
         Ok(true)
     }
@@ -153,12 +171,7 @@ mod sys {
     /// The same for an open key of the registry, without what is above it. `strict`: nobody else writes there either,
     /// otherwise only: nobody else can delete or take it.
     pub(crate) fn key_is_closed(key: HKEY, strict: bool) -> io::Result<bool> {
-        let rights = if strict { WRITE_KEY } else { TAKE };
-        // The accounts of single services, such as the firewall with its own rules: no program can sign in as one. And
-        // the users of a terminal server in its old mode, whom Windows lets write to the list of programs: nobody is
-        // one unless an administrator turns that mode on.
-        let also = |sid: &str| sid.starts_with("S-1-5-80-") || sid == "S-1-5-13";
-        ask(rights, also, |owner, acl, descriptor| {
+        ask_key(strict, |owner, acl, descriptor| {
             let what = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
             // SAFETY: the caller holds the key open, the three pointers are valid memory for the results.
             unsafe {
@@ -166,6 +179,18 @@ mod sys {
                 GetSecurityInfo(key, SE_REGISTRY_KEY, what, Some(owner), None, Some(acl), None, Some(descriptor))
             }
         })
+    }
+
+    fn ask_key(
+        strict: bool,
+        read: impl FnOnce(&mut PSID, &mut *mut ACL, &mut PSECURITY_DESCRIPTOR) -> WIN32_ERROR,
+    ) -> io::Result<bool> {
+        let rights = if strict { WRITE_KEY } else { TAKE };
+        // The accounts of single services, such as the firewall with its own rules: no program can sign in as one. And
+        // the users of a terminal server in its old mode, whom Windows lets write to the list of programs: nobody is
+        // one unless an administrator turns that mode on.
+        let also = |sid: &str| sid.starts_with("S-1-5-80-") || sid == "S-1-5-13";
+        ask(rights, also, read)
     }
 
     /// Without the short names of DOS (`RUNNER~1`). Links stay links.
@@ -333,30 +358,35 @@ mod sys {
     pub(super) fn admin_folder(path: &Path, readable: bool) -> io::Result<()> {
         // Owned by the administrators, nothing inherited. Users: names in every folder, files only when `readable`.
         let users = if readable { "OICI" } else { "CI" };
-        let rules = format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;{users};0x1200a9;;;BU)");
-        let mut descriptor = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: `descriptor` is valid memory for the result.
-        unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                &HSTRING::from(rules),
-                SDDL_REVISION_1,
-                &mut descriptor,
-                None,
-            )
-        }
-        .map_err(io::Error::other)?;
-        let _free = Local(descriptor.0);
+        folder_with(path, &format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;{users};0x1200a9;;;BU)"))
+    }
+
+    /// Creates a folder with these rights.
+    pub(super) fn folder_with(path: &Path, rules: &str) -> io::Result<()> {
+        let rules = descriptor(rules)?;
         let attributes = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor.0,
+            lpSecurityDescriptor: rules.0,
             bInheritHandle: false.into(),
         };
         // SAFETY: `attributes` and what it points to live during the call.
         unsafe { CreateDirectoryW(&HSTRING::from(path), Some(&attributes)) }.map_err(super::io_error)
     }
 
+    /// Owner and rights from their short form.
+    pub(crate) fn descriptor(rules: &str) -> io::Result<Local> {
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: `descriptor` is valid memory for the result.
+        unsafe {
+            let rules = HSTRING::from(rules);
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(&rules, SDDL_REVISION_1, &mut descriptor, None)
+        }
+        .map_err(super::io_error)?;
+        Ok(Local(descriptor.0))
+    }
+
     /// Memory that Windows wants back with LocalFree.
-    struct Local(*mut c_void);
+    pub(crate) struct Local(pub *mut c_void);
 
     impl Drop for Local {
         fn drop(&mut self) {
@@ -371,6 +401,37 @@ mod sys {
         fn drop(&mut self) {
             // SAFETY: the token is ours and closed only here.
             let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::mem::ManuallyDrop;
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::Security::{GetSecurityDescriptorDacl, GetSecurityDescriptorOwner};
+
+        /// The rights Windows Installer sets on its entries: everybody may read, and has the right for links.
+        #[test]
+        fn the_right_for_links_alone_does_not_open_a_key() {
+            let closed = |rules: &str| {
+                // `ask_key` frees it.
+                let made = ManuallyDrop::new(descriptor(rules).unwrap());
+                ask_key(true, |owner, acl, whole| {
+                    *whole = PSECURITY_DESCRIPTOR(made.0);
+                    let (mut there, mut usual) = Default::default();
+                    // SAFETY: `whole` is the descriptor from above, the other pointers are valid memory.
+                    unsafe {
+                        GetSecurityDescriptorOwner(*whole, owner, &mut usual).unwrap();
+                        GetSecurityDescriptorDacl(*whole, &mut there, acl, &mut usual).unwrap();
+                    }
+                    ERROR_SUCCESS
+                })
+                .unwrap()
+            };
+            assert!(closed("O:SYD:(A;OICI;KA;;;SY)(A;OICI;CCSWRPWPRC;;;WD)(A;OICI;KA;;;BA)"));
+            assert!(!closed("O:SYD:(A;OICI;KA;;;SY)(A;OICI;CCLCSWRPWPRC;;;WD)"), "may create keys too, so links");
+            assert!(!closed("O:SYD:(A;OICI;KA;;;SY)(A;OICI;CCDCSWRPRC;;;WD)"), "may set values");
         }
     }
 }
@@ -418,6 +479,30 @@ mod tests {
         let data = std::env::var("ProgramData").unwrap();
         assert!(!only_admins(Path::new(&data)).unwrap());
         assert!(only_admins(Path::new(r"C:\Windows")).unwrap());
+    }
+
+    /// The start menu of all users: whoever is signed in may delete there. Making such a folder takes administrator
+    /// rights, so this only says something on the runners.
+    #[cfg(windows)]
+    #[test]
+    fn where_others_may_only_delete_files_can_be_moved() {
+        if !context::is_elevated() {
+            return;
+        }
+        let dir = test_dir();
+        let make = |name: &str, users: &str| {
+            let folder = dir.path().join(name);
+            sys::folder_with(&folder, &format!("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;{users};;;BU)"))
+                .unwrap();
+            let inside = folder.join("inside");
+            sys::folder_with(&inside, "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1300e9;;;BU)").unwrap();
+            [&folder, &inside].map(|folder| (only_admins(folder).unwrap(), only_admins_add(folder).unwrap()))
+        };
+        // Read and delete, as everywhere in the start menu. The second folder is always like that.
+        assert_eq!(make("delete", "0x1300e9"), [(false, true), (false, true)]);
+        // Whoever may delete the inner one and add another beside it has swapped it.
+        assert_eq!(make("add", "0x1200ad"), [(false, false), (false, false)]);
+        assert_eq!(make("read", "0x1200a9"), [(true, true), (false, true)]);
     }
 
     #[cfg(windows)]

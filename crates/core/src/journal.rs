@@ -21,6 +21,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// How long the log and the backups stay.
 pub const KEEP_DAYS: i64 = 90;
 const DAY: i64 = 24 * 60 * 60;
+/// A folder with this name holds small files that `sweep` moved away instead of deleting them, usually one beside the
+/// backups. They go with the backup that could bring them back.
+pub(crate) const MOVED: &str = ".the-cleaner";
 /// Nobody holds the lock for long. Who still waits after this goes on without the log or says so.
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -416,26 +419,12 @@ impl Journal {
     pub fn clear(&self) -> io::Result<()> {
         let _lock = self.lock()?;
         for (_, _, file) in Self::saved(&self.backups()) {
-            fs::remove_file(file)?;
+            forget(&file)?;
         }
-        self.drop_moved(i64::MAX)?;
         match fs::remove_file(self.log_file()) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         }
-    }
-
-    /// Sources let `sweep` move small files here instead of deleting them, into a folder for each search, `moved/<run>`.
-    /// Drops those from before this time.
-    fn drop_moved(&self, cutoff: i64) -> io::Result<()> {
-        let Ok(folders) = fs::read_dir(self.own().join("moved")) else { return Ok(()) };
-        for folder in folders.flatten() {
-            let run = folder.file_name().to_str().and_then(|name| name.parse().ok());
-            if run.is_some_and(|run| seconds(run) < cutoff) {
-                fs::remove_dir_all(folder.path())?;
-            }
-        }
-        Ok(())
     }
 
     /// Drops lines and backups older than 90 days.
@@ -443,12 +432,11 @@ impl Journal {
         let _lock = self.lock()?;
         let cutoff = now - KEEP_DAYS * DAY;
         for (run, _, file) in Self::saved(&self.backups()) {
+            // One that is stuck does not hold up the others, and has another try next time.
             if seconds(run) < cutoff {
-                fs::remove_file(file)?;
+                let _ = forget(&file);
             }
         }
-        // Twice as long: their number is that of the search, and the window may have been open for days since then.
-        self.drop_moved(cutoff - KEEP_DAYS * DAY)?;
         let file = self.log_file();
         let Ok(text) = fs::read(&file) else { return Ok(()) };
         let mut kept = Vec::with_capacity(text.len());
@@ -469,6 +457,14 @@ impl Journal {
         }
         Ok(())
     }
+}
+
+/// Deletes a backup, and before it the files that only this backup could bring back.
+fn forget(backup: &Path) -> io::Result<()> {
+    for Backup { change, .. } in Saving::read(backup).map(|saving| saving.changes).unwrap_or_default() {
+        sweep::drop_moved(&change).map_err(|why| said(io::ErrorKind::Other, &why.de, &why.en))?;
+    }
+    fs::remove_file(backup)
 }
 
 /// What a file in the folder of backups is.
@@ -652,16 +648,37 @@ mod tests {
             journal.record(&[entry(time as u64 * 1000, time)]).unwrap();
             change(&journal, time as u64 * 1000, &dir.path().join("a"), b"", "");
         }
-        let moved = |days: i64| journal.own().join(format!("moved/{}/a", (now - days * DAY) * 1000));
-        for days in [181, 179] {
-            fs::create_dir_all(moved(days)).unwrap();
-        }
         journal.prune(now).unwrap();
         let runs = journal.runs();
         assert_eq!((runs.len(), runs[0].entries.len(), runs[0].undoable), (1, 1, 1));
-        assert!(!moved(181).exists() && moved(179).exists());
         journal.clear().unwrap();
-        assert!(journal.runs().is_empty() && !moved(179).exists());
+        assert!(journal.runs().is_empty());
+    }
+
+    /// A shortcut from a desktop on another drive waits there and not beside the history.
+    #[test]
+    fn moved_files_go_with_the_backup_that_could_bring_them_back() {
+        let dir = rights::test_dir();
+        let journal = Journal::at(dir.path().join("h"), true);
+        let (now, there) = (1_000_000_000, dir.path().join("other drive"));
+        let moved = |days: i64, kept: &str| {
+            let run = (now - days * DAY) as u64 * 1000;
+            let to = there.join(kept).join(run.to_string()).join("0").join("a.lnk");
+            fs::create_dir_all(to.parent().unwrap()).unwrap();
+            fs::write(&to, "x").unwrap();
+            let change = Change::MoveFile { from: there.join(format!("{days}.lnk")), to: to.clone() };
+            journal.backup(run, 1, "own:x", &Text::same("x"), &[Backup { change, before: Before::Nothing }]).unwrap();
+            (run, to)
+        };
+        let ((_, old), (_, elsewhere)) = (moved(91, MOVED), moved(92, "a folder of the user"));
+        let ((back, undone), (_, young)) = (moved(89, MOVED), moved(88, MOVED));
+        journal.prune(now).unwrap();
+        assert!(!old.ancestors().nth(2).unwrap().exists(), "with the folders made for it");
+        assert!(elsewhere.exists(), "only what lies in our folder");
+        assert!(journal.undo(back).open.is_empty() && there.join("89.lnk").exists());
+        assert!(!undone.ancestors().nth(2).unwrap().exists() && young.exists());
+        journal.clear().unwrap();
+        assert!(!there.join(MOVED).exists() && there.join("89.lnk").exists() && journal.runs().is_empty());
     }
 
     #[test]
