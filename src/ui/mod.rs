@@ -580,7 +580,7 @@ impl App {
             Act::OpenBin => self.show_outside(Shown::Bin, t("Papierkorb", "Recycle bin")),
             Act::SystemSettings(page) => self.show_outside(Shown::Settings(page), page),
             Act::OpenLog => {
-                if let Some(dir) = work::journal_dir() {
+                if let Some(dir) = work::log_dir() {
                     let log = dir.join("history.jsonl");
                     // without a log there is still the folder with the backups
                     let what = if log.is_file() { Shown::Text(&log) } else { Shown::Folder(&dir) };
@@ -778,7 +778,9 @@ impl App {
     /// What is going on right now, whatever tab is in front. It keeps other buttons grey, so it has to be said.
     fn busy(&self, cleaning: Option<(u64, u64, u64)>) -> Option<Busy> {
         let told = |de: &'static str, en: &'static str, name: &str| t(de, en).replace("{}", name);
-        let of = |text: String, cancel| Some(Busy { text, more: String::new(), cancel });
+        let hint = self.job.as_ref().and_then(|job| job.stream.progress.hint());
+        let hint = hint.as_ref().map(get).unwrap_or_default();
+        let of = |text: String, cancel| Some(Busy { text, more: hint.to_owned(), cancel });
         if let Some((program, _)) = &self.asking {
             let text = told(
                 "{}: Es wird nachgesehen, wie es sich entfernen lässt …",
@@ -803,7 +805,7 @@ impl App {
         match &job.doing {
             Doing::Clean => {
                 let (size, finished, of) = cleaning.unwrap_or_default();
-                let more = format!("{} · {finished} {} {of}", say::bytes(size), t("von", "of"));
+                let more = format!("{} · {finished} {} {of} {hint}", say::bytes(size), t("von", "of"));
                 Some(Busy { text: t("Räumt auf …", "Cleaning up …").to_owned(), more, cancel: true })
             }
             Doing::Fix(_) => {

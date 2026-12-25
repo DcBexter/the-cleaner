@@ -231,8 +231,13 @@ pub fn journal(log: bool) -> Option<Journal> {
     journal_dir().map(|dir| Journal::new(dir, log))
 }
 
-pub fn journal_dir() -> Option<PathBuf> {
+fn journal_dir() -> Option<PathBuf> {
     Journal::default_dir(&Context::new())
+}
+
+/// Where the log of this program is written right now.
+pub fn log_dir() -> Option<PathBuf> {
+    if context::is_elevated() { Journal::admin_dir() } else { journal_dir() }
 }
 
 /// Empties the history. That of the runs with administrator rights only when there are some, because the system asks
