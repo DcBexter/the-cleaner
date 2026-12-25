@@ -204,6 +204,7 @@ fn shot_path(args: &[String]) -> Option<PathBuf> {
 }
 
 fn main() -> eframe::Result {
+    cleaner_core::libraries::only_from_the_system();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../packaging/icon.png")).expect("icon.png");
     // Wayland ordnet das Fenster über diese Kennung der Datei the-cleaner.desktop zu

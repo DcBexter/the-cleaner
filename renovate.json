@@ -1,4 +1,16 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>DcBexter/rust-bausteine:rust"]
+  "extends": ["github>DcBexter/rust-bausteine:rust"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Solange rust-bausteine von einem Branch kommt, übergeht Renovate es in Cargo.toml. Sobald es dort eine neuere Version als v0.4.10 gibt, macht diese Regel daraus einen PR, der auf sie umstellt. Danach greift sie nicht mehr und kann weg",
+      "managerFilePatterns": ["/(^|/)Cargo\\.toml$/"],
+      "matchStrings": ["(?<depName>rust-bausteine)\", branch = \"[^\"]+\""],
+      "packageNameTemplate": "DcBexter/rust-bausteine",
+      "currentValueTemplate": "v0.4.10",
+      "datasourceTemplate": "github-tags",
+      "autoReplaceStringTemplate": "{{{depName}}}\", tag = \"{{{newValue}}}\""
+    }
+  ]
 }
