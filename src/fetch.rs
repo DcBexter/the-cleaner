@@ -41,6 +41,10 @@ impl Outcome {
                 "Im Internet liegt gerade eine ältere Liste. Die bisherigen Regeln gelten weiter.",
                 "There is an older list on the internet right now. The rules from before still count.",
             ),
+            Self::Refused(Refused::Elevated) => t(
+                "Mit Adminrechten gelten nur die eingebauten Regeln. Bitte ohne Adminrechte aktualisieren.",
+                "With administrator rights only the rules in the program count. Please update without them.",
+            ),
             Self::Refused(_) => t(
                 "Die geladene Liste ist unvollständig. Die bisherigen Regeln gelten weiter.",
                 "The list that was loaded is not complete. The rules from before still count.",
@@ -50,10 +54,16 @@ impl Outcome {
     }
 }
 
-/// Looks for a newer list and puts it in place.
+/// Looks for a newer list and puts it in place. One that was refused before is loaded again, so the reason is known.
 pub fn rules(program: &Program) -> Outcome {
+    go(program, None)
+}
+
+fn go(program: &Program, refused: Option<&str>) -> Outcome {
     let seen = store::info().etag;
-    look(seen.as_deref(), |url| update::download(program, url, 2), store::install, || store::unchanged().is_ok())
+    look(seen.as_deref(), refused, |url| update::download(program, url, 2), store::install, || {
+        let _ = store::unchanged();
+    })
 }
 
 /// The same, but only when `wanted` in the settings and when the last look was more than a day ago. Without a
@@ -62,7 +72,7 @@ pub fn rules_if_due(program: &Program, wanted: bool) -> Option<Outcome> {
     if !wanted || !store::due(now()) {
         return None;
     }
-    let outcome = rules(program);
+    let outcome = go(program, store::info().refused.as_deref());
     if matches!(outcome, Outcome::Failed(_)) {
         let _ = store::unchanged();
     }
@@ -71,9 +81,10 @@ pub fn rules_if_due(program: &Program, wanted: bool) -> Option<Outcome> {
 
 fn look(
     seen: Option<&str>,
+    refused: Option<&str>,
     load: impl Fn(&str) -> Result<Vec<u8>, String>,
     install: impl FnOnce(&[u8], Option<&str>) -> Result<Changes, Refused>,
-    unchanged: impl FnOnce() -> bool,
+    unchanged: impl FnOnce(),
 ) -> Outcome {
     let last = match load(LAST_CHANGE) {
         Ok(answer) => answer,
@@ -90,6 +101,10 @@ fn look(
         unchanged();
         return Outcome::Unchanged;
     }
+    if refused == Some(id) {
+        unchanged();
+        return Outcome::Refused(Refused::Before);
+    }
     // The list as of this change. The address with "master" can lag behind for some minutes, and then we would take the
     // old list for the new one until the next change.
     let url = format!("https://raw.githubusercontent.com/MoscaDotTo/Winapp2/{id}/Non-CCleaner/Winapp2.ini");
@@ -104,26 +119,31 @@ fn look(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
 
     const ID: &str = "0123456789abcdef0123456789abcdef01234567";
+    const BAD: &str = "ffffffffffffffffffffffffffffffffffffffff";
 
     /// What comes out, and which addresses were asked.
     fn run(seen: Option<&str>, answer: &str, installed: Result<Changes, Refused>) -> (Outcome, Vec<String>) {
         let asked = RefCell::new(Vec::new());
+        let noted = Cell::new(false);
         let load = |url: &str| {
             asked.borrow_mut().push(url.to_owned());
             if answer.is_empty() { Err("offline".to_owned()) } else { Ok(answer.as_bytes().to_vec()) }
         };
         let outcome = look(
             seen,
+            Some(BAD),
             load,
             |_, etag| {
                 assert_eq!(etag, Some(ID));
                 installed
             },
-            || true,
+            || noted.set(true),
         );
+        let same = matches!(outcome, Outcome::Refused(Refused::Before)) || seen == Some(ID);
+        assert_eq!(noted.get(), same, "nothing was loaded, but somebody looked");
         (outcome, asked.into_inner())
     }
 
@@ -139,6 +159,8 @@ mod tests {
         }
         assert_eq!(run(None, &answer, Ok(Changes::default())).0, Outcome::Unchanged);
         assert_eq!(run(None, &answer, Err(Refused::NoVersion)).0, Outcome::Refused(Refused::NoVersion));
+        let (outcome, asked) = run(Some(ID), &format!(r#"[{{"sha":"{BAD}"}}]"#), Ok(some));
+        assert_eq!((outcome, asked.len()), (Outcome::Refused(Refused::Before), 1), "not loaded again every day");
     }
 
     #[test]
@@ -158,6 +180,7 @@ mod tests {
             Outcome::Updated(Changes { new: 12, changed: 3 }),
             Outcome::Refused(Refused::Write),
             Outcome::Refused(older),
+            Outcome::Refused(Refused::Elevated),
             Outcome::Refused(Refused::NotText),
             Outcome::Failed("x".into()),
         ] {

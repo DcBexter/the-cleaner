@@ -168,6 +168,8 @@ def check_file(path, rel, seen_ids):
     for key, value in data.get("rule", {}).items() if isinstance(data.get("rule"), dict) else []:
         if "risk" in value and value["risk"] not in RISKS:
             err(rel, f"override '{key}': risk unknown")
+        if "touchy" in value and "reviewed" not in value:
+            err(rel, f"override '{key}': the numbers in touchy need a stamp (--stamp)")
         counts[rel] = counts.get(rel, 0) + 1
 
 
@@ -263,6 +265,11 @@ def load_classes():
     return classes
 
 
+def compared(path, pattern):
+    """What a part is compared as. LocalCache is where a Store app keeps its data, not a cache."""
+    return f"{path}|{pattern}".lower().replace("\\", "/").replace("localcache", "localdata")
+
+
 def classify(text, classes):
     """First class that matches and is not excluded by 'not' wins."""
     for cls in classes:
@@ -275,8 +282,7 @@ def classified(entries, classes):
     """Yield (entry, art, nr, path, pattern, class) for every part."""
     for entry in entries:
         for art, nr, path, pattern in parts(entry):
-            text = f"{path}|{pattern}".lower().replace("\\", "/")
-            yield entry, art, nr, path, pattern, classify(text, classes)
+            yield entry, art, nr, path, pattern, classify(compared(path, pattern), classes)
 
 
 def classes_report():
@@ -375,8 +381,9 @@ def merge(folder):
             if name in weg:
                 skips[name] = weg[name]
             elif name in heikel:
-                nrs = ", ".join(str(n) for n in heikel[name].get("schluessel", []))
-                risks[name] = f"{heikel[name]['grund']} (Schlüssel {nrs})"
+                risks[name] = heikel[name]
+                if heikel[name].get("schluessel"):
+                    stamps[name] = fingerprint(entries[name])
             elif name in entries:
                 stamps[name] = fingerprint(entries[name])
             else:
@@ -385,7 +392,8 @@ def merge(folder):
     lines = text.splitlines()
     lines = add_skips(lines, skips, old)
     for name, grund in risks.items():
-        lines = set_values(lines, name, {"risk": '"touchy"'}, grund)
+        nrs = sorted(set(grund.get("schluessel", [])))
+        lines = set_values(lines, name, {"touchy": nrs} if nrs else {"risk": '"touchy"'}, grund["grund"])
     for name, fp in stamps.items():
         lines = set_values(lines, name, {"reviewed": f'"{fp}"'})
     new = "\n".join(lines) + "\n"

@@ -3,8 +3,8 @@
 
 use super::par_map;
 use crate::context::Context;
-use crate::finding::wildcard;
-use crate::places::temp_root;
+use crate::finding::{Spared, way_below, wildcard};
+use crate::places::{long_name, temp_root};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -55,7 +55,13 @@ fn values(cx: &Context, name: &str) -> Vec<String> {
         vec![cx.var(name).or_else(|| cx.var("HOME").map(|home| home + fallback))]
     };
     all.dedup();
-    all.into_iter().flatten().collect()
+    all.into_iter().flatten().map(|folder| written_out(Path::new(&folder)).to_string_lossy().into_owned()).collect()
+}
+
+/// Windows often has a short name in %TEMP% (`C:\Users\LONGNA~1`). Written out, a folder is the same whichever rule names
+/// it: nothing counts twice, exceptions fit, and nobody takes the way for a link.
+fn written_out(folder: &Path) -> PathBuf {
+    long_name(folder).unwrap_or_else(|| folder.to_path_buf())
 }
 
 /// Where a library of this user really is. Many keep their documents on another drive or in OneDrive.
@@ -175,10 +181,32 @@ pub fn all_below(cx: &Context, base: &Path, rest: &str) -> Vec<PathBuf> {
 
 fn below(cx: &Context, base: &Path, rest: &str, only_folders: bool) -> Vec<PathBuf> {
     let mut walk = Walk { cx, limit: usize::MAX, only_folders, out: Vec::new() };
+    let base = written_out(base);
     if base.is_absolute() && segments(rest).all(|part| part != ".." && part != ".") {
-        walk.go(base.to_path_buf(), &segments(rest).collect::<Vec<_>>(), 0);
+        walk.go(base, &segments(rest).collect::<Vec<_>>(), 0);
     }
     walk.out
+}
+
+/// What a rule path that names an exception means for a set at `folder`. The place itself need not be there yet.
+pub fn spared(cx: &Context, raw: &str, folder: &Path, only: &[String], deep: bool) -> Vec<Spared> {
+    let all = starts(cx, raw).into_iter().filter_map(|start| {
+        let rest = segments(&start.rest).map(str::to_owned);
+        let below = match way_below(&start.base, folder) {
+            // The variable leads to a place in the set
+            Some(way) => way.into_iter().chain(rest).collect(),
+            None => {
+                let own = way_below(folder, &start.base)?;
+                let rest: Vec<String> = rest.collect();
+                if !own.iter().zip(&rest).all(|(name, pattern)| wildcard(pattern, name)) || (own.len() > rest.len() && !deep) {
+                    return None;
+                }
+                rest.into_iter().skip(own.len()).collect()
+            }
+        };
+        Some(Spared { below, only: only.to_vec(), deep })
+    });
+    all.collect()
 }
 
 fn expand(cx: &Context, raw: &str, limit: usize, only_folders: bool) -> Vec<PathBuf> {
@@ -279,6 +307,43 @@ mod tests {
         assert_eq!(exists(&cx, &raw("OTHER")), cfg!(windows), "case");
         assert!(all(&cx, &raw("App 1/../Other")).is_empty(), "never upwards");
         assert_eq!(all(&cx, &raw("**/Cache")).len(), 2);
+    }
+
+    #[test]
+    fn an_exception_is_known_before_its_folder_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_str().unwrap();
+        let cx = Context::fake(&[("HOME", home), ("APPDATA", home)], &[]);
+        let raw = |rest: &str| if cfg!(windows) { format!("%AppData%\\{rest}") } else { format!("~/{rest}") };
+        let set = written_out(dir.path()).join("App").join("Cache");
+        let below = |rest: &str, deep| {
+            let found = spared(&cx, &raw(rest), &set, &[], deep);
+            found.first().map(|spared| spared.below.join("/"))
+        };
+        assert_eq!(below("App/Cache/a/b*", false).as_deref(), Some("a/b*"));
+        assert_eq!(below("A*/Cache", false).as_deref(), Some(""), "the folder itself");
+        assert_eq!((below("App", true).as_deref(), below("App", false)), (Some(""), None), "from above only with all below");
+        assert_eq!(below("Other/Cache/a", true), None);
+    }
+
+    /// The runners of GitHub have such a %TEMP%.
+    #[cfg(windows)]
+    #[test]
+    fn system_a_short_name_is_the_same_folder() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+        let dir = tempfile::Builder::new().prefix("a long name with spaces").tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("App").join("Cache")).unwrap();
+        let long = windows::core::HSTRING::from(dir.path().as_os_str());
+        let mut short = vec![0; long.len() + 1 + dir.path().as_os_str().encode_wide().count()];
+        // SAFETY: the text ends with zero, and the buffer goes along with its length
+        let len = unsafe { GetShortPathNameW(&long, Some(&mut short)) } as usize;
+        let short = String::from_utf16_lossy(&short[..len]);
+        // A drive can have the short names switched off, then both are the same.
+        let cx = Context::fake(&[("APPDATA", &short)], &[]);
+        assert_eq!(folders(&cx, "%AppData%\\App\\Cache"), [written_out(dir.path()).join("App").join("Cache")]);
+        assert_eq!(all_below(&cx, Path::new(&short), "App"), [written_out(dir.path()).join("App")]);
+        assert!(!written_out(Path::new(&short)).to_string_lossy().contains('~'), "{short}");
     }
 
     #[test]

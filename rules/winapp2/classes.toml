@@ -5,6 +5,8 @@
 #   RegKey:  Schlüssel|Wert; ohne Wert "|" am Ende, mehrere Werte mit ";"
 # Verglichen wird "pfad|muster" in Kleinschreibung, "\" wird zu "/".
 # "*" steht für beliebig viele Zeichen (auch "/" und "|").
+# Aus "localcache" wird "localdata": So heißt der Datenordner jeder Store-App, ein Zwischenspeicher ist er nicht.
+# "localcache" becomes "localdata": every Store app has its data folder there, it is no cache.
 # Ordner stehen als "*/ordner|*" im Vergleich, Dateien als "*.endung".
 # Die erste Klasse, die passt und nicht durch "not" ausgeschlossen ist,
 # bestimmt Bereich, Risiko und Erklärung des Teils. Die Reihenfolge zählt:
@@ -40,6 +42,36 @@
 # ---------------------------------------------------------------------------
 
 [[class]]
+id = "own-data"
+# Nichts passt von selbst. Dafür nennt overrides.toml Schlüssel unter "touchy", deren Klasse zu harmlos klingt.
+# Nothing matches on its own. For the keys overrides.toml names under "touchy" where the class sounds too harmless.
+match = ["(own-data)"]
+area = "programs"
+risk = "touchy"
+what = ["Dateien von {app}, in denen Eigenes stecken kann", "Files of {app} that may hold something of your own"]
+after = ["Einstellungen, Anmeldungen oder eigene Daten können danach fehlen.", "Settings, sign-ins or your own data may be missing afterwards."]
+
+[[class]]
+id = "webcache"
+# Heißt Zwischenspeicher, ist aber eine Datenbank mit Verlauf und Cookies.
+match = ["%localappdata%/microsoft/windows/webcache*"]
+area = "traces"
+risk = "touchy"
+what = ["Datenbank von Windows mit Verlauf und Cookies von Internet Explorer und Store-Apps", "Database of Windows with the history and cookies of Internet Explorer and Store apps"]
+after = ["Der Verlauf ist weg, und manche Apps fragen neu nach der Anmeldung.", "The history is gone, and some apps ask you to sign in again."]
+
+[[class]]
+id = "database-logs"
+never = true
+# Schreibprotokolle der Windows-Datenbank ESE. Ohne sie ist die Datenbank nach einem Absturz kaputt.
+# Dateien wie edb.log und 000003.log bleiben auch bei "*.log" stehen, siehe finding.rs.
+match = ["*|*.jrs*", "*|*.jtx*", "*|*.jcp*", "*/softwaredistribution/datastore/*"]
+area = "system"
+risk = "touchy"
+what = ["Schreibprotokolle einer Datenbank von {app}", "Write logs of a database of {app}"]
+after = ["Die Datenbank kann danach unbrauchbar sein.", "The database may be unusable afterwards."]
+
+[[class]]
 id = "security"
 never = true
 match = ["*|cert8.db*", "*|cert9.db*", "*|cert_override*", "*|clientauthrememberlist*", "*|sitesecurityservicestate*", "*|transportsecurity*", "*/security_state|*", "*/clientcertificates*", "*/certificaterevocation*", "*/crlset*", "*/crlsets*", "*/pkimetadata*", "*/safe browsing*", "*/safebrowsing*", "*/smartscreen|*", "*/sslerrorassistant*", "*/safetytips*", "*/crowd deny*"]
@@ -73,6 +105,51 @@ area = "programs"
 risk = "touchy"
 what = ["Nicht gespeicherte Texte und offene Dateien in {app}", "Unsaved text and open files in {app}"]
 after = ["Was nie gespeichert wurde, ist danach weg.", "What was never saved is gone."]
+
+[[class]]
+id = "pictures"
+# Das Snipping Tool legt Bildschirmfotos und Aufnahmen dort ab, oft gibt es sie nur da.
+match = ["*/microsoft.screensketch_*/tempstate*"]
+area = "programs"
+risk = "touchy"
+what = ["Bilder von {app}, zum Beispiel eigene Aufnahmen", "Pictures of {app}, for example own captures"]
+after = ["Was nirgends sonst gespeichert ist, ist danach weg.", "What is saved nowhere else is gone."]
+
+[[class]]
+id = "temp-state"
+# TempState räumt Windows selbst auf, wenn der Platz knapp wird. Manche Apps lassen dort Eigenes liegen: Papierkorb.
+match = ["*/packages/*/tempstate*"]
+area = "programs"
+risk = "costs"
+what = ["Vorübergehende Dateien der App {app}", "Files the app {app} keeps for a while"]
+after = ["Die App legt neue an. Was sie dort noch brauchte, fehlt.", "The app creates new ones. What it still needed there is missing."]
+
+[[class]]
+id = "undo"
+# Ältere Stände der eigenen Arbeit, kein Verlauf.
+match = ["*localhistory*", "*undo*"]
+not = ["*cache*", "*.log*", "*temp*"]
+area = "programs"
+risk = "touchy"
+what = ["Rückgängig-Daten oder Sicherungen von {app}", "Undo data or backups of {app}"]
+after = ["Ältere Stände lassen sich danach nicht mehr zurückholen.", "Earlier states can no longer be restored afterwards."]
+
+[[class]]
+id = "documents"
+# Listen, die ein Programm in die Dokumente legt, zum Beispiel gespielte Titel. Nie als Spur ohne Papierkorb.
+match = ["%userprofile%/documents/*history*"]
+area = "programs"
+risk = "touchy"
+what = ["Dateien in den Dokumenten von {app}, oft eigene Arbeit", "Files in the documents of {app}, often own work"]
+after = ["Gehen danach verloren, wenn sie nicht gesichert sind.", "Are lost afterwards if they are not backed up."]
+
+[[class]]
+id = "chats"
+match = ["*/jitsi/history*", "*/qutim/history*", "*/psi*/profiles/*/history*", "*/groupwise messenger/history*"]
+area = "programs"
+risk = "touchy"
+what = ["Chat-Verläufe von {app}", "Chat logs of {app}"]
+after = ["Gespräche sind danach weg und lassen sich nicht zurückholen.", "Conversations are gone and cannot be restored."]
 
 [[class]]
 id = "chats"
@@ -118,7 +195,7 @@ after = ["Webseiten bauen die Symbole und Werte beim Besuch neu auf.", "Websites
 
 [[class]]
 id = "app-data"
-match = ["*/packages/*/localcache|*", "*/packages/*/appdata|*", "*/packages/*/ac|*", "*/packages/*/ac/*", "*/packages/*/localstate|*", "*/packages/*/localstate/*"]
+match = ["*/packages/*/localdata|*", "*/packages/*/appdata|*", "*/packages/*/ac|*", "*/packages/*/ac/*", "*/packages/*/localstate|*", "*/packages/*/localstate/*"]
 not = ["*cache*", "*log*", "*temp*", "*thumb*", "*promotion*"]
 area = "programs"
 risk = "touchy"
@@ -240,7 +317,7 @@ after = ["Der Verlauf ist weg. Gespeicherte Dateien bleiben.", "The history is g
 
 [[class]]
 id = "recent"
-match = ["*recent*", "*mru*", "*jumplist*|*", "*lastpositions*", "*last opened*", "*lastused*", "*last used*", "*lastfile*", "*lastfolder*", "*lastdir*", "*shellbag*", "*wordwheel*", "*opened*", "*userassist*", "*runmru*", "*openwith*", "*open with*", "*locationmru*", "*savedialog*", "*selectimage*", "*browseimage*", "*initialdirectory*", "*lastchecked*", "*filemru*", "*openfolder*", "*top sites*", "*network action predictor*", "*browsingtopics*", "*conversions*", "*interestgroups*", "*mediadevicesalts*", "*privateaggregation*", "*sharedstorage*", "*trust tokens*", "*trusttoken*", "*first_party_sets*", "*reporting and nel*", "*network persistent state*", "*transportsecurity*", "*sct auditing*", "*servercertificate*", "*pinned_tabs*", "*pinned tabs*", "*synced-tabs*", "*|last*", "*|ptlast*", "*|*lasturl*", "*|*panelpath*", "*|*indir*", "*|*outdir*", "*|*memento*", "*section used*", "*|*recent*", "*|*used*", "*|*opened*", "*|*lastdir*", "*|*history*", "*|*mru*", "*|*windowpos*", "*|*geometry*", "*|*position*", "*|*sizes*", "*|*window size*"]
+match = ["*recent*", "*mru*", "*jumplist*|*", "*lastpositions*", "*last opened*", "*lastused*", "*last used*", "*lastfile*", "*lastfolder*", "*lastdir*", "*shellbag*", "*wordwheel*", "*opened*", "*userassist*", "*runmru*", "*openwith*", "*open with*", "*locationmru*", "*savedialog*", "*selectimage*", "*browseimage*", "*initialdirectory*", "*lastchecked*", "*filemru*", "*openfolder*", "*top sites*", "*network action predictor*", "*browsingtopics*", "*conversions*", "*interestgroups*", "*mediadevicesalts*", "*privateaggregation*", "*sharedstorage*", "*trust tokens*", "*trusttoken*", "*first_party_sets*", "*reporting and nel*", "*network persistent state*", "*transportsecurity*", "*sct auditing*", "*servercertificate*", "*pinned_tabs*", "*pinned tabs*", "*synced-tabs*", "*|last*", "*|ptlast*", "*|*lasturl*", "*|*panelpath*", "*|*indir*", "*|*outdir*", "*|*memento*", "*section used*", "*|*recent*", "*|*used*", "*|*opened*", "*|*lastdir*", "*|*history*", "*|*mru*", "*|*windowpos*", "*|*geometry*", "*|*position*", "*|*sizes*", "*|*window size*", "hk*/dialogs|*"]
 not = ["*/games*", "*/cache/*", "*.log*", "*jumplisticons*", "*/logs*", "*database*", "*.db*", "*.sqlite*", "*install*", "*license*", "*password*"]
 area = "traces"
 risk = "safe"
@@ -305,7 +382,7 @@ after = ["Entstehen neu, wenn ein Absturz passiert.", "Are created again when a 
 id = "logs"
 forever = true
 match = ["*.log", "*.log*", "*stdout*", "*stderr*", "*log.txt*", "*logfile*", "*log file*", "*logs*", "*/log|*", "*/log/*", "*|log", "*|log.*", "*|log*", "*/debug|*", "*/debug/*", "*/debuglogs*", "*trace*", "*.etl", "*.pma", "*diagnostic*", "*telemetry*", "*metrolog*", "*otele*", "*eventlog*", "*event log*", "*/etw*", "*/errors*", "*_shutdown_ms*", "*breadcrumbs*", "*last browser*", "*last version*", "*webrtc*logs*", "*webrtcvideostats*", "*browsermetrics*", "*videodecodestats*", "*stats*"]
-not = ["*login*", "*catalog*", "*database*", "*.db*", "*save*", "*cache*", "*cookie*", "*history*", "*session*", "*license*", "*licence*", "*/*profile*", "*password*", "*logic pro*", "*blog*", "*.sav*", "*backup*", "*recent*", "*tracker*", "*favicons*", "*local state*"]
+not = ["*dialogs*", "*login*", "*catalog*", "*database*", "*.db*", "*save*", "*cache*", "*cookie*", "*history*", "*session*", "*license*", "*licence*", "*/*profile*", "*password*", "*logic pro*", "*blog*", "*.sav*", "*backup*", "*recent*", "*tracker*", "*favicons*", "*local state*"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle von {app}", "Logs of {app}"]
@@ -1119,6 +1196,15 @@ area = "programs"
 risk = "costs"
 what = ["Installer- oder Update-Dateien von {app}", "Installer or update files of {app}"]
 after = ["Der Dienst legt sie bei der nächsten Prüfung neu an.", "The service creates them again at the next check."]
+
+[[class]]
+id = "app-data"
+# Alles Übrige im Datenordner einer Store-App.
+match = ["*/packages/*/localdata/*"]
+area = "programs"
+risk = "touchy"
+what = ["Daten der App im Paket von {app}, zum Beispiel Einstellungen", "Data of the app package of {app}, for example settings"]
+after = ["Einstellungen und Daten der App sind danach weg.", "Settings and data of the app are gone."]
 
 [[class]]
 id = "other"

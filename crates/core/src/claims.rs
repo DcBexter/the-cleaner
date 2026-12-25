@@ -4,6 +4,7 @@
 use crate::context::Context;
 use crate::finding::{FileSet, Finding, wildcard};
 use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsStr;
 use std::path::Path;
 
 /// What was taken already.
@@ -67,7 +68,9 @@ impl Claims {
     /// The first set taken already that could hold the same file.
     fn taken(&self, set: &FileSet) -> Option<&FileSet> {
         let own = key(&set.folder);
-        let meets = |other: &&FileSet| names_meet(set, other);
+        let meets = |other: &&FileSet| {
+            names_meet(set, other) && !other.spares(&set.folder, None) && !set.spares(&other.folder, None)
+        };
         if let Some(found) = self.sets.get(&own).into_iter().flatten().find(meets) {
             return Some(found);
         }
@@ -123,11 +126,12 @@ pub(crate) fn without(cx: &Context, set: &FileSet, gone: &FileSet) -> Vec<FileSe
     }
     if set.deep && (below(&other, &own) || (own == other && !gone.deep)) {
         let top = FileSet { deep: false, whole: false, ..set.clone() };
+        let is_spared = |name: &OsStr| set.spares(&set.folder.join(name), None);
         let mut left = if own == other { minus_names(top, gone) } else { vec![top] };
         // A set that takes everything also takes the emptied folders.
         let whole = set.whole || (set.only.is_empty() && set.keep.is_empty());
-        for child in cx.listing(&set.folder).iter().filter(|child| child.is_dir) {
-            let part = FileSet { folder: set.folder.join(&child.name), whole, ..set.clone() };
+        for child in cx.listing(&set.folder).iter().filter(|c| c.is_dir && !is_spared(&c.name)) {
+            let part = FileSet { whole, ..set.inside(&child.name) };
             let name = key(&part.folder);
             if name == other || below(&other, &name) {
                 left.extend(without(cx, &part, gone));

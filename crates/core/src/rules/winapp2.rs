@@ -4,9 +4,8 @@
 //! winapp2ool Trim uses, and only those are read further. So no rule is missing after a new program was installed.
 
 use super::ask::Registry;
-use super::paths::{exists, folders};
+use super::paths::{exists, folders, spared};
 use super::{Draft, add, area, glob, pair, par_map, risk};
-use crate::claims::without;
 use crate::context::{self, Context};
 use crate::finding::{Area, Change, FileSet, Risk, Way};
 use crate::places;
@@ -71,7 +70,6 @@ pub struct Entry<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Key<'a> {
     file: bool,
-    #[cfg_attr(not(test), allow(dead_code, reason = "only the comparison with tools/check_rules.py asks for it"))]
     nr: u32,
     value: &'a str,
 }
@@ -99,12 +97,16 @@ struct Class {
 
 /// An exception from overrides.toml for one section.
 struct Override {
+    /// For all parts the classes call safe
     risk: Option<Risk>,
     /// The fingerprint of the wording somebody looked at
     reviewed: Option<String>,
-    what: Option<Text>,
-    after: Option<Text>,
+    /// The numbers of the keys that may hold something of one's own, whatever the classes say
+    touchy: Vec<u32>,
 }
+
+/// The class for them. Nothing matches it on its own.
+const OWN_DATA: &str = "own-data";
 
 struct Rules {
     classes: Vec<Class>,
@@ -113,6 +115,8 @@ struct Rules {
     own_module: Vec<String>,
     own_module_not: Vec<String>,
     overrides: HashMap<String, Override>,
+    /// The number of [`OWN_DATA`]
+    own_data: usize,
 }
 
 #[derive(Deserialize)]
@@ -154,8 +158,8 @@ struct OverrideFile {
 struct OverrideDef {
     risk: Option<String>,
     reviewed: Option<String>,
-    what: Option<Vec<String>>,
-    after: Option<Vec<String>>,
+    #[serde(default)]
+    touchy: Vec<u32>,
 }
 
 /// Classes and exceptions, read once. They are part of the program, a test makes sure that they can be read. Should they
@@ -169,12 +173,12 @@ fn read_rules() -> Option<Rules> {
     let classes = toml::from_str::<ClassFile>(CLASSES).ok()?.class;
     let classes = classes.into_iter().map(class).collect::<Option<Vec<_>>>()?;
     let file: OverrideFile = toml::from_str(OVERRIDES).ok()?;
-    let text = |values: Option<Vec<String>>| values.and_then(|v| pair(&v));
     let overrides = file.rule.into_iter().map(|(name, def)| {
         let risk = def.risk.as_deref().and_then(risk);
-        (name, Override { risk, reviewed: def.reviewed, what: text(def.what), after: text(def.after) })
+        (name, Override { risk, reviewed: def.reviewed, touchy: def.touchy })
     });
     Some(Rules {
+        own_data: classes.iter().position(|class| class.id == OWN_DATA)?,
         classes,
         skip: file.skip.into_iter().collect(),
         skip_like: file.skip_like,
@@ -209,6 +213,8 @@ impl Rules {
     /// The first class that fits a part and does not exclude it.
     fn class_of(&self, path: &str, name: &str) -> Option<(usize, &Class)> {
         let text = format!("{path}|{name}").to_lowercase().replace('\\', "/");
+        // Every Store app keeps its data in a folder called LocalCache. That is a name, not a cache.
+        let text = text.replace("localcache", "localdata");
         let fits =
             |class: &Class| class.matches.iter().any(|g| glob(g, &text)) && !class.not.iter().any(|g| glob(g, &text));
         self.classes.iter().enumerate().find(|(_, class)| fits(class))
@@ -291,9 +297,22 @@ pub fn fingerprint(entry: Entry) -> String {
     hasher.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
-/// Does the entry name anything to delete?
-pub fn does_something(entry: Entry) -> bool {
-    entry.keys().next().is_some()
+/// Is this a whole list? At least half as many entries as in the program that name something to delete; names alone, as
+/// in a page with an error, are no list. Otherwise how many there are and how many it takes.
+pub fn complete(list: &List) -> Result<(), (usize, usize)> {
+    let need = built_in().entries.len() / 2;
+    let found = list.entries.iter().filter(|entry| entry.keys().next().is_some()).count();
+    if found < need { Err((found, need)) } else { Ok(()) }
+}
+
+/// Does this downloaded list take the place of the one in the program? With the same date too: on some days the project
+/// changes its list more than once. Somebody may also have cut the file short or put another one there.
+pub fn counts(list: &List) -> bool {
+    list.version >= built_in().version && complete(list).is_ok()
+}
+
+pub fn is_built_in(list: &List) -> bool {
+    std::ptr::eq(list.entries.as_ptr(), built_in().entries.as_ptr())
 }
 
 /// Path and names of a `FileKey` or `RegKey`. The names are separated by `;`.
@@ -415,7 +434,7 @@ pub fn with_list<R>(cx: &Context, source: Source, use_list: impl FnOnce(&List) -
         && let Some(text) = super::store::installed_text(cx)
     {
         let list = parse_list(&text);
-        if list.version > built_in().version {
+        if counts(&list) {
             return use_list(&list);
         }
     }
@@ -502,7 +521,7 @@ pub(super) fn drafts(cx: &Context, source: Source) -> Vec<Draft> {
         let Some(rules) = rules() else { return Vec::new() };
         let registry = Registry::default();
         // What the list in the program does not have word for word is new.
-        let is_ours = std::ptr::eq(list.entries.as_ptr(), built_in().entries.as_ptr());
+        let is_ours = is_built_in(list);
         let ours: HashMap<&str, Entry> = built_in().entries.iter().filter(|_| !is_ours).map(|e| (e.name, *e)).collect();
         let fresh =
             |entry: Entry| !is_ours && ours.get(entry.name).is_none_or(|o| fingerprint(*o) != fingerprint(entry));
@@ -512,12 +531,17 @@ pub(super) fn drafts(cx: &Context, source: Source) -> Vec<Draft> {
 
 /// What an `ExcludeKey` keeps.
 enum Kept {
-    Files(FileSet),
+    Files {
+        /// As in the rule. The folder may still be missing.
+        places: Vec<String>,
+        only: Vec<String>,
+        deep: bool,
+    },
     /// A key with everything below it
     Key(String),
 }
 
-fn kept(cx: &Context, value: &str) -> Vec<Kept> {
+fn kept(value: &str) -> Vec<Kept> {
     let Some((kind, rest)) = value.split_once('|') else { return Vec::new() };
     if kind.trim().eq_ignore_ascii_case("REG") {
         return key_places(rest.split('|').next().unwrap_or_default()).into_iter().map(Kept::Key).collect();
@@ -532,36 +556,55 @@ fn kept(cx: &Context, value: &str) -> Vec<Kept> {
     let only = only(&names).unwrap_or_default();
     // PATH holds for the subfolders too, FILE only there.
     let deep = !kind.trim().eq_ignore_ascii_case("FILE");
-    let all = folder_places(folder).into_iter().flat_map(|place| folders(cx, &place));
-    all.map(|folder| Kept::Files(FileSet { only: only.clone(), deep, ..FileSet::all(folder, Way::Bin) })).collect()
+    vec![Kept::Files { places: folder_places(folder), only, deep }]
+}
+
+/// What an entry would do in one class.
+struct Group<'a> {
+    class: &'a Class,
+    sets: Vec<FileSet>,
+    changes: Vec<Change>,
 }
 
 /// Everything an entry would do, one draft for each class.
 fn plan(cx: &Context, registry: &Registry, rules: &Rules, entry: Entry, fresh: bool) -> Vec<Draft> {
     let over = rules.overrides.get(entry.name);
     let reviewed = over.and_then(|o| o.reviewed.as_deref()).is_some_and(|stamp| stamp == fingerprint(entry));
-    let kept: Vec<Kept> = entry.excludes().flat_map(|value| kept(cx, value)).collect();
+    let kept: Vec<Kept> = entry.excludes().flat_map(kept).collect();
+    // The numbers are those of the wording somebody looked at. In any other, every key could be meant.
+    let is_own = |nr: u32| {
+        over.is_some_and(|o| {
+            o.risk == Some(Risk::Touchy) || o.touchy.contains(&nr) || (!o.touchy.is_empty() && !reviewed)
+        })
+    };
 
-    let mut groups: BTreeMap<&str, (&Class, Vec<FileSet>, Vec<Change>)> = BTreeMap::new();
+    // By class, and what may hold something of one's own apart from the rest: it has another risk.
+    let mut groups: BTreeMap<(&str, bool), Group> = BTreeMap::new();
     for key in entry.keys() {
         let (path, names) = parts(key.value);
         // Names of the same class stay together, that is one walk through the folder.
-        let mut by_class: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
+        let mut by_class: BTreeMap<(usize, bool), Vec<&str>> = BTreeMap::new();
         let everything = if key.file { "*" } else { "" };
         for name in if names.is_empty() { vec![everything] } else { names } {
             if let Some((index, class)) = rules.class_of(path, name)
                 && !class.never
             {
-                by_class.entry(index).or_default().push(name);
+                let kind = match (is_own(key.nr), class.risk, class.area) {
+                    (false, ..) | (_, Risk::Touchy, _) => (index, false),
+                    // "Is created again" would not be true.
+                    (true, Risk::Safe, area) if area != Area::Traces => (rules.own_data, false),
+                    (true, ..) => (index, true),
+                };
+                by_class.entry(kind).or_default().push(name);
             }
         }
-        for (index, names) in by_class {
+        for ((index, own), names) in by_class {
             let class = &rules.classes[index];
-            let group = groups.entry(&class.id).or_insert_with(|| (class, Vec::new(), Vec::new()));
+            let group = groups.entry((&class.id, own)).or_insert_with(|| Group { class, sets: Vec::new(), changes: Vec::new() });
             if key.file {
                 let way = if reviewed && class.forever { Way::ForGood } else { Way::Bin };
                 for set in file_sets(cx, key.value, path, &names, way, &kept) {
-                    add(&mut group.1, set);
+                    add(&mut group.sets, set);
                 }
             } else {
                 let is_kept = |key: &str| kept.iter().any(|kept| matches!(kept, Kept::Key(k) if meet(key, k)));
@@ -569,8 +612,8 @@ fn plan(cx: &Context, registry: &Registry, rules: &Rules, entry: Entry, fresh: b
                     let names = names.iter().map(|name| Some(name.trim()).filter(|name| !name.is_empty()));
                     let changes = names.filter_map(|name| change(registry, key, name));
                     for change in changes {
-                        if !group.2.iter().any(|old| same(old, &change)) {
-                            group.2.push(change);
+                        if !group.changes.iter().any(|old| same(old, &change)) {
+                            group.changes.push(change);
                         }
                     }
                 }
@@ -583,15 +626,19 @@ fn plan(cx: &Context, registry: &Registry, rules: &Rules, entry: Entry, fresh: b
     // The star at the end only says that the entry comes from winapp2.
     let title = entry.name.trim_end_matches('*').trim_end();
     let fill = |text: &Text| Text { de: text.de.replace("{app}", title), en: text.en.replace("{app}", title) };
-    let groups = groups.into_iter().filter(|(_, (_, sets, changes))| !sets.is_empty() || !changes.is_empty());
+    let groups = groups.into_iter().filter(|(_, group)| !group.sets.is_empty() || !group.changes.is_empty());
     groups
-        .map(|(id, (class, sets, changes))| Draft {
-            id: format!("winapp2:{}#{id}", entry.name),
+        .map(|((id, own), Group { class, sets, changes })| Draft {
+            id: format!("winapp2:{}#{id}{}", entry.name, if own { "-own" } else { "" }),
             area: if is_windows && class.area == Area::Programs { Area::System } else { class.area },
-            risk: over.and_then(|o| o.risk).unwrap_or(class.risk),
+            risk: match over.and_then(|o| o.risk) {
+                _ if own => Risk::Touchy,
+                Some(risk) if class.risk == Risk::Safe => risk,
+                _ => class.risk,
+            },
             title: Text::same(title),
-            what: over.and_then(|o| o.what.clone()).unwrap_or_else(|| fill(&class.what)),
-            after: over.and_then(|o| o.after.clone()).unwrap_or_else(|| fill(&class.after)),
+            what: fill(&class.what),
+            after: fill(&class.after),
             source: Some(format!("Winapp2: {}", entry.name)),
             reviewed,
             fresh,
@@ -624,18 +671,25 @@ fn meet(a: &str, b: &str) -> bool {
 fn file_sets(cx: &Context, value: &str, path: &str, names: &[&str], way: Way, kept: &[Kept]) -> Vec<FileSet> {
     let Some(only) = only(names) else { return Vec::new() };
     let (deep, whole) = depth(value);
-    let mut out = Vec::new();
-    for folder in folder_places(path).iter().flat_map(|place| folders(cx, place)) {
+    let all = folder_places(path).into_iter().flat_map(|place| folders(cx, &place));
+    let sets = all.filter_map(|folder| {
         let older_than_days = places::temp_root(&folder).then_some(TEMP_DAYS);
-        let mut sets = vec![FileSet { only: only.clone(), deep, whole, older_than_days, ..FileSet::all(folder, way) }];
+        let mut set = FileSet { only: only.clone(), deep, whole, older_than_days, ..FileSet::all(folder, way) };
         for kept in kept {
-            if let Kept::Files(kept) = kept {
-                sets = sets.iter().flat_map(|set| without(cx, set, kept)).collect();
+            let Kept::Files { places, only, deep } = kept else { continue };
+            for part in places.iter().flat_map(|place| spared(cx, place, &set.folder, only, *deep)) {
+                if !part.below.is_empty() || (set.deep && !part.deep) {
+                    set.spared.push(part);
+                } else if part.only.is_empty() {
+                    return None;
+                } else {
+                    set.keep.extend(part.only);
+                }
             }
         }
-        out.extend(sets);
-    }
-    out
+        Some(set)
+    });
+    sets.collect()
 }
 
 #[cfg(test)]
@@ -644,13 +698,13 @@ mod tests {
 
     /// What tools/check_rules.py says about every part of every entry, as SHA-256. When the list or the classes change,
     /// this changes too: compute it again there, do not just copy what the test says.
-    const PYTHON_DIGEST: &str = "2ba563426b822261398fe8f1af1e3c54cee97f984870200d62c43f85db7770ba";
+    const PYTHON_DIGEST: &str = "f2856ade06ff85fdcaa94fef9b6a4c3e70b4652e26686587b02914eec7ca0a77";
 
     #[test]
     fn the_list_in_the_program_is_complete() {
         let list = built_in();
         assert_eq!((list.entries.len(), list.version), (4068, 261_121));
-        assert_eq!(rules().expect("classes and overrides can be read").classes.len(), 106);
+        assert_eq!(rules().expect("classes and overrides can be read").classes.len(), 115);
     }
 
     #[test]
@@ -732,6 +786,11 @@ mod tests {
         assert!(wrong.is_empty(), "the stamp no longer fits: {wrong:?}");
         for name in rules.skip.iter().chain(rules.overrides.keys()) {
             assert!(entries.contains_key(name.as_str()), "{name} is not in the list");
+        }
+        for (name, over) in &rules.overrides {
+            let has = |nr: &u32| entries[name.as_str()].keys().any(|key| key.nr == *nr);
+            assert!(over.touchy.iter().all(has), "{name}: no such key");
+            assert!(over.touchy.is_empty() || over.reviewed.is_some(), "{name}: numbers need a stamp");
         }
     }
 
@@ -843,7 +902,7 @@ mod tests {
     mod on_windows {
         use super::*;
         use crate::finding::Finding;
-        use crate::journal::write_old_fixture;
+        use crate::journal::write_fixture;
 
         /// A made up computer with these files, and what a list with this text finds there.
         fn found(files: &[&str], text: &str) -> (Vec<Finding>, tempfile::TempDir) {
@@ -851,7 +910,7 @@ mod tests {
             for file in files {
                 let path = dir.path().join(file);
                 std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                write_old_fixture(&path, "content");
+                write_fixture(&path, "content");
             }
             let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
             let (roaming, local, wide, narrow) = (path("roaming"), path("local"), path("wide"), path("narrow"));
@@ -905,6 +964,17 @@ mod tests {
         }
 
         #[test]
+        fn an_exception_also_holds_for_what_comes_after_the_search() {
+            let text = "[App *]\nFileKey1=%AppData%\\App\\Cache|*|RECURSE\nExcludeKey1=PATH|%AppData%\\App\\Cache\\own\\|*";
+            let (found, dir) = found(TREE, text);
+            let own = dir.path().join("roaming/App/Cache/own/deep");
+            std::fs::create_dir_all(&own).unwrap();
+            write_fixture(&own.join("x.dat"), "mine");
+            let sets = found[0].plan_files().unwrap().to_vec();
+            assert_eq!((found[0].count, sweep::files::measure_all(sets).count), (3, 3));
+        }
+
+        #[test]
         fn an_entry_fits_when_one_condition_is_true() {
             let with =
                 |lines: &str| count(TREE, &format!("[App *]\n{lines}\nFileKey1=%AppData%\\App\\Cache|a.dat")) == 1;
@@ -933,6 +1003,35 @@ mod tests {
         fn program_files_are_both_and_the_virtual_store_too() {
             let files = ["wide/App/a.log", "narrow/App/b.log", "local/VirtualStore/Program Files (x86)/App/c.log"];
             assert_eq!(count(&files, "[App *]\nFileKey1=%ProgramFiles%\\App|*.log"), 3);
+        }
+
+        #[test]
+        fn only_the_keys_that_may_hold_something_of_ones_own_are_touchy() {
+            let files = ["roaming/App/Cache/a", "roaming/App/x.log", "roaming/App/Cookies/c"];
+            let text = "[App *]\nFileKey1=%AppData%\\App\\Cache|*\nFileKey2=%AppData%\\App|*.log\n\
+                FileKey3=%AppData%\\App\\Cookies|*";
+            let list = parse_list(text);
+            let (_, dir) = found(&files, text);
+            let roaming = dir.path().join("roaming");
+            let cx = Context::fake(&[("APPDATA", roaming.to_str().unwrap())], &[]);
+            let with = |over: Override| {
+                let mut rules = read_rules().unwrap();
+                rules.overrides.insert("App *".to_owned(), over);
+                let drafts = plan(&cx, &Registry::default(), &rules, list.entries[0], false);
+                drafts.iter().map(|d| (d.id[14..].to_owned(), d.risk, d.reviewed)).collect::<Vec<_>>()
+            };
+            let known = Some(fingerprint(list.entries[0]));
+            let some = |name: &str, risk, reviewed| (name.to_owned(), risk, reviewed);
+            assert_eq!(
+                with(Override { risk: None, reviewed: known, touchy: vec![1, 3] }),
+                [
+                    some("cookies-own", Risk::Touchy, true),
+                    some("logs", Risk::Safe, true),
+                    some("own-data", Risk::Touchy, true)
+                ]
+            );
+            let changed = with(Override { risk: None, reviewed: Some("0".into()), touchy: vec![1] });
+            assert!(changed.iter().all(|(_, risk, reviewed)| *risk == Risk::Touchy && !reviewed), "{changed:?}");
         }
 
         #[test]

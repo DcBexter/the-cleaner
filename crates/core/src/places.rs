@@ -516,7 +516,8 @@ fn is_temp(folder: &Path, homes: &[PathBuf]) -> bool {
         || homes.iter().map(|home| norm(home)).any(|home| key != home && is_in(&key, &home))
 }
 
-use system::{ask, is_remote, long_name};
+use system::{ask, is_remote};
+pub(crate) use system::long_name;
 
 #[cfg(windows)]
 mod system {
@@ -681,7 +682,7 @@ mod system {
     }
 
     /// The path with every short name (`LONGNA~1`) written out. Links are not followed.
-    pub(super) fn long_name(path: &Path) -> Option<PathBuf> {
+    pub(crate) fn long_name(path: &Path) -> Option<PathBuf> {
         if !path.to_string_lossy().contains('~') {
             return None;
         }
@@ -819,7 +820,7 @@ mod system {
         false
     }
 
-    pub(super) fn long_name(_: &Path) -> Option<PathBuf> {
+    pub(crate) fn long_name(_: &Path) -> Option<PathBuf> {
         None
     }
 }

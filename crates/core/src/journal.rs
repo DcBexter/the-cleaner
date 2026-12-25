@@ -528,14 +528,6 @@ pub(crate) fn write_fixture(path: &Path, text: &str) {
     fs::write(path, text).expect("test file");
 }
 
-/// A test file that nobody has touched for years, so the distance for temp folders does not matter.
-#[cfg(test)]
-pub(crate) fn write_old_fixture(path: &Path, text: &str) {
-    write_fixture(path, text);
-    let file = fs::File::options().write(true).open(path).expect("test file");
-    file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)).expect("test file");
-}
-
 /// The time now in Unix seconds.
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)

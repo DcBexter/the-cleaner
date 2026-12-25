@@ -192,7 +192,10 @@ impl<'a> Work<'a> {
                 return set.whole && set.fits(entry, self.now);
             }
             if entry.is_folder {
-                return empty_folders && !entry.is_cloud && set.rested(entry.touched(), self.now);
+                return empty_folders
+                    && !entry.is_cloud
+                    && set.rested(entry.touched(), self.now)
+                    && !set.spares(&entry.folder.join(entry.name), None);
             }
             if !set.accepts(entry, self.now) {
                 return false;

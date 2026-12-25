@@ -2,9 +2,9 @@
 
 use super::paths::{all, all_below};
 use super::{Draft, add, area, pair, par_map, risk};
-use crate::claims::without;
 use crate::context::{self, Context};
-use crate::finding::{Change, FileSet, Fixed, Way, wildcard};
+use crate::finding::{Change, FileSet, Fixed, Spared, Way, wildcard};
+use crate::places;
 use crate::text::Text;
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -45,7 +45,7 @@ struct Rule {
     env: Vec<String>,
     #[serde(default)]
     only: Vec<String>,
-    /// Files with these names stay everywhere, folders with these names stay at the top.
+    /// Files with these names stay everywhere, folders with these names stay at the top, also when they come later.
     #[serde(default)]
     keep: Vec<String>,
     #[serde(default)]
@@ -62,6 +62,9 @@ struct Rule {
     admin: bool,
     source: String,
 }
+
+/// Variables with more than one folder in them. In all others a `;` or `:` belongs to the name of the folder.
+const LISTS: &[&str] = &["GOPATH", "NLTK_DATA"];
 
 /// Why a rule offers nothing right now. Nobody drops a rule without one of these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,11 +98,15 @@ fn draft(cx: &Context, rule: &Rule) -> Result<Draft, Why> {
     }
     let changes: Vec<Change> = registry.iter().filter_map(|key| change(key)).collect();
     let mut sets = Vec::new();
-    for raw in &rule.env {
+    // Every program of this user can set a variable. So none of them decides what goes with administrator rights:
+    // neither here nor in the part of a finding that asks for them.
+    let is_ours = |set: &FileSet| !places::needs_admin(&set.folder);
+    for raw in rule.env.iter().filter(|_| !context::is_elevated()) {
         let (name, rest) = raw.split_once('/').unwrap_or((raw, ""));
         let Some(value) = cx.var(name) else { continue };
-        for base in std::env::split_paths(&value) {
-            for set in take(cx, rule, |rest| all_below(cx, &base, rest), rest) {
+        let bases = if LISTS.contains(&name) { std::env::split_paths(&value).collect() } else { vec![value.into()] };
+        for base in bases {
+            for set in take(cx, rule, |rest| all_below(cx, &base, rest), rest).into_iter().filter(is_ours) {
                 add(&mut sets, set);
             }
         }
@@ -107,7 +114,8 @@ fn draft(cx: &Context, rule: &Rule) -> Result<Draft, Why> {
     // A tool that was told another place does not use the usual one, and its command would not clean it either.
     if sets.is_empty() || rule.command.is_empty() {
         for raw in places {
-            for set in take(cx, rule, |raw| all(cx, raw), raw) {
+            let is_temp = raw.starts_with("%TEMP%");
+            for set in take(cx, rule, |raw| all(cx, raw), raw).into_iter().filter(|set| !is_temp || is_ours(set)) {
                 add(&mut sets, set);
             }
         }
@@ -127,17 +135,21 @@ fn draft(cx: &Context, rule: &Rule) -> Result<Draft, Why> {
         fresh: false,
         admin: rule.admin,
         busy: rule.busy.clone(),
+        command: command(cx, rule, &sets),
         sets,
-        command: command(cx, rule),
         changes,
     })
 }
 
 /// The sets for one place of a rule: a folder with everything in it, a file, or `…/*` for what lies in a folder.
 fn take(cx: &Context, rule: &Rule, find: impl Fn(&str) -> Vec<PathBuf>, raw: &str) -> Vec<FileSet> {
+    let is_kept = |name: &str| rule.keep.iter().any(|keep| wildcard(keep, name));
+    let spared = rule.keep.iter().map(|name| Spared { below: vec![name.clone()], only: Vec::new(), deep: true });
+    let spared: Vec<Spared> = spared.collect();
     let set = |folder: PathBuf| FileSet {
         only: rule.only.clone(),
         keep: rule.keep.clone(),
+        spared: spared.clone(),
         // A pattern counts for the folder that is named, not for everything below.
         deep: rule.only.is_empty(),
         older_than_days: (rule.min_age_days > 0).then_some(rule.min_age_days),
@@ -158,30 +170,14 @@ fn take(cx: &Context, rule: &Rule, find: impl Fn(&str) -> Vec<PathBuf>, raw: &st
             }
         } else if level {
             let subfolders = cx.listing(&place);
-            let subfolders = subfolders.iter().filter(|e| e.is_dir);
+            let subfolders = subfolders.iter().filter(|e| e.is_dir && !is_kept(&e.name.to_string_lossy()));
             out.extend(subfolders.map(|e| FileSet { whole: rule.only.is_empty(), ..set(place.join(&e.name)) }));
             out.push(FileSet { deep: false, ..set(place) });
         } else {
             out.push(set(place));
         }
     }
-    if rule.keep.is_empty() {
-        return out;
-    }
-    // Folders to keep are cut out, names in `keep` of a set are only files.
-    let mut left = Vec::new();
-    for set in out {
-        let listing = cx.listing(&set.folder);
-        let kept =
-            listing.iter().filter(|e| e.is_dir && rule.keep.iter().any(|k| wildcard(k, &e.name.to_string_lossy())));
-        let mut parts = vec![set.clone()];
-        for folder in kept {
-            let gone = FileSet::all(set.folder.join(&folder.name), Way::Bin);
-            parts = parts.iter().flat_map(|part| without(cx, part, &gone)).collect();
-        }
-        left.extend(parts);
-    }
-    left
+    out
 }
 
 /// `HKCU/Software/X` is a key with everything below it, `HKCU/Software/X:Name` one value. Only what is there.
@@ -192,7 +188,7 @@ fn change(raw: &str) -> Option<Change> {
 
 /// The command of a tool, when the tool is there. Without it, or as administrator, the files go instead: with
 /// administrator rights nothing from the search path of the user may run.
-fn command(cx: &Context, rule: &Rule) -> Option<Fixed> {
+fn command(cx: &Context, rule: &Rule, sets: &[FileSet]) -> Option<Fixed> {
     let (name, args) = rule.command.split_first()?;
     if context::is_elevated() {
         return None;
@@ -202,13 +198,14 @@ fn command(cx: &Context, rule: &Rule) -> Option<Fixed> {
     let file = if cfg!(windows) { format!("{name}.exe") } else { name.clone() };
     let program = std::env::split_paths(&path).filter(|dir| dir.is_absolute()).map(|dir| dir.join(&file));
     let program = program.into_iter().find(|program| program.is_file())?;
-    Some(Fixed { program, args: args.to_vec(), interactive: false })
+    let frees = sets.iter().map(|set| set.folder.clone()).collect();
+    Some(Fixed { program, args: args.to_vec(), frees, ..Fixed::default() })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::journal::write_old_fixture;
+    use crate::journal::write_fixture;
     use std::collections::HashSet;
     use std::path::Path;
 
@@ -243,7 +240,7 @@ mod tests {
         folder.extend(rest.split('/').filter(|part| !part.is_empty()).map(|part| part.replace('*', "x")));
         std::fs::create_dir_all(&folder).unwrap();
         let file = rule.only.first().map_or("x.bin".to_owned(), |only| only.replace("[0-9]", "1").replace('*', "x"));
-        write_old_fixture(&folder.join(file), "content");
+        write_fixture(&folder.join(file), "content");
         // Variables in rule paths are asked in capitals on Windows, those of tools as they are written.
         let name = if raw.starts_with('%') { name.to_uppercase() } else { name.to_owned() };
         vec![(name, base.to_string_lossy().into_owned())]
@@ -276,7 +273,8 @@ mod tests {
                 let vars: Vec<_> = vars.iter().map(|(name, value)| (&**name, &**value)).collect();
                 let found = draft(&Context::fake(&vars, &[]), rule).map(|draft| draft.findings());
                 let count: Option<u64> = found.ok().map(|f| f.iter().map(|f| f.count).sum());
-                assert_eq!(count, Some(1), "{}: {raw} (variable: {env})", rule.id);
+                let expected = (!(env && context::is_elevated())).then_some(1);
+                assert_eq!(count, expected, "{}: {raw} (variable: {env})", rule.id);
             }
             counts.0 += 1;
         }
@@ -289,40 +287,88 @@ mod tests {
         toml::from_str(&format!("{head}{text}")).unwrap()
     }
 
+    /// A place of a rule in the made up profile of [`home`].
+    fn at(rest: &str) -> String {
+        format!("windows=['%APPDATA%/{rest}']\nlinux=['~/{rest}']")
+    }
+
+    fn home(dir: &Path, more: &[(&str, &str)]) -> Context {
+        let path = dir.to_str().unwrap();
+        Context::fake(&[&[("APPDATA", path), ("HOME", path), ("PATH", "")], more].concat(), &[])
+    }
+
+    fn make(dir: &Path, files: &[&str]) {
+        for file in files {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            write_fixture(&path, "content");
+        }
+    }
+
     #[test]
     fn kept_folders_and_files_stay_and_a_pattern_also_counts_for_single_files() {
         let dir = tempfile::tempdir().unwrap();
-        for folder in ["cache/virtualenvs/one", "cache/http"] {
-            std::fs::create_dir_all(dir.path().join(folder)).unwrap();
-        }
-        for file in ["cache/virtualenvs/one/a.bin", "cache/http/b.bin", "cache/tool.conf", "cache/c.log"] {
-            write_old_fixture(&dir.path().join(file), "content");
-        }
-        let cx = Context::fake(&[("TOOL_CACHE", dir.path().join("cache").to_str().unwrap()), ("PATH", "")], &[]);
-        let count = |text: &str| draft(&cx, &rule(text)).unwrap().findings().iter().map(|f| f.count).sum::<u64>();
-        assert_eq!(count("env=['TOOL_CACHE']"), 4);
-        assert_eq!(count("env=['TOOL_CACHE']\nkeep=['virtualenvs', '*.conf']"), 2);
-        assert_eq!(count("env=['TOOL_CACHE/*']"), 4, "files and folders in it");
-        assert_eq!(count("env=['TOOL_CACHE/*']\nonly=['*.log']"), 1, "not the other files");
-        assert_eq!(count("env=['TOOL_CACHE/c*']\nonly=['*.log']"), 1);
-        assert_eq!(draft(&cx, &rule("env=['TOOL_CACHE/t*']\nonly=['*.log']")).err(), Some(Why::NotHere));
+        make(dir.path(), &["cache/virtualenvs/one/a.bin", "cache/http/b.bin", "cache/tool.conf", "cache/c.log"]);
+        let cx = home(dir.path(), &[]);
+        let found = |place: &str, rest: &str| draft(&cx, &rule(&format!("{}\n{rest}", at(place))));
+        let count =
+            |place: &str, rest: &str| found(place, rest).unwrap().findings().iter().map(|f| f.count).sum::<u64>();
+        assert_eq!(count("cache", ""), 4);
+        assert_eq!(count("cache", "keep=['virtualenvs', '*.conf']"), 2);
+        assert_eq!(count("cache/*", ""), 4, "files and folders in it");
+        assert_eq!(count("cache/*", "keep=['virtualenvs']"), 3);
+        assert_eq!(count("cache/*", "only=['*.log']"), 1, "not the other files");
+        assert_eq!(count("cache/c*", "only=['*.log']"), 1);
+        assert_eq!(found("cache/t*", "only=['*.log']").err(), Some(Why::NotHere));
         assert_eq!(draft(&cx, &rule("env=['OTHER']")).err(), Some(Why::NotHere));
+    }
+
+    #[test]
+    fn a_kept_folder_that_comes_after_the_search_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        make(dir.path(), &["cache/http/b.bin"]);
+        let rule = rule(&format!("{}\nkeep=['virtualenvs']", at("cache")));
+        let found = draft(&home(dir.path(), &[]), &rule).unwrap().findings();
+        make(dir.path(), &["cache/virtualenvs/one/own.py"]);
+        let journal = crate::journal::Journal::at(dir.path().join("history"), false);
+        let report = crate::sweep::sweep(&found, &journal, &crate::Progress::new());
+        assert!(report.open.is_empty() && report.done[0].count == 1, "{:?}", report.done);
+        assert!(!dir.path().join("cache").join("http").join("b.bin").exists());
+        assert!(dir.path().join("cache").join("virtualenvs").join("one").join("own.py").exists());
+    }
+
+    #[test]
+    fn a_variable_is_one_folder_and_never_one_for_administrators() {
+        let dir = tempfile::tempdir().unwrap();
+        let odd = if cfg!(windows) { "work;old" } else { "work:old" };
+        make(dir.path(), &["work/thesis.docx", &format!("{odd}/ccache/a.bin")]);
+        let value = dir.path().join(odd).join("ccache");
+        let both = std::env::join_paths([dir.path().join("work"), dir.path().join("none")]).unwrap();
+        let folders = |name: &str, value: &str| {
+            let cx = home(dir.path(), &[(name, value)]);
+            draft(&cx, &rule(&format!("env=['{name}']"))).map(|draft| draft.sets.into_iter().map(|s| s.folder).collect())
+        };
+        let ours = |folder: PathBuf| if context::is_elevated() { Err(Why::NotHere) } else { Ok(vec![folder]) };
+        assert_eq!(folders("TOOL_CACHE", value.to_str().unwrap()), ours(value.clone()));
+        assert_eq!(folders("NLTK_DATA", both.to_str().unwrap()), ours(dir.path().join("work")), "this one is a list");
+
+        let system = if cfg!(windows) { r"C:\Program Files\Common Files" } else { "/usr/share" };
+        assert!(Path::new(system).is_dir());
+        assert_eq!(folders("TOOL_CACHE", system), Err(Why::NotHere));
+        let cx = home(dir.path(), &[("TEMP", system), ("LOCALAPPDATA", dir.path().to_str().unwrap())]);
+        assert!(draft(&cx, &rule("windows=['%TEMP%']")).is_err(), "neither by a changed %TEMP%");
     }
 
     #[test]
     fn a_tool_that_is_there_cleans_up_itself() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("cache")).unwrap();
-        write_old_fixture(&dir.path().join("cache").join("a.bin"), "content");
-        write_old_fixture(&dir.path().join(if cfg!(windows) { "tool.exe" } else { "tool" }), "");
-        write_old_fixture(&dir.path().join("script.cmd"), "");
-        let (path, cache) = (dir.path().to_str().unwrap(), dir.path().join("cache"));
-        let cx = Context::fake(&[("PATH", path), ("TOOL_CACHE", cache.to_str().unwrap())], &[]);
-        let draft =
-            |name: &str| draft(&cx, &rule(&format!("env=['TOOL_CACHE']\ncommand=['{name}', 'clean']"))).unwrap();
+        make(dir.path(), &["cache/a.bin", "script.cmd", if cfg!(windows) { "tool.exe" } else { "tool" }]);
+        let cx = home(dir.path(), &[("PATH", dir.path().to_str().unwrap())]);
+        let draft = |name: &str| draft(&cx, &rule(&format!("{}\ncommand=['{name}', 'clean']", at("cache")))).unwrap();
         let command = draft("tool").command;
         assert_eq!(command.is_some(), !context::is_elevated(), "never as administrator");
-        assert!(command.is_none_or(|c| c.program.is_absolute() && c.args == ["clean"]));
+        let cache = dir.path().join("cache");
+        assert!(command.is_none_or(|c| c.program.is_absolute() && c.args == ["clean"] && c.frees == [cache]));
         assert!(draft("script").command.is_none(), "no shell");
         assert!(draft("missing").command.is_none());
         let found = draft("tool").findings();

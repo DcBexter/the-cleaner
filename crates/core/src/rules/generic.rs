@@ -201,7 +201,7 @@ fn excluded(rule: &Rule, folder: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::journal::write_old_fixture;
+    use crate::journal::write_fixture;
 
     #[test]
     fn no_rule_is_missing_and_every_one_is_sound() {
@@ -231,7 +231,7 @@ mod tests {
                 let below = rule.folders.first().map_or(folder.clone(), |sub| folder.join(sub));
                 fs::create_dir_all(&below).unwrap();
                 let file = rule.only.first().map_or("a.bin".to_owned(), |only| only.replace('*', "x"));
-                write_old_fixture(&below.join(file), "content");
+                write_fixture(&below.join(file), "content");
                 // So the one above is not the newest, which stays
                 fs::create_dir_all(
                     dir.path().join(rest.trim_matches('/').replace('*', "5.0").replace("app-5", "app-10")),
@@ -248,7 +248,7 @@ mod tests {
                 assert_eq!(count() > 0, proven, "{}: {raw} without proof", rule.id);
                 for proof in &rule.proof {
                     if !folder.join(proof).exists() {
-                        write_old_fixture(&folder.join(proof), "");
+                        write_fixture(&folder.join(proof), "");
                     }
                 }
                 let expected = 1 + u64::from(rule.proof.iter().any(|p| p == "Player.log"));

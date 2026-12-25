@@ -7,6 +7,7 @@
 mod changes;
 mod command;
 pub(crate) mod files;
+pub(crate) mod lock;
 mod missing;
 pub(crate) mod registry;
 pub(crate) mod rights;
@@ -71,6 +72,9 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
             Outcome::stuck(t("Braucht Adminrechte", "Needs administrator rights"))
         } else if let Some(why) = running(finding, &mut processes) {
             Outcome::stuck(why)
+        } else if finding.locks.iter().any(|file| lock::held(file)) {
+            let title = &finding.title;
+            Outcome::stuck(t(&format!("{} läuft noch", title.de), &format!("{} is still running", title.en)))
         } else {
             apply(finding, journal, report.run, &mut backups, progress)
         };
