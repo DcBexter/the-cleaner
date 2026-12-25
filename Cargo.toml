@@ -1,17 +1,17 @@
 [package]
-name = "mein-tool"
+name = "the-cleaner"
 # Platzhalter: Die Nummer vergibt der Ablauf beim Release, siehe AGENTS.md
 version = "0.0.0"
 edition = "2024"
-description = "Short description"
+description = "Cleans up your computer and explains first what can go and why"
 license = "MIT"
-repository = "https://github.com/DcBexter/mein-tool"
+repository = "https://github.com/DcBexter/the-cleaner"
 
 [dependencies]
 eframe = { version = "0.38.1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Aussehen, Einstellungen und Updates, für alle Programme gleich
-rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.7", features = ["look", "settings", "update", "window"] }
+rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.8", features = ["look", "settings", "update", "window"] }
 serde = { version = "1", features = ["derive"] }
 rfd = "0.18"
 

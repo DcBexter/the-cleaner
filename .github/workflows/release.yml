@@ -2,7 +2,7 @@
 # Testet, baut Pakete, probiert die Installation aus und veröffentlicht alles, was sich seit der letzten Version auf main
 # gesammelt hat. Die Nummer ergibt sich aus den Titeln der PRs, siehe AGENTS.md.
 # Ohne „veroeffentlichen“: dasselbe ohne Release, die Pakete hängen als Artefakte am Lauf.
-# Die Schritte stehen in DcBexter/rust-bausteine, hier nur, was Mein Tool eigen ist.
+# Die Schritte stehen in DcBexter/rust-bausteine, hier nur, was The Cleaner eigen ist.
 name: Release
 
 on:
@@ -40,7 +40,7 @@ jobs:
 
   version:
     needs: platzhalter
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d # v0.4.4
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@0ce338b1a7b0e0327f27f645992e49db422ba7f6 # v0.4.8
     with:
       veroeffentlichen: ${{ inputs.veroeffentlichen }}
 
@@ -51,12 +51,12 @@ jobs:
 
   pakete:
     needs: version
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d # v0.4.4
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@0ce338b1a7b0e0327f27f645992e49db422ba7f6 # v0.4.8
     with:
-      name: Mein Tool
+      name: The Cleaner
       version: ${{ needs.version.outputs.version }}
-      datei: Mein-Tool
-      programm: mein-tool
+      datei: The-Cleaner
+      programm: the-cleaner
       deb-recommends: xdg-utils
       rpm-recommends: xdg-utils
 
@@ -64,9 +64,9 @@ jobs:
     needs: [version, test, pakete]
     permissions:
       contents: write
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d # v0.4.4
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@0ce338b1a7b0e0327f27f645992e49db422ba7f6 # v0.4.8
     with:
-      name: Mein Tool
+      name: The Cleaner
       tag: ${{ needs.version.outputs.tag }}
 
   # die Texte aus neuerungen kommen nach NEUERUNGEN.md
@@ -75,7 +75,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      actions: write
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d # v0.4.4
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@0ce338b1a7b0e0327f27f645992e49db422ba7f6 # v0.4.8
     with:
       tag: ${{ needs.version.outputs.tag }}

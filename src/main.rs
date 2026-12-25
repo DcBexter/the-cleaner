@@ -1,5 +1,5 @@
 #![windows_subsystem = "windows"]
-//! Mein Tool. `--screenshot bild.png` speichert ein Bild des Fensters und beendet das Programm, das braucht release.yml.
+//! The Cleaner. `--screenshot bild.png` speichert ein Bild des Fensters und beendet das Programm, das braucht release.yml.
 //! Aussehen, Einstellungen und Updates kommen aus https://github.com/DcBexter/rust-bausteine.
 use eframe::egui;
 use rust_bausteine::update::{Event, Program, TEXTS, Updater};
@@ -7,22 +7,22 @@ use rust_bausteine::{look, settings, update};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const ABOUT: &str = "Short description";
+const ABOUT: &str = "Cleans up your computer and explains first what can go and why";
 
 /// Die Dateinamen nie ändern: Veröffentlichte Versionen suchen genau danach.
 const PROGRAM: Program = Program {
-    name: "Mein Tool",
+    name: "The Cleaner",
     about: ABOUT,
     repo: env!("CARGO_PKG_REPOSITORY"),
     version: env!("CARGO_PKG_VERSION"),
     licence: include_str!("../LICENSE"),
-    exe: "Mein-Tool.exe",
-    tar_gz: "Mein-Tool-Linux-x86_64.tar.gz",
-    deb: "Mein-Tool-Linux-amd64.deb",
-    rpm: "Mein-Tool-Linux-x86_64.rpm",
+    exe: "The-Cleaner.exe",
+    tar_gz: "The-Cleaner-Linux-x86_64.tar.gz",
+    deb: "The-Cleaner-Linux-amd64.deb",
+    rpm: "The-Cleaner-Linux-x86_64.rpm",
     licences: "LIZENZEN.txt",
-    in_archive: "bin/mein-tool",
-    packaged: "/usr/bin/mein-tool",
+    in_archive: "bin/the-cleaner",
+    packaged: "/usr/bin/the-cleaner",
     companions: &[],
     start_args: &[],
     terminal: false,
@@ -33,7 +33,7 @@ const PROGRAM: Program = Program {
 /// Die deutsche Fassung der Texte aus dem Update-Fenster.
 fn german(english: &'static str) -> &'static str {
     if english == ABOUT {
-        return "Kurze Beschreibung";
+        return "Räumt den Computer auf und erklärt vorher, was weg kann und warum";
     }
     TEXTS.iter().find(|text| text.0 == english).map_or(english, |text| text.1)
 }
@@ -103,7 +103,7 @@ impl App {
         look::set_up(ctx, look::Density::Normal);
         let logo = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
         let mut app = App {
-            file: settings::folder("Mein Tool", "mein-tool").unwrap_or_default().join("settings.json"),
+            file: settings::folder("The Cleaner", "the-cleaner").unwrap_or_default().join("settings.json"),
             conf: Conf::default(),
             updater: Updater::new(PROGRAM),
             logo: ctx.load_texture("logo", logo, egui::TextureOptions::LINEAR),
@@ -180,7 +180,7 @@ impl eframe::App for App {
         egui::Panel::top("menu").show(ui, |ui| {
             look::menu_bar(ui, |ui| {
                 ui.menu_button("Hilfe", |ui| {
-                    if ui.button("Über Mein Tool").clicked() {
+                    if ui.button("Über The Cleaner").clicked() {
                         self.updater.open_about();
                         // mit der Tastatur bleibt das Menü sonst offen
                         ui.close();
@@ -190,7 +190,7 @@ impl eframe::App for App {
             })
         });
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("Mein Tool");
+            ui.heading("The Cleaner");
             ui.label("Hier entsteht das Programm.");
         });
         self.windows(&ctx);
@@ -206,13 +206,13 @@ fn shot_path(args: &[String]) -> Option<PathBuf> {
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../packaging/icon.png")).expect("icon.png");
-    // Wayland ordnet das Fenster über diese Kennung der Datei mein-tool.desktop zu
+    // Wayland ordnet das Fenster über diese Kennung der Datei the-cleaner.desktop zu
     let viewport = egui::ViewportBuilder::default()
         // so hoch, dass die Knöpfe im Über-Fenster auch bei langem Namen und langer Beschreibung zu sehen sind
         .with_inner_size([800.0, 600.0])
         .with_min_inner_size([480.0, 360.0])
         .with_icon(icon.clone())
-        .with_app_id("mein-tool");
+        .with_app_id("the-cleaner");
     let shot = shot_path(&args);
     let options = || eframe::NativeOptions { viewport: viewport.clone(), ..Default::default() };
     let run = rust_bausteine::window::run(

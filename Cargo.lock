@@ -183,7 +183,7 @@ dependencies = [
 [[package]]
 name = "app-settings"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.7#aa307985acf516ad27982f4f8a35f82229edb20d"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.8#0ce338b1a7b0e0327f27f645992e49db422ba7f6"
 dependencies = [
  "serde",
  "serde_json",
@@ -918,7 +918,7 @@ dependencies = [
 [[package]]
 name = "egui-app-update"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.7#aa307985acf516ad27982f4f8a35f82229edb20d"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.8#0ce338b1a7b0e0327f27f645992e49db422ba7f6"
 dependencies = [
  "egui",
  "egui-look",
@@ -932,7 +932,7 @@ dependencies = [
 [[package]]
 name = "egui-look"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.7#aa307985acf516ad27982f4f8a35f82229edb20d"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.8#0ce338b1a7b0e0327f27f645992e49db422ba7f6"
 dependencies = [
  "egui",
  "egui-phosphor",
@@ -970,7 +970,7 @@ dependencies = [
 [[package]]
 name = "egui-window"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.7#aa307985acf516ad27982f4f8a35f82229edb20d"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.8#0ce338b1a7b0e0327f27f645992e49db422ba7f6"
 dependencies = [
  "eframe",
  "wgpu",
@@ -1924,18 +1924,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
-name = "mein-tool"
-version = "0.0.0"
-dependencies = [
- "eframe",
- "image",
- "rfd",
- "rust-bausteine",
- "serde",
- "winresource",
-]
-
-[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2881,7 +2869,7 @@ dependencies = [
 [[package]]
 name = "rust-bausteine"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.7#aa307985acf516ad27982f4f8a35f82229edb20d"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.8#0ce338b1a7b0e0327f27f645992e49db422ba7f6"
 dependencies = [
  "app-settings",
  "egui-app-update",
@@ -3380,6 +3368,18 @@ dependencies = [
  "once_cell",
  "rustix 1.1.7",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "the-cleaner"
+version = "0.0.0"
+dependencies = [
+ "eframe",
+ "image",
+ "rfd",
+ "rust-bausteine",
+ "serde",
+ "winresource",
 ]
 
 [[package]]

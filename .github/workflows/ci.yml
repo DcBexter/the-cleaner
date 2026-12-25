@@ -28,4 +28,4 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: DcBexter/rust-bausteine/ablauf/pruefen@13ecd634e42159b1c568ba8ece73ef5cbe7f5f8d # v0.4.4
+      - uses: DcBexter/rust-bausteine/ablauf/pruefen@0ce338b1a7b0e0327f27f645992e49db422ba7f6 # v0.4.8
