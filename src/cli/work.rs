@@ -1,6 +1,7 @@
 //! What the commands and the view have in common: ask the core, or the sample data with `--demo`, and carry out what the
 //! person has chosen, with administrator rights where it needs them.
 
+use crate::say;
 use cleaner_core::background::{self, Item};
 use cleaner_core::context::{self, Context};
 use cleaner_core::finding::{Done, Finding, Open, Report};
@@ -13,7 +14,6 @@ use cleaner_core::text::{Text, t};
 use cleaner_core::{Progress, Wanted, demo, elevate, scan, sweep};
 use rust_bausteine::files;
 use std::collections::HashMap;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -296,43 +296,33 @@ pub fn may_write() -> bool {
 }
 
 /// The settings of the person. When they exist but cannot be read, this says why: then nobody knows what was unticked
-/// or hidden and which cookies have to stay. Never changes anything itself, unlike `Settings::load`, which puts a
-/// damaged file aside: an update only asks for our version, and nobody would hear of it.
+/// or hidden. Unlike `Settings::load` it leaves a damaged file where it is: an update only asks for our version, and
+/// nobody would hear of it.
 pub fn settings(file: &Path) -> Result<Settings, String> {
-    use crate::say::t;
     let damaged = |file: &Path| {
-        format!("{} {}", t("Die Einstellungen sind beschädigt:", "The settings are damaged:"), file.display())
+        format!("{} {}", say::t("Die Einstellungen sind beschädigt:", "The settings are damaged:"), file.display())
     };
-    match std::fs::read(file) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| damaged(file)),
-        // The window has put a damaged one aside, and nobody has set anything since.
-        Err(error) if error.kind() == ErrorKind::NotFound => match aside(file) {
-            Some(kept) => Err(damaged(&kept)),
-            None => Ok(Settings::default()),
-        },
-        // A virus scanner holds it for a moment. This tries some more times.
-        Err(_) => Settings::load(file).map_err(|problem| match problem {
-            Problem::Damaged { kept } => damaged(&kept),
-            Problem::Unreadable(error) => {
-                format!(
-                    "{} {error}",
-                    t("Die Einstellungen ließen sich nicht lesen:", "The settings could not be read:")
-                )
-            }
-        }),
+    if let Ok(bytes) = std::fs::read(file) {
+        return serde_json::from_slice(&bytes).map_err(|_| damaged(file));
     }
+    // Missing, or held by somebody for a moment. This also sees one that was put aside before.
+    Settings::load(file).map_err(|problem| match problem {
+        Problem::Damaged { kept } => damaged(&kept),
+        Problem::Unreadable(error) => {
+            let text = say::t("Die Einstellungen ließen sich nicht lesen:", "The settings could not be read:");
+            format!("{text} {error}")
+        }
+    })
 }
 
-/// `settings.damaged.json`, `settings.damaged-2.json` … beside the file
-fn aside(file: &Path) -> Option<PathBuf> {
-    let start = format!("{}.damaged", file.file_stem()?.to_str()?);
-    let mut names = std::fs::read_dir(file.parent()?).ok()?.flatten().map(|entry| entry.path());
-    names.find(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&start)))
-}
-
-/// Which cookies stay is in the settings, so without them these must not go.
-pub fn needs_settings(id: &str) -> bool {
-    id.ends_with(":cookies")
+/// Why cookies are missing in the list, see `Settings::keep_sites_lost`.
+pub fn lost_sites() -> &'static str {
+    say::t(
+        "Die Liste der Seiten, deren Cookies bleiben, ging mit den Einstellungen verloren. Cookies und Daten von \
+         Webseiten fehlen hier deshalb, bis sie in der Ansicht unter s wieder steht.",
+        "The list of sites whose cookies stay was lost with the settings. Cookies and data of websites are missing here \
+         until it is set again in the view, key s.",
+    )
 }
 
 /// Changes the settings on the disk, and gives back how they are now.

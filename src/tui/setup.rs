@@ -40,6 +40,8 @@ enum Setting {
     Schedule,
     Language,
     AddSite,
+    /// There was a list and it is lost
+    NoSites,
     Site(String),
     Hidden(String),
 }
@@ -69,6 +71,7 @@ impl Tui {
     fn settings(&self) -> Vec<Setting> {
         use Setting::*;
         let mut all = vec![Log, Rules, Updates, Schedule, Language, AddSite];
+        all.extend(self.set.keep_sites_lost.then_some(NoSites));
         all.extend(self.set.keep_sites.iter().cloned().map(Site));
         all.extend(self.set.ignored.iter().cloned().map(Hidden));
         all
@@ -155,6 +158,7 @@ impl Tui {
                     setup.site = Some(String::new());
                 }
             }
+            Setting::NoSites => self.store(|set| set.keep_sites_lost = false),
             Setting::Site(site) => self.store(|set| set.keep_sites.retain(|one| *one != site)),
             Setting::Hidden(id) => {
                 self.extra.hidden.remove(&id);
@@ -271,6 +275,10 @@ impl Tui {
                 Some(site) => vec![format!("{}_", harmless(site)).cyan().bold()],
                 None => vec![t("+ eine Seite hinzufügen", "+ add a site").into()],
             },
+            Setting::NoSites => vec![
+                t("Die Liste ging verloren.", "The list was lost.").yellow(),
+                t("  Leertaste: Es gibt keine", "  Space: there is none").dim(),
+            ],
             Setting::Site(site) => {
                 vec![harmless(site).into(), t("  Leertaste nimmt sie heraus", "  Space takes it out").dim()]
             }

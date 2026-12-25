@@ -367,19 +367,22 @@ fn without_the_settings_nothing_is_ticked_and_nothing_is_saved_by_the_way() {
     let file = dir.path().join("settings.json");
     pictures::write(&file, "{");
     let why = work::settings(&file).unwrap_err();
-    let mut tui = Tui::new(World::Sample, Settings::default(), Some(why), Some(file.clone()));
+    let mut tui = Tui::new(World::Sample, Settings::unread(), Some(why), Some(file.clone()));
     let first = small(&mut tui);
     assert!(first.contains("Nichts ist angehakt") && first.contains("beschädigt"), "{first}");
     settle(&mut tui);
     assert!(tui.chosen().is_empty());
     press(&mut tui, "↓ ");
     assert!(tui.chosen().len() == 1 && std::fs::read_to_string(&file).unwrap() == "{", "a tick changes no file");
-    tui.tick(vec![("browser:chrome:cookies".into(), true)]);
-    press(&mut tui, "\n");
-    assert!(tui.ask.is_none() && tui.bad, "nobody knows which cookies stay");
     // On the page of the settings somebody means it.
     press(&mut tui, "s ");
-    assert!(!Settings::load(&file).unwrap().log && !tui.lost);
+    let set = Settings::load(&file).unwrap();
+    assert!(!set.log && !tui.lost && set.keep_sites_lost, "which cookies stay is still not known");
+    // Until somebody says that there is no such list.
+    press(&mut tui, "↓↓↓↓↓");
+    assert!(small(&mut tui).contains("Die Liste ging verloren"));
+    press(&mut tui, "↓ ");
+    assert!(!Settings::load(&file).unwrap().keep_sites_lost && !small(&mut tui).contains("Die Liste ging verloren"));
 }
 
 /// From one character to a large screen, nothing may crash, and what is chosen is always on it.

@@ -259,6 +259,9 @@ impl Cli {
             Some(format!("{} {found}, {}", t("Suche …", "Searching …"), bytes(size)))
         };
         let (world, wanted) = (self.world, self.wanted());
+        if wanted.keep.lost && !self.args.scheduled {
+            eprintln!("{}", work::lost_sites());
+        }
         let mut all = watched(&Progress::new(), shown, || {
             let search = Stream::start(move |progress, found| world.find(&wanted, progress, found));
             let (mut all, mut missing) = (Vec::new(), named.len());
@@ -345,7 +348,7 @@ impl Cli {
     }
 
     fn clean(&self) -> End {
-        if self.args.only.is_empty() || self.args.only.iter().any(|id| work::needs_settings(id)) {
+        if self.args.only.is_empty() {
             self.needs_settings()?;
         }
         let ask = !self.args.dry_run && self.must_ask()?;
@@ -989,7 +992,7 @@ fn main() -> ExitCode {
     let (set, lost) = match file.as_deref().map(work::settings) {
         None => (Settings::default(), None),
         Some(Ok(set)) => (set, None),
-        Some(Err(why)) => (Settings::default(), Some(why)),
+        Some(Err(why)) => (Settings::unread(), Some(why)),
     };
     say::set_language(&set.extra::<Extra>().language);
     let mut args = match args::parse(words) {
@@ -1002,8 +1005,9 @@ fn main() -> ExitCode {
     };
     // An update asks the new version for its number. Until it has answered, the one before is still needed.
     if !matches!(args.what, Do::Version | Do::Help(_) | Do::Completions(_) | Do::Man) {
-        // Those two say it themselves.
-        if let Some(lost) = lost.as_ref().filter(|_| !matches!(args.what, Do::View | Do::Clean | Do::Remove(_))) {
+        // Those that end because of it say it themselves.
+        let ends = matches!(args.what, Do::View | Do::Remove(_)) || args.what == Do::Clean && args.only.is_empty();
+        if let Some(lost) = lost.as_ref().filter(|_| !ends) {
             eprintln!("{lost}");
         }
         update::clean_up(&PROGRAM);
@@ -1079,13 +1083,9 @@ mod tests {
     /// What somebody has unticked, hidden or wants to keep is not known then.
     #[test]
     fn without_the_settings_nothing_goes_that_is_not_named() {
-        for line in [
-            "clean --yes",
-            "clean --yes --scheduled",
-            "clean --dry-run",
-            "clean --yes --only browser:chrome:cookies",
-            "programs remove program:setup:7-Zip --yes",
-        ] {
+        for line in
+            ["clean --yes", "clean --yes --scheduled", "clean --dry-run", "programs remove program:setup:7-Zip --yes"]
+        {
             let Err(Fail(FAILED, why)) = without_settings(line) else { panic!("{line}") };
             assert!(why.starts_with("lost\n"), "{why}");
         }

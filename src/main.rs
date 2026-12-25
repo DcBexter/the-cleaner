@@ -207,6 +207,7 @@ fn shot_path(args: &[String]) -> Option<PathBuf> {
 }
 
 fn main() -> eframe::Result {
+    cleaner_core::libraries::only_from_the_system();
     // Aus einem Terminal gestartet, ist dort das Terminalprogramm gemeint, siehe launcher.rs
     #[cfg(unix)]
     launcher::go_on_in_terminal();

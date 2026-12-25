@@ -306,6 +306,8 @@ impl Tui {
         if let Some(why) = lost {
             let text = t("Nichts ist angehakt, s fängt neu an.", "Nothing is ticked, s starts anew.");
             tui.warn(format!("{text} {why}"));
+        } else if tui.set.keep_sites_lost {
+            tui.warn(work::lost_sites());
         }
         tui
     }
@@ -925,12 +927,6 @@ impl Tui {
         let chosen = self.chosen();
         if chosen.is_empty() {
             return self.say(t("Nichts angehakt. Die Leertaste hakt an.", "Nothing is ticked. The space bar ticks."));
-        }
-        if self.lost && chosen.iter().any(|one| work::needs_settings(&one.finding.id)) {
-            return self.warn(t(
-                "Ohne Ihre Einstellungen ist nicht bekannt, welche Cookies bleiben sollen.",
-                "Without your settings nobody knows which cookies are to stay.",
-            ));
         }
         let lines = draw::question_clean(&chosen, self.asks());
         let findings = chosen.into_iter().map(|one| one.finding.clone()).collect();
