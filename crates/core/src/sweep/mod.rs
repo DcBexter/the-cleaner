@@ -75,7 +75,12 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
         } else if let Some(why) = running(finding, &mut processes) {
             Outcome::stuck(why)
         } else if finding.locks.iter().any(|file| lock::held(file)) {
-            Outcome::stuck(t("Der Browser läuft noch", "The browser is still running"))
+            Outcome::stuck(if finding.id.starts_with("browser:") {
+                t("Der Browser läuft noch", "The browser is still running")
+            } else {
+                let title = &finding.title;
+                t(&format!("{} läuft noch", title.de), &format!("{} is still running", title.en))
+            })
         } else {
             apply(finding, journal, report.run, &mut backups, progress)
         };

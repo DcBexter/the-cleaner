@@ -3,7 +3,7 @@
 
 [[rule]]
 id = "cargo-registry"
-title = "Rust Cargo Registry"
+title = ["Rust Cargo Registry", "Rust Cargo registry"]
 area = "developer"
 risk = "safe"
 what = ["Heruntergeladene Rust-Pakete und Git-Abhängigkeiten", "Downloaded Rust packages and git dependencies"]
@@ -41,7 +41,7 @@ source = "https://raw.githubusercontent.com/mozilla/sccache/main/docs/Local.md"
 
 [[rule]]
 id = "go-build-cache"
-title = "Go Build-Cache"
+title = ["Go Build-Cache", "Go build cache"]
 area = "developer"
 risk = "safe"
 what = ["Kompilierte Go-Pakete", "Compiled Go packages"]
@@ -54,7 +54,7 @@ source = "https://pkg.go.dev/cmd/go"
 
 [[rule]]
 id = "ghcup-cache"
-title = "Haskell ghcup Cache"
+title = ["Haskell ghcup Cache", "Haskell ghcup cache"]
 area = "developer"
 risk = "safe"
 what = ["Heruntergeladene Archive von ghcup", "Downloaded archives from ghcup"]
@@ -65,7 +65,7 @@ source = "https://www.haskell.org/ghcup/guide/"
 
 [[rule]]
 id = "opam-download-cache"
-title = "OCaml opam Download-Cache"
+title = ["OCaml opam Download-Cache", "OCaml opam download cache"]
 area = "developer"
 risk = "safe"
 what = ["Heruntergeladene Quellpakete von opam", "Downloaded source packages from opam"]
@@ -77,7 +77,7 @@ source = "https://opam.ocaml.org/doc/man/opam-clean.html"
 
 [[rule]]
 id = "composer-cache"
-title = "PHP Composer Cache"
+title = ["PHP Composer Cache", "PHP Composer cache"]
 area = "developer"
 risk = "safe"
 what = ["Heruntergeladene PHP-Pakete und Metadaten", "Downloaded PHP packages and metadata"]
@@ -90,7 +90,7 @@ source = "https://getcomposer.org/doc/03-cli.md"
 
 [[rule]]
 id = "homebrew-cache"
-title = "Homebrew Download-Cache"
+title = ["Homebrew Download-Cache", "Homebrew download cache"]
 area = "developer"
 risk = "safe"
 what = ["Heruntergeladene Flaschen und Quellarchive von Homebrew", "Downloaded bottles and source archives from Homebrew"]
@@ -101,20 +101,19 @@ source = "https://docs.brew.sh/Manpage"
 
 [[rule]]
 id = "conan-2"
-title = "Conan 2 Home"
+title = ["Conan 2 Paket-Cache", "Conan 2 package cache"]
 area = "developer"
 risk = "costs"
 what = ["Heruntergeladene Conan-Pakete und Rezept-Cache", "Downloaded Conan packages and recipe cache"]
 after = ["Pakete werden beim nächsten Install erneut geladen.", "Packages are downloaded again at the next install."]
-windows = ["%USERPROFILE%/.conan2"]
-linux = ["~/.conan2"]
-env = ["CONAN_HOME"]
-keep = ["profiles", "global.conf", "remotes.json"]
+windows = ["%USERPROFILE%/.conan2/p"]
+linux = ["~/.conan2/p"]
+env = ["CONAN_HOME/p"]
 source = "https://docs.conan.io/2/reference/environment.html"
 
 [[rule]]
 id = "mise-cache"
-title = "mise Cache"
+title = ["mise Cache", "mise cache"]
 area = "developer"
 risk = "safe"
 what = ["Downloads und Zwischendateien von mise", "Downloads and temporary files of mise"]
@@ -126,20 +125,33 @@ source = "https://mise.jdx.dev/directories.html"
 
 [[rule]]
 id = "npm-cache"
-title = "npm Download-Cache"
+title = ["npm Download-Cache", "npm download cache"]
 area = "developer"
 risk = "safe"
 what = ["Heruntergeladene npm-Pakete und Metadaten", "Downloaded npm packages and metadata"]
 after = ["Pakete werden beim nächsten npm install neu geladen, etwas langsamer.", "Packages are downloaded again at the next npm install, a bit slower."]
-windows = ["%LOCALAPPDATA%/npm-cache"]
-linux = ["~/.npm"]
-env = ["npm_config_cache"]
+windows = ["%LOCALAPPDATA%/npm-cache/_cacache"]
+linux = ["~/.npm/_cacache"]
+env = ["npm_config_cache/_cacache"]
 command = ["npm", "cache", "clean", "--force"]
 source = "https://docs.npmjs.com/cli/v10/commands/npm-cache"
 
 [[rule]]
+id = "npm-npx-logs"
+title = ["npm npx und Protokolle", "npm npx and logs"]
+area = "developer"
+risk = "safe"
+what = ["Pakete, die npx nur zum Ausführen geladen hat, und Protokolle von npm", "Packages npx downloaded only to run them, and logs of npm"]
+after = ["npx lädt ein Paket beim nächsten Aufruf neu.", "npx downloads a package again the next time it runs."]
+windows = ["%LOCALAPPDATA%/npm-cache/_npx", "%LOCALAPPDATA%/npm-cache/_logs"]
+linux = ["~/.npm/_npx", "~/.npm/_logs"]
+env = ["npm_config_cache/_npx", "npm_config_cache/_logs"]
+busy = ["node"]
+source = "https://docs.npmjs.com/cli/v10/commands/npm-cache"
+
+[[rule]]
 id = "pip-cache"
-title = "pip Cache"
+title = ["pip Cache", "pip cache"]
 area = "developer"
 risk = "safe"
 what = ["Heruntergeladene Python-Pakete von pip", "Downloaded Python packages from pip"]
@@ -152,7 +164,7 @@ source = "https://pip.pypa.io/en/stable/topics/caching/"
 
 [[rule]]
 id = "uv-cache"
-title = "uv Cache"
+title = ["uv Cache", "uv cache"]
 area = "developer"
 risk = "safe"
 what = ["Python-Paket-Cache des Installers uv", "Python package cache of the uv installer"]
@@ -165,7 +177,7 @@ source = "https://docs.astral.sh/uv/concepts/cache/"
 
 [[rule]]
 id = "gradle-caches"
-title = "Gradle Caches"
+title = ["Gradle Caches", "Gradle caches"]
 area = "developer"
 risk = "touchy"
 what = ["Heruntergeladene Abhängigkeiten und Build-Caches von Gradle", "Downloaded dependencies and build caches of Gradle"]
@@ -173,31 +185,49 @@ after = ["Abhängigkeiten werden neu geladen, Builds sind danach langsamer.", "D
 windows = ["%USERPROFILE%/.gradle/caches"]
 linux = ["~/.gradle/caches"]
 env = ["GRADLE_USER_HOME/caches"]
-keep = ["gradle.properties", "init.d"]
 source = "https://docs.gradle.org/current/userguide/directory_layout.html"
 
 [[rule]]
-id = "nuget-global-packages"
-title = ".NET NuGet Paketordner"
+id = "scoop-cache"
+title = "Scoop"
 area = "developer"
-risk = "costs"
-what = ["Heruntergeladene NuGet-Pakete für .NET-Projekte", "Downloaded NuGet packages for .NET projects"]
-after = ["Pakete werden beim nächsten Restore neu geladen.", "Packages are downloaded again at the next restore."]
-windows = ["%USERPROFILE%/.nuget/packages"]
-linux = ["~/.nuget/packages"]
-env = ["NUGET_PACKAGES"]
-command = ["dotnet", "nuget", "locals", "global-packages", "--clear"]
-source = "https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders"
+risk = "safe"
+what = ["Heruntergeladene Installationsdateien von Scoop", "Downloaded installers of Scoop"]
+after = ["Scoop lädt sie bei einer neuen Installation wieder.", "Scoop downloads them again for a new install."]
+windows = ["%USERPROFILE%/scoop/cache"]
+env = ["SCOOP_CACHE", "SCOOP/cache"]
+source = "https://github.com/ScoopInstaller/Scoop/wiki/Scoop-Folder-Layout"
 
 [[rule]]
-id = "pub-cache"
-title = "Dart und Flutter pub-Cache"
+id = "bazel-cache"
+title = "Bazel"
 area = "developer"
 risk = "costs"
-what = ["Heruntergeladene Dart- und Flutter-Pakete", "Downloaded Dart and Flutter packages"]
-after = ["Pakete werden beim nächsten pub get neu geladen.", "Packages are downloaded again at the next pub get."]
-windows = ["%LOCALAPPDATA%/Pub/Cache"]
-linux = ["~/.pub-cache"]
-env = ["PUB_CACHE"]
-command = ["dart", "pub", "cache", "clean"]
-source = "https://dart.dev/tools/pub/environment-variables"
+what = ["Ergebnisse und Pakete aller Bauvorgänge von Bazel", "Results and packages of all Bazel builds"]
+after = ["Der nächste Bau fängt von vorn an.", "The next build starts from the beginning."]
+windows = ["%USERPROFILE%/_bazel_*"]
+linux = ["$XDG_CACHE_HOME/bazel"]
+busy = ["bazel"]
+source = "https://bazel.build/remote/output-directories"
+
+[[rule]]
+id = "zig-cache"
+title = "Zig"
+area = "developer"
+risk = "safe"
+what = ["Zwischenspeicher von Zig", "Cache of Zig"]
+after = ["Zig baut ihn beim nächsten Übersetzen neu auf.", "Zig builds it again with the next compile."]
+windows = ["%LOCALAPPDATA%/zig"]
+linux = ["$XDG_CACHE_HOME/zig"]
+env = ["ZIG_GLOBAL_CACHE_DIR"]
+source = "https://raw.githubusercontent.com/ziglang/zig/master/lib/std/zig.zig"
+
+[[rule]]
+id = "cabal-packages"
+title = ["Haskell Cabal (Pakete)", "Haskell Cabal (packages)"]
+area = "developer"
+risk = "safe"
+what = ["Heruntergeladene Pakete von Cabal", "Downloaded packages of Cabal"]
+after = ["Das nächste „cabal update“ lädt sie neu.", "The next “cabal update” downloads them again."]
+linux = ["$XDG_CACHE_HOME/cabal/packages", "~/.cabal/packages"]
+source = "https://cabal.readthedocs.io/en/stable/config.html"

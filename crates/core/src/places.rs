@@ -152,7 +152,6 @@ const OPEN_WINDOWS: &[&str] = &[
     "Panther",
     "pchealth/ERRORREP",
     "Prefetch",
-    "SoftwareDistribution/DataStore/Logs",
     "SoftwareDistribution/Download",
     "ServiceProfiles/LocalService/AppData/Local/CrashDumps",
     "ServiceProfiles/LocalService/AppData/Local/FontCache",
@@ -480,6 +479,12 @@ pub fn protected(real: &Path) -> bool {
     now().protected(real)
 }
 
+/// Is this a folder many programs share, such as the profile, `AppData` or the one programs are installed in? What lies
+/// right below belongs to one of them.
+pub(crate) fn shared(real: &Path) -> bool {
+    !matches!(now().level(real), Level::Free | Level::Inside)
+}
+
 /// Is this a temp folder or anything below one? Files there need to be some days old.
 pub fn temp_root(real: &Path) -> bool {
     now().temp_root(real)
@@ -534,7 +539,8 @@ fn is_temp(folder: &Path, homes: &[PathBuf]) -> bool {
         || homes.iter().map(|home| norm(home)).any(|home| key != home && is_in(&key, &home))
 }
 
-use system::{ask, is_remote, long_name};
+pub(crate) use system::long_name;
+use system::{ask, is_remote};
 
 #[cfg(windows)]
 mod system {
@@ -712,7 +718,7 @@ mod system {
     }
 
     /// The path with every short name (`LONGNA~1`) written out. Links are not followed.
-    pub(super) fn long_name(path: &Path) -> Option<PathBuf> {
+    pub(crate) fn long_name(path: &Path) -> Option<PathBuf> {
         if !path.to_string_lossy().contains('~') {
             return None;
         }
@@ -857,7 +863,7 @@ mod system {
         false
     }
 
-    pub(super) fn long_name(_: &Path) -> Option<PathBuf> {
+    pub(crate) fn long_name(_: &Path) -> Option<PathBuf> {
         None
     }
 }

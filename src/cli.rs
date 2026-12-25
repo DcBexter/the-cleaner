@@ -1,6 +1,11 @@
 //! The Cleaner im Terminal, für Server und Skripte: `scan`, `clean [--dry-run] [--yes] [--only ID]`, `history [undo LAUF]`.
 //! Mit `--json` kommt die Ausgabe als JSON. Ohne `--yes` zeigt `clean` nur die Vorschau.
 
+/// Loads the winapp2 list. `rules update` and the window call it.
+#[cfg(test)]
+#[allow(dead_code, reason = "the areas terminal and fenster call it, then both lines above go")]
+mod fetch;
+
 use cleaner_core::context::{self, Context};
 use cleaner_core::finding::{Area, Finding, Report, Risk};
 use cleaner_core::journal::{Journal, Run};

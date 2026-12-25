@@ -8,6 +8,7 @@ use crate::text::Text;
 use rust_bausteine::files;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 const DAY: i64 = 24 * 60 * 60;
@@ -71,15 +72,39 @@ pub struct FileSet {
     /// Files and empty subfolders that were created, changed or put there later than that stay.
     pub older_than_days: Option<u32>,
     pub way: Way,
+    /// Parts below the folder that stay, also when they only appear after the search
+    pub spared: Vec<Spared>,
+}
+
+/// What a [`FileSet`] leaves alone in one of its subfolders.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spared {
+    /// The way there from the folder of the set, one pattern for each folder. Empty is the folder itself. With `**` in
+    /// front the rest may begin at any depth.
+    pub below: Vec<String>,
+    /// Patterns for file names. Empty means all.
+    pub only: Vec<String>,
+    /// With everything below it
+    pub deep: bool,
 }
 
 impl FileSet {
     /// Everything in a folder with all subfolders. The folder itself stays. Start from here and change fields.
     pub(crate) fn all(folder: PathBuf, way: Way) -> Self {
-        Self { folder, only: Vec::new(), keep: Vec::new(), deep: true, whole: false, older_than_days: None, way }
+        Self {
+            folder,
+            only: Vec::new(),
+            keep: Vec::new(),
+            deep: true,
+            whole: false,
+            older_than_days: None,
+            way,
+            spared: Vec::new(),
+        }
     }
 
     /// One single file.
+    #[allow(dead_code, reason = "for the areas programme and entwickler")]
     pub(crate) fn file(folder: PathBuf, name: &str, way: Way) -> Self {
         Self { only: vec![name.to_owned()], deep: false, ..Self::all(folder, way) }
     }
@@ -115,6 +140,46 @@ impl FileSet {
             && !entry.special()
             && (self.deep || entry.folder == self.folder)
             && self.takes(&entry.name.to_string_lossy(), entry.touched(), now)
+            && !self.spares(entry.folder, Some(entry.name))
+    }
+
+    /// Does everything in `folder` stay, or the file `name` in it?
+    pub(crate) fn spares(&self, folder: &Path, name: Option<&OsStr>) -> bool {
+        if self.spared.is_empty() {
+            return false;
+        }
+        let Some(way) = way_below(folder, &self.folder) else { return false };
+        let fits = |below: &[String], way: &[String], deep: bool| {
+            (way.len() == below.len() || (deep && way.len() > below.len()))
+                && below.iter().zip(way).all(|(pattern, name)| wildcard(pattern, name))
+        };
+        self.spared.iter().any(|spared| {
+            let is_there = match spared.below.split_first() {
+                Some((first, rest)) if first == "**" => {
+                    (0..way.len()).any(|from| fits(rest, &way[from..], spared.deep))
+                }
+                _ => fits(&spared.below, &way, spared.deep),
+            };
+            is_there
+                && match name {
+                    Some(name) => {
+                        let name = name.to_string_lossy();
+                        spared.only.is_empty() || spared.only.iter().any(|only| wildcard(only, &name))
+                    }
+                    None => spared.deep && spared.only.is_empty(),
+                }
+        })
+    }
+
+    /// The same set for one of its subfolders.
+    pub(crate) fn inside(&self, name: &OsStr) -> Self {
+        let plain = name.to_string_lossy();
+        let spared = self.spared.iter().filter_map(|spared| match spared.below.split_first() {
+            Some((first, _)) if first == "**" => Some(spared.clone()),
+            Some((first, rest)) => wildcard(first, &plain).then(|| Spared { below: rest.to_vec(), ..spared.clone() }),
+            None => spared.deep.then(|| spared.clone()),
+        });
+        Self { folder: self.folder.join(name), spared: spared.collect(), ..self.clone() }
     }
 
     /// The part of [`FileSet::accepts`] about one file: name and age. `touched` is the latest time there is, not only
@@ -124,11 +189,41 @@ impl FileSet {
             && !self.keep.iter().any(|pattern| wildcard(pattern, name))
             && self.rested(touched, now)
             && !places::is_secret(name)
+            // Together with its database it may go, alone it takes the last changes with it.
+            && (self.only.is_empty() || !is_database_log(name))
     }
 
     /// Was it left alone for long enough?
     pub(crate) fn rested(&self, touched: i64, now: i64) -> bool {
         self.older_than_days.is_none_or(|days| touched < now - i64::from(days) * DAY)
+    }
+}
+
+/// The folders between `above` and `folder`, or `None` when it is somewhere else. On Windows case does not matter.
+pub(crate) fn way_below(folder: &Path, above: &Path) -> Option<Vec<String>> {
+    let mut parts = folder.components();
+    let same = |a: &OsStr, b: &OsStr| if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b };
+    above
+        .components()
+        .all(|part| parts.next().is_some_and(|own| same(own.as_os_str(), part.as_os_str())))
+        .then(|| parts.map(|part| part.as_os_str().to_string_lossy().into_owned()).collect())
+}
+
+/// `000003.log` of LevelDB (in every Chromium and Electron program) and `edb.log`, `edb006E4.log`, `V01.log` of the
+/// database engine of Windows look like logs. They hold what is not in the database yet, without them it is damaged.
+fn is_database_log(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let Some((stem, ending)) = name.rsplit_once('.') else { return false };
+    let (digits, hex) = (
+        |text: &str| text.bytes().all(|b| b.is_ascii_digit()),
+        |text: &str| matches!(text.len(), 0 | 5 | 8) && text.bytes().all(|b| b.is_ascii_hexdigit()),
+    );
+    match ending {
+        "jrs" | "jtx" | "jcp" | "jfm" => true,
+        "log" => {
+            (stem.len() == 6 && digits(stem)) || stem.strip_prefix("edb").or(stem.strip_prefix("v01")).is_some_and(hex)
+        }
+        _ => false,
     }
 }
 
@@ -444,6 +539,7 @@ impl Finding {
         let mut finding = Self::new(id, area, risk, title, what, after, Plan::Files(found.sets));
         finding.admin = admin;
         finding.ticked &= !careful;
+        finding.locks = found.locks;
         Some(finding.measured(found.bytes, found.count, found.parts))
     }
 
@@ -695,6 +791,44 @@ mod tests {
         assert_eq!(way("winapp2:x", Area::Programs, "Logs"), ([Way::ForGood; 2], false));
         assert_eq!(way("own:x", Area::Programs, "Documents/Logs"), ([Way::ForGood; 2], false), "reviewed by us");
         assert_eq!(way("winapp2:x", Area::Traces, "Documents/Logs"), ([Way::ForGood; 2], false));
+    }
+
+    #[test]
+    fn what_is_spared_stays_wherever_it_is_and_whenever_it_came() {
+        let spared = |below: &[&str], only: &[&str], deep| Spared {
+            below: below.iter().map(|s| (*s).to_owned()).collect(),
+            only: only.iter().map(|s| (*s).to_owned()).collect(),
+            deep,
+        };
+        let list = vec![spared(&["virtualenvs"], &[], true), spared(&["a", "b*"], &["x.txt"], false)];
+        let set = FileSet { spared: list, ..FileSet::all("/r".into(), Way::Bin) };
+        let file = |set: &FileSet, folder: &str, name: &str| set.spares(Path::new(folder), Some(OsStr::new(name)));
+        assert!(file(&set, "/r/virtualenvs", "a") && file(&set, "/r/virtualenvs/one/two", "a"));
+        assert!(!file(&set, "/r", "virtualenvs") && !file(&set, "/r/other/virtualenvs", "a"));
+        assert!(file(&set, "/r/a/bc", "x.txt") && !file(&set, "/r/a/bc", "y.txt") && !file(&set, "/r/a/bc/d", "x.txt"));
+        assert!(set.spares(Path::new("/r/virtualenvs"), None), "the empty folder too");
+        assert!(!set.spares(Path::new("/r/a/bc"), None) && !set.spares(Path::new("/r"), None));
+
+        let anywhere = FileSet { spared: vec![spared(&["**", "TokenBroker"], &[], true)], ..set.clone() };
+        assert!(file(&anywhere, "/r/TokenBroker", "a") && file(&anywhere, "/r/AC/TokenBroker/Cache", "a"));
+        assert!(!file(&anywhere, "/r", "a") && !file(&anywhere, "/r/AC", "TokenBroker"));
+        assert!(file(&anywhere.inside(OsStr::new("AC")), "/r/AC/TokenBroker", "a"));
+
+        let inside = set.inside(OsStr::new("a"));
+        assert!(file(&inside, "/r/a/bc", "x.txt") && !file(&inside, "/r/a/virtualenvs", "a"));
+        assert!(file(&set.inside(OsStr::new("virtualenvs")), "/r/virtualenvs/one", "a"));
+    }
+
+    #[test]
+    fn the_write_log_of_a_database_is_no_log() {
+        let logs = FileSet { only: vec!["*.log".into(), "*.j*".into()], ..FileSet::all("x".into(), Way::Bin) };
+        for name in ["000003.log", "edb.log", "edb006E4.log", "V01.log", "V0100012.LOG", "edbres00001.jrs", "x.jfm"] {
+            assert!(!logs.takes(name, 0, i64::MAX / 2), "{name}");
+            assert!(FileSet::all("x".into(), Way::Bin).takes(name, 0, i64::MAX / 2), "{name} goes with its folder");
+        }
+        for name in ["a.log", "server.log", "20260101.log", "edbnotes.log", "x.json"] {
+            assert!(logs.takes(name, 0, i64::MAX / 2), "{name}");
+        }
     }
 
     #[test]
