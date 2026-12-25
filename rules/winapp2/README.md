@@ -39,11 +39,13 @@ No rules from BleachBit or CCleaner were copied.
 Jeder Schlüssel wird in Teile zerlegt. Ein FileKey mit mehreren Mustern (`*.log;*.txt`)
 ergibt je Muster einen Teil. Ein Teil wird gegen `pfad|muster` verglichen, in
 Kleinschreibung und mit `/`. Die erste passende Klasse gewinnt. `not` schließt aus.
+Aus `localcache` wird dabei `localdata`: So heißt der Datenordner jeder Store-App.
 Ganz unten steht "Sonstiges": heikel, nicht angehakt.
 
 Each key is split into parts. A FileKey with several patterns (`*.log;*.txt`) gives
 one part per pattern. A part is matched against `path|pattern` in lower case with `/`.
-The first class that matches wins. `not` excludes. The last class "Sonstiges"
+The first class that matches wins. `not` excludes. `localcache` is read as `localdata`,
+because every Store app keeps its data in a folder of that name. The last class "Sonstiges"
 (unclear, touchy, not ticked) catches the rest.
 
 Leitsatz / guiding rule: Was nach Zwischenspeicher, Protokoll oder Temp klingt, aber
@@ -54,18 +56,21 @@ Sicherungen), ist nie "safe". Verläufe, zuletzt geöffnet und Cookies sind "tra
 
 Gemessen am Stand 261121 mit `python tools/check_rules.py --classes` über 21.361 Teile:
 
-- Klassen: Anteil "Sonstiges" 2,8 % aller Teile (589 von 21.361).
+- Klassen: Anteil "Sonstiges" 2,7 % aller Teile (579 von 21.361).
 - Nie angeboten werden Teile der Klassen `security` (Sperrlisten, Zertifikate, HSTS),
-  `credentials` (Anmeldungen, Schlüssel, Tokens) und `registry-files` (Dateien wie
+  `credentials` (Anmeldungen, Schlüssel, Tokens), `database-logs` (Schreibprotokolle von
+  Datenbanken wie `edb.jrs`) und `registry-files` (Dateien wie
   `settings.dat.LOG1`: Sie heißen nach Protokoll, enthalten aber Einstellungen).
 - Auslassungen: Namen in `skip`, Muster in `skip_like`, Browser und Mail mit eigenem Modul
   in `own_module`, siehe `overrides.toml`.
-- Geprüft: 2.917 Abschnitte haben einen Fingerabdruck. Ändert sich ein Abschnitt, passt er
+- Geprüft: 3.619 Abschnitte haben einen Fingerabdruck. Ändert sich ein Abschnitt, passt er
   nicht mehr, und der Abschnitt gilt wieder als ungeprüft.
+- Bei 702 davon nennt `touchy` die Nummern der Schlüssel, die Eigenes enthalten können.
+  Nur diese sind heikel, der Rest folgt seiner Klasse.
 
-Classification status (winapp2 261121, 21,361 parts): "Sonstiges" is 2.8 % of all parts.
-Parts of the classes `security`, `credentials` and `registry-files` are never offered.
-2,917 sections carry a fingerprint. When a section changes, it no longer fits, and the
+Classification status (winapp2 261121, 21,361 parts): "Sonstiges" is 2.7 % of all parts.
+Parts of the classes `security`, `credentials`, `database-logs` and `registry-files` are
+never offered. 3,619 sections carry a fingerprint, 702 of them name the numbers of touchy keys. When a section changes, it no longer fits, and the
 section counts as not reviewed.
 
 ## Neue Fassung einbauen / Updating the list
