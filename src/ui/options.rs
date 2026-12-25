@@ -212,6 +212,13 @@ impl View {
             "You stay signed in on these sites, even when cookies are deleted. Subdomains belong to them.",
         );
         ui.label(parts::weak(ui, text));
+        if set.keep_sites_lost {
+            let warn = pal(ui).warn;
+            parts::marked(ui, icon::WARNING, super::sites_lost(), warn);
+            if parts::button(ui, t("Es gibt keine solchen Seiten", "There are no such sites"), false).clicked() {
+                acts.push(Act::Sites(Box::new(|settings| settings.keep_sites_lost = false)));
+            }
+        }
         for site in &set.keep_sites {
             ui.horizontal(|ui| {
                 if look::icon_button(ui, icon::X, &format!("{} {site}", t("Entfernen:", "Remove:"))).clicked() {
@@ -233,6 +240,7 @@ impl View {
             if let Some(site) = site.filter(|_| enter || clicked) {
                 self.site.clear();
                 acts.push(Act::Sites(Box::new(move |settings| {
+                    settings.keep_sites_lost = false;
                     if !settings.keep_sites.contains(&site) {
                         settings.keep_sites.push(site.clone());
                         settings.keep_sites.sort();

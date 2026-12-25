@@ -16,6 +16,7 @@ name = "the-cleaner"
 version.workspace = true
 edition.workspace = true
 description = "Cleans up your computer and explains first what can go and why"
+default-run = "the-cleaner"
 license.workspace = true
 repository.workspace = true
 
@@ -23,6 +24,11 @@ repository.workspace = true
 [[bin]]
 name = "the-cleaner-cli"
 path = "src/cli.rs"
+
+# "the-cleaner" in a Windows terminal, see src/launcher.rs
+[[bin]]
+name = "the-cleaner-launcher"
+path = "src/launcher.rs"
 
 [dependencies]
 cleaner-core = { path = "crates/core" }

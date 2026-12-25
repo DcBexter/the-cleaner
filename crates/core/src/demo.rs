@@ -531,7 +531,8 @@ pub fn sweep(findings: &[Finding], progress: &Progress) -> Report {
             let why = t("Braucht Adminrechte", "Needs administrator rights");
             report.open.push(Open { id: finding.id.clone(), why });
         } else {
-            progress.advance(finding.bytes);
+            progress.start(&finding.id);
+            progress.advance(finding.bytes, finding.count);
             report.done.push(Done { id: finding.id.clone(), bytes: finding.bytes, count: finding.count });
         }
     }

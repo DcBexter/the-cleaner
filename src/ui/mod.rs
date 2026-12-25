@@ -205,6 +205,9 @@ pub struct App {
     look: Look,
     /// `None` with sample data: then nothing is saved.
     saver: Option<Saver>,
+    /// The settings were damaged, so the next change starts a new file. It gets what counts here and not the defaults,
+    /// which would load from the internet although the old file may have forbidden it.
+    new_file: bool,
     file: PathBuf,
     updater: Updater,
     logo: egui::TextureHandle,
@@ -231,11 +234,25 @@ pub struct App {
     frames: u32,
 }
 
+/// Why cookies are missing in the list.
+fn sites_lost() -> &'static str {
+    t(
+        "Welche Seiten ihre Cookies behalten sollen, ist nicht mehr bekannt. Bis das wieder feststeht, werden Cookies und \
+        Daten von Webseiten nicht vorgeschlagen.",
+        "It is no longer known which sites keep their cookies. Until that is settled, cookies and data of websites are \
+        not suggested.",
+    )
+}
+
 /// What to say when the settings cannot be loaded.
 fn problem_text(problem: &Problem, file: &Path) -> String {
-    let sites = t(
-        "Auch die Seiten, deren Cookies bleiben sollen, sind gerade nicht bekannt.",
-        "The sites whose cookies should stay are not known right now either.",
+    let sites = format!(
+        "{}\n{}",
+        sites_lost(),
+        t(
+            "Neue Regeln und Updates lädt das Programm bis dahin nicht von selbst.",
+            "Until then the program does not load new rules and updates by itself.",
+        )
     );
     match problem {
         Problem::Damaged { kept } => format!(
@@ -278,6 +295,23 @@ fn save_text(error: &std::io::Error, file: &Path) -> String {
     )
 }
 
+/// The settings, or what to go on with when they cannot be read. Then nothing comes from the internet unless somebody
+/// asks for it: perhaps the file says not to.
+fn opened(settings: Result<Settings, Problem>) -> (Settings, Look, Option<Problem>) {
+    match settings {
+        Ok(settings) => {
+            let look = settings.extra();
+            (settings, look, None)
+        }
+        Err(problem) => {
+            let look = Look { update: update::Settings { off: true, ..Default::default() }, ..Look::default() };
+            let mut set = Settings::unread();
+            set.update_rules = false;
+            (set, look, Some(problem))
+        }
+    }
+}
+
 impl App {
     pub fn new(ctx: &egui::Context, start: Start, icon: &egui::IconData) -> Self {
         look::set_up(ctx, look::Density::Normal);
@@ -286,11 +320,13 @@ impl App {
         // with sample data nothing is read and nothing is saved
         let file = if demo { None } else { Settings::file() }.unwrap_or_default();
         let settings = if file.as_os_str().is_empty() { Ok(Settings::default()) } else { Settings::load(&file) };
+        let (set, look, problem) = opened(settings);
         let mut app = App {
             clock: if demo { Clock::demo() } else { Clock::system() },
-            set: Settings::default(),
-            look: Look::default(),
+            set,
+            look,
             saver: None,
+            new_file: matches!(problem, Some(Problem::Damaged { .. })),
             file,
             updater: Updater::new(PROGRAM),
             logo: ctx.load_texture("logo", logo, egui::TextureOptions::LINEAR),
@@ -312,16 +348,14 @@ impl App {
             frames: 0,
             start,
         };
-        match settings {
-            Ok(settings) => {
-                app.look = settings.extra();
-                app.set = settings;
-                if !demo {
-                    app.updater.start(ctx, &app.look.update);
-                }
+        if let Some(problem) = &problem {
+            let mut note = Note::plain(Tab::Settings.name(), problem_text(problem, &app.file));
+            if let Dialog::Note(note) = &mut note {
+                note.more = Some((t("Seiten eintragen", "Enter sites"), Act::Go(Tab::Settings)));
             }
-            // Without `start`: perhaps the file says not to look for updates.
-            Err(problem) => app.dialog = Some(Note::plain(Tab::Settings.name(), problem_text(&problem, &app.file))),
+            app.dialog = Some(note);
+        } else if !demo {
+            app.updater.start(ctx, &app.look.update);
         }
         if !app.file.as_os_str().is_empty() {
             app.saver = Some(Saver::new(ctx, app.file.clone()));
@@ -360,9 +394,21 @@ impl App {
 
     /// Changes the settings here and in the file.
     fn change(&mut self, change: Change) {
-        change(&mut self.set);
         if let Some(saver) = &self.saver {
+            if std::mem::take(&mut self.new_file) {
+                let (rules, look) = (self.set.update_rules, self.look.clone());
+                saver.change(move |settings| {
+                    // unless somebody else was faster
+                    if settings.keep_sites_lost {
+                        settings.update_rules = rules;
+                        settings.set_extra(&look);
+                    }
+                });
+            }
+            change(&mut self.set);
             saver.change(change);
+        } else {
+            change(&mut self.set);
         }
     }
 
@@ -583,7 +629,7 @@ impl App {
                 }
             })),
             Act::Ignore(id, name) => {
-                self.clean.ignore(&id);
+                self.clean.ignore(ctx, demo, &id);
                 self.look.hidden.insert(id.clone(), name);
                 self.save_look();
                 self.change(Box::new(move |settings| _ = settings.ignored.insert(id.clone())));
@@ -741,6 +787,16 @@ impl App {
             if close {
                 self.new_rules = None;
             }
+        }
+        if self.set.keep_sites_lost && self.tab == Tab::Clean {
+            Panel::top("lost sites").frame(padded(ui, step::L, step::S)).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(sites_lost());
+                    if ui.link(t("Seiten eintragen", "Enter sites")).clicked() {
+                        acts.push(Act::Go(Tab::Settings));
+                    }
+                });
+            });
         }
         acts.extend(self.busy_line(ui));
         let cleaning = self.cleaning();

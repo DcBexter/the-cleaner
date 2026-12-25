@@ -2,6 +2,8 @@
 //! The Cleaner, the window. `--screenshot picture.png` saves a picture of it with sample data and ends the program;
 //! release.yml needs that. Look, settings and updates come from https://github.com/DcBexter/rust-bausteine.
 mod fetch;
+#[cfg(unix)]
+mod launcher;
 mod ui;
 
 use eframe::egui;
@@ -66,6 +68,10 @@ fn read_args(args: &[String]) -> (Start, [f32; 2]) {
 }
 
 fn main() -> eframe::Result {
+    cleaner_core::libraries::only_from_the_system();
+    // Started from a terminal, the program for the terminal is meant, see launcher.rs.
+    #[cfg(unix)]
+    launcher::go_on_in_terminal();
     let args: Vec<String> = std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into()).collect();
     let (start, [w, h]) = read_args(&args);
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../packaging/icon.png")).expect("icon.png");

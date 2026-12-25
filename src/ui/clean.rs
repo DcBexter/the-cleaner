@@ -2,7 +2,7 @@
 
 use super::parts::{self, ROW};
 use super::say::{amount, bytes, clean_up, get, many, number, t};
-use super::work::{Found, Freed, Stream};
+use super::work::{self, Found, Freed, Stream};
 use super::{Act, Cleaning, Env};
 use cleaner_core::finding::{Area, Finding, Report, Risk, WayBack};
 use cleaner_core::settings::Settings;
@@ -10,7 +10,7 @@ use cleaner_core::text::Text;
 use eframe::egui::{self, Rect, Response, Ui, pos2, vec2};
 use egui::accesskit::Role;
 use rust_bausteine::look::{self, Pal, bold, icon, pal, step};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 pub struct Line {
@@ -141,6 +141,8 @@ pub struct View {
     areas: HashMap<Area, u64>,
     pub chosen: Chosen,
     outcome: Option<Outcome>,
+    /// Findings that wait for the size of what is left of them
+    measured: Vec<(Line, Stream<Option<Finding>>)>,
     /// Why findings stayed open at the last cleaning, until the search after it finds them again
     reasons: HashMap<String, Text>,
 }
@@ -163,6 +165,7 @@ impl View {
             areas: HashMap::new(),
             chosen: Chosen::default(),
             outcome: None,
+            measured: Vec::new(),
             reasons: HashMap::new(),
         }
     }
@@ -172,6 +175,7 @@ impl View {
     pub fn begin(&mut self, scan: Stream<Found>, after_work: bool) {
         let old = std::mem::take(&mut self.lines);
         self.reasons.clear();
+        self.measured.clear();
         if after_work {
             self.reasons.extend(old.into_iter().filter_map(|line| Some((line.finding.id, line.open?))));
         } else {
@@ -181,19 +185,23 @@ impl View {
         (self.stale, self.sorted, self.current) = (true, false, None);
     }
 
+    /// Something may still be added to the list.
     pub fn searching(&self) -> bool {
-        self.scan.is_some()
+        self.scan.is_some() || !self.measured.is_empty()
     }
 
     /// Ends the search. What was found stays.
     pub fn stop(&mut self) {
-        if self.scan.take().is_some() {
+        if self.searching() {
+            self.scan = None;
+            self.measured.clear();
             (self.end, self.stale) = (End::Stopped, true);
         }
     }
 
     /// Takes in what the search has found. True when it has just ended.
     pub fn collect(&mut self, settings: &Settings) -> bool {
+        self.collect_measured();
         let Some(scan) = &self.scan else { return false };
         let (new, end) = scan.take();
         self.stale |= !new.is_empty() || end;
@@ -232,16 +240,30 @@ impl View {
         (self.current, self.stale) = (None, true);
     }
 
-    /// Nobody wants to see this finding again, or this part of one.
-    pub fn ignore(&mut self, id: &str) {
+    /// Nobody wants to see this finding again, or this part of one. The rest of it is out of the list until it is
+    /// measured: with its old plan it would still delete what somebody wants to keep.
+    pub fn ignore(&mut self, ctx: &egui::Context, sample: bool, id: &str) {
         let has = |line: &Line| line.finding.parts.iter().any(|part| part.id == id);
-        let Some(line) = self.lines.iter_mut().find(|line| has(line)) else { return self.forget(id) };
-        match line.finding.clone().without(&BTreeSet::from([id.to_owned()])) {
-            Some(rest) => (line.finding, self.stale) = (rest, true),
-            None => {
-                let whole = line.finding.id.clone();
-                self.forget(&whole);
+        let Some(at) = self.lines.iter().position(has) else { return self.forget(id) };
+        let line = self.lines.remove(at);
+        let rest = work::without(ctx, sample, line.finding.clone(), id.to_owned());
+        self.current = None;
+        self.stale = true;
+        self.measured.push((line, rest));
+    }
+
+    /// Puts back what is left of findings after [`View::ignore`].
+    fn collect_measured(&mut self) {
+        for (line, rest) in std::mem::take(&mut self.measured) {
+            let Some(answer) = rest.answer() else {
+                self.measured.push((line, rest));
+                continue;
+            };
+            if let Some(finding) = answer.flatten() {
+                self.current = Some(Row::Line(self.lines.len()));
+                self.lines.push(Line { finding, ..line });
             }
+            (self.stale, self.reveal) = (true, true);
         }
     }
 
@@ -894,8 +916,9 @@ pub fn way_back(finding: &Finding) -> &'static str {
     }
 }
 
-/// Where the largest parts of a finding are. A single change can be left out for good, of files that would be a promise
-/// nobody can keep.
+/// Where the largest parts of a finding are. Each one with an ID can be left out for good, see [`Part`].
+///
+/// [`Part`]: cleaner_core::finding::Part
 fn examples(ui: &mut Ui, finding: &Finding, acts: &mut Vec<Act>) {
     let all = finding.parts.len() as u64;
     let head = if all < finding.count {
@@ -905,7 +928,7 @@ fn examples(ui: &mut Ui, finding: &Finding, acts: &mut Vec<Act>) {
     };
     ui.label(parts::weak(ui, head));
     ui.spacing_mut().item_spacing.y = step::XS;
-    let (p, apart) = (pal(ui), finding.is_apart() && all > 1);
+    let (p, apart) = (pal(ui), all > 1 && finding.parts.iter().any(|part| !part.id.is_empty()));
     let high = if apart { look::sizes(ui.ctx()).height } else { 20.0 };
     parts::steady_bar(ui);
     let area = egui::ScrollArea::vertical().id_salt("where").min_scrolled_height(0.0).auto_shrink([false, false]);
@@ -915,7 +938,7 @@ fn examples(ui: &mut Ui, finding: &Finding, acts: &mut Vec<Act>) {
                 ui.set_height(high);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(step::M);
-                    if apart {
+                    if apart && !part.id.is_empty() {
                         let name = format!("{} {}", t("Nicht mehr vorschlagen:", "Do not suggest again:"), part.name);
                         if look::icon_button(ui, icon::EYE_SLASH, &name).clicked() {
                             let name = format!("{}: {}", get(&finding.title), part.name);

@@ -17,7 +17,7 @@ Für Bilder der Oberfläche: `the-cleaner --screenshot bild.png`.
 - `crates/core`: die ganze Arbeit ohne Oberfläche. `finding.rs` ist der Vertrag zwischen Quellen und Aufräumen, `scan.rs` ruft alle Quellen auf, `context.rs` fragt das System je einmal, `run.rs` startet Programme, `journal.rs` führt Protokoll und Sicherungen.
 - Ein Ordner je Bereich (`rules`, `browsers`, `system`, `orphans`, `dev`, `background`, `programs`), jeder liefert eine Quelle `find`.
 - **Ein Weg zum Löschen:** nur `crates/core/src/sweep/` ändert Dateien und Registry, nur `run.rs` startet Programme, nur `journal.rs` schreibt Protokoll. `crates/core/tests/guard.rs` prüft das im Quelltext und schlägt an, wenn anderswo etwa `remove_file` oder `Command::new` steht.
-- Tests mit Adminrechten laufen nur auf den Wegwerf-Runnern von GitHub (`CLEANER_SYSTEM_TESTS=1`, Job `system` in der CI). Auf dem eigenen Rechner nie.
+- Tests mit Adminrechten laufen nur auf den Wegwerf-Runnern von GitHub (`CLEANER_SYSTEM_TESTS=1`, Job `system` in der CI, unter Linux auch mit `sudo`). Auf dem eigenen Rechner nie.
 
 ## Gemeinsame Bausteine
 

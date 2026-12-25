@@ -267,6 +267,47 @@ fn settings_that_cannot_be_read_or_saved_are_explained() {
     assert!(text.contains("settings.json") && text.ends_with("voll"), "{text}");
 }
 
+/// The old file may have switched off what loads from the internet, and nobody can know that any more.
+#[test]
+fn damaged_settings_load_nothing_and_cookies_wait_for_the_list_of_sites() {
+    let dir = tempfile::tempdir().unwrap();
+    let made = tempfile::Builder::new().prefix("settings").suffix(".json").tempfile_in(dir.path()).unwrap();
+    let (mut damaged, file) = made.keep().unwrap();
+    std::io::Write::write_all(&mut damaged, br#"{"update_rules":false,"off":true,"keep_sites":["example.com""#)
+        .unwrap();
+    drop(damaged);
+    let (set, look, problem) = opened(Settings::load(&file));
+    assert!(matches!(problem, Some(Problem::Damaged { .. })) && set.keep_sites_lost);
+    assert!(!set.update_rules && look.update.off);
+    assert_eq!(fetch::rules_if_due(&PROGRAM, set.update_rules), None);
+
+    let mut rig = rig(Tab::Clean, [760.0, 520.0]);
+    let ctx = rig.ctx.clone();
+    let app_now = app(&mut rig);
+    (app_now.set, app_now.look, app_now.new_file) = (set, look, true);
+    app_now.saver = Some(Saver::new(&ctx, file.clone()));
+    settle(&mut rig);
+    click(&mut rig, Role::Link, "Seiten eintragen");
+    // another change first: the new file does not start with the defaults
+    app(&mut rig).act(&ctx, Act::Set(Box::new(|settings| settings.log = false)));
+    app(&mut rig).saver = Some(Saver::new(&ctx, file.clone()));
+    let saved = Settings::load(&file).unwrap();
+    assert!(!saved.log && !saved.update_rules && saved.extra::<Look>().update.off && saved.keep_sites_lost);
+
+    click(&mut rig, Role::Button, "Es gibt keine solchen Seiten");
+    assert!(!app(&mut rig).set.wanted().keep.lost);
+    app(&mut rig).go(&ctx, Tab::Clean);
+    settle(&mut rig);
+    assert!(rig.query_by_role_and_label(Role::Link, "Seiten eintragen").is_none());
+    app(&mut rig).saver = None;
+    assert!(!Settings::load(&file).unwrap().keep_sites_lost);
+
+    // a file that is only locked is still there with all it says
+    let (set, look, problem) = opened(Settings::load(dir.path()));
+    assert!(matches!(problem, Some(Problem::Unreadable(_))));
+    assert!(set.keep_sites_lost && !set.update_rules && look.update.off);
+}
+
 /// Work that only ends when somebody calls it off.
 fn hang(rig: &mut Rig, doing: Doing, names: &[&str]) {
     let stream = Stream::once(&rig.ctx, |progress| {

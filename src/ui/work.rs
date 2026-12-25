@@ -10,7 +10,7 @@ use cleaner_core::text::{self, Text};
 use cleaner_core::{Progress, Wanted, background, demo, elevate, programs, scan, speed, sweep};
 use eframe::egui;
 use rust_bausteine::files;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -110,6 +110,14 @@ pub fn search(ctx: &egui::Context, sample: bool, wanted: Wanted) -> Stream<Found
             let running = finding.busy.iter().find(|name| context::is_running(cx.running(), name)).cloned();
             found((finding, running));
         });
+    })
+}
+
+/// The rest of a finding when one part of it is not wanted any more. Of files it is measured again.
+pub fn without(ctx: &egui::Context, sample: bool, finding: Finding, part: String) -> Stream<Option<Finding>> {
+    Stream::once(ctx, move |_| {
+        let cx = if sample { Context::default() } else { Context::new() };
+        finding.without(&cx, &BTreeSet::from([part]))
     })
 }
 
