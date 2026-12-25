@@ -723,12 +723,12 @@ fn system_sudo_cleans_what_belongs_to_the_system() {
     view.wait_for("Clean up");
     view.press("/");
     view.press(id);
-    view.press("\n");
+    view.press("\r");
     view.wait_for("Costs something");
     // from the head of the group to the finding
     view.press("\x1b[B");
     view.press(" ");
-    view.press("\n");
+    view.press("\r");
     view.wait_for("│ 1 finding, ");
     view.wait_for("The system asks for them next.");
     view.press("y");
