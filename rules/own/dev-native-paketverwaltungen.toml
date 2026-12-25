@@ -101,15 +101,14 @@ source = "https://docs.brew.sh/Manpage"
 
 [[rule]]
 id = "conan-2"
-title = "Conan 2 Home"
+title = "Conan 2 Paket-Cache"
 area = "developer"
 risk = "costs"
 what = ["Heruntergeladene Conan-Pakete und Rezept-Cache", "Downloaded Conan packages and recipe cache"]
 after = ["Pakete werden beim nächsten Install erneut geladen.", "Packages are downloaded again at the next install."]
-windows = ["%USERPROFILE%/.conan2"]
-linux = ["~/.conan2"]
-env = ["CONAN_HOME"]
-keep = ["profiles", "global.conf", "remotes.json"]
+windows = ["%USERPROFILE%/.conan2/p"]
+linux = ["~/.conan2/p"]
+env = ["CONAN_HOME/p"]
 source = "https://docs.conan.io/2/reference/environment.html"
 
 [[rule]]
@@ -131,10 +130,23 @@ area = "developer"
 risk = "safe"
 what = ["Heruntergeladene npm-Pakete und Metadaten", "Downloaded npm packages and metadata"]
 after = ["Pakete werden beim nächsten npm install neu geladen, etwas langsamer.", "Packages are downloaded again at the next npm install, a bit slower."]
-windows = ["%LOCALAPPDATA%/npm-cache"]
-linux = ["~/.npm"]
-env = ["npm_config_cache"]
+windows = ["%LOCALAPPDATA%/npm-cache/_cacache"]
+linux = ["~/.npm/_cacache"]
+env = ["npm_config_cache/_cacache"]
 command = ["npm", "cache", "clean", "--force"]
+source = "https://docs.npmjs.com/cli/v10/commands/npm-cache"
+
+[[rule]]
+id = "npm-npx-logs"
+title = "npm npx und Protokolle"
+area = "developer"
+risk = "safe"
+what = ["Pakete, die npx nur zum Ausführen geladen hat, und Protokolle von npm", "Packages npx downloaded only to run them, and logs of npm"]
+after = ["npx lädt ein Paket beim nächsten Aufruf neu.", "npx downloads a package again the next time it runs."]
+windows = ["%LOCALAPPDATA%/npm-cache/_npx", "%LOCALAPPDATA%/npm-cache/_logs"]
+linux = ["~/.npm/_npx", "~/.npm/_logs"]
+env = ["npm_config_cache/_npx", "npm_config_cache/_logs"]
+busy = ["node"]
 source = "https://docs.npmjs.com/cli/v10/commands/npm-cache"
 
 [[rule]]
@@ -173,31 +185,4 @@ after = ["Abhängigkeiten werden neu geladen, Builds sind danach langsamer.", "D
 windows = ["%USERPROFILE%/.gradle/caches"]
 linux = ["~/.gradle/caches"]
 env = ["GRADLE_USER_HOME/caches"]
-keep = ["gradle.properties", "init.d"]
 source = "https://docs.gradle.org/current/userguide/directory_layout.html"
-
-[[rule]]
-id = "nuget-global-packages"
-title = ".NET NuGet Paketordner"
-area = "developer"
-risk = "costs"
-what = ["Heruntergeladene NuGet-Pakete für .NET-Projekte", "Downloaded NuGet packages for .NET projects"]
-after = ["Pakete werden beim nächsten Restore neu geladen.", "Packages are downloaded again at the next restore."]
-windows = ["%USERPROFILE%/.nuget/packages"]
-linux = ["~/.nuget/packages"]
-env = ["NUGET_PACKAGES"]
-command = ["dotnet", "nuget", "locals", "global-packages", "--clear"]
-source = "https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders"
-
-[[rule]]
-id = "pub-cache"
-title = "Dart und Flutter pub-Cache"
-area = "developer"
-risk = "costs"
-what = ["Heruntergeladene Dart- und Flutter-Pakete", "Downloaded Dart and Flutter packages"]
-after = ["Pakete werden beim nächsten pub get neu geladen.", "Packages are downloaded again at the next pub get."]
-windows = ["%LOCALAPPDATA%/Pub/Cache"]
-linux = ["~/.pub-cache"]
-env = ["PUB_CACHE"]
-command = ["dart", "pub", "cache", "clean"]
-source = "https://dart.dev/tools/pub/environment-variables"

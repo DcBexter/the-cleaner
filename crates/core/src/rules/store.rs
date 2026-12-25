@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 /// More than that is refused. The list in the program has less than 2 MB.
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 const DAY: i64 = 86_400;
+/// The change in the winapp2 project the list in the program comes from. Without a newer list that is the one we know,
+/// so the first look does not load again what we have. A new list in the program needs its new number here.
+const BUILT_IN_CHANGE: &str = "f967330a5cf0e701954fb51726e85722d0d36487";
 
 /// The rules that count right now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,7 +102,7 @@ pub fn info() -> Info {
         count,
         downloaded: version > built_in().version,
         checked: file.as_ref().and_then(|file| noted(file, "checked")?.parse().ok()),
-        etag: file.as_ref().and_then(|file| noted(file, "etag")),
+        etag: file.as_ref().and_then(|file| noted(file, "etag")).or_else(|| Some(BUILT_IN_CHANGE.to_owned())),
     }
 }
 
@@ -237,6 +240,11 @@ mod tests {
         assert_eq!(noted(&path, "etag"), None, "it was never put in place, so it is loaded again");
         let left = fs::read_dir(dir.path()).unwrap().count();
         assert_eq!(left, 2, "no half file stays: only the folder and the note");
+    }
+
+    #[test]
+    fn the_number_of_the_own_list_is_the_one_in_its_readme() {
+        assert!(include_str!("../../../../rules/winapp2/README.md").contains(BUILT_IN_CHANGE));
     }
 
     #[test]

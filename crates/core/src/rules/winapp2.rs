@@ -565,12 +565,18 @@ fn plan(cx: &Context, registry: &Registry, rules: &Rules, entry: Entry, fresh: b
                 for key in key_places(path).iter().filter(|key| !is_kept(key)) {
                     let names = names.iter().map(|name| Some(name.trim()).filter(|name| !name.is_empty()));
                     let changes = names.filter_map(|name| change(registry, key, name));
-                    group.2.extend(changes.filter(|change| !group.2.contains(change)).collect::<Vec<_>>());
+                    for change in changes {
+                        if !group.2.iter().any(|old| same(old, &change)) {
+                            group.2.push(change);
+                        }
+                    }
                 }
             }
         }
     }
 
+    // The list has a group of its own for what belongs to Windows.
+    let is_windows = entry.pairs().any(|pair| pair == ("LangSecRef", "3025"));
     // The star at the end only says that the entry comes from winapp2.
     let title = entry.name.trim_end_matches('*').trim_end();
     let fill = |text: &Text| Text { de: text.de.replace("{app}", title), en: text.en.replace("{app}", title) };
@@ -578,7 +584,7 @@ fn plan(cx: &Context, registry: &Registry, rules: &Rules, entry: Entry, fresh: b
     groups
         .map(|(id, (class, sets, changes))| Draft {
             id: format!("winapp2:{}#{id}", entry.name),
-            area: class.area,
+            area: if is_windows && class.area == Area::Programs { Area::System } else { class.area },
             risk: over.and_then(|o| o.risk).unwrap_or(class.risk),
             title: Text::same(title),
             what: over.and_then(|o| o.what.clone()).unwrap_or_else(|| fill(&class.what)),
@@ -593,6 +599,17 @@ fn plan(cx: &Context, registry: &Registry, rules: &Rules, entry: Entry, fresh: b
             changes,
         })
         .collect()
+}
+
+/// The same key or value? The list also names the 32 bit keys, and it does not always write them alike.
+fn same(a: &Change, b: &Change) -> bool {
+    match (a, b) {
+        (Change::RegKey { key: a }, Change::RegKey { key: b }) => a.eq_ignore_ascii_case(b),
+        (Change::RegValue { key: a, name: x }, Change::RegValue { key: b, name: y }) => {
+            a.eq_ignore_ascii_case(b) && x.eq_ignore_ascii_case(y)
+        }
+        _ => false,
+    }
 }
 
 /// Is one of the keys the other one or inside of it? Then neither goes: a key can only be deleted as a whole.
@@ -624,13 +641,13 @@ mod tests {
 
     /// What tools/check_rules.py says about every part of every entry, as SHA-256. When the list or the classes change,
     /// this changes too: compute it again there, do not just copy what the test says.
-    const PYTHON_DIGEST: &str = "7647fe34deb4a5d8e868f41d5a8b3f5bbe81f625e1cfb528770ce88ecb77adf2";
+    const PYTHON_DIGEST: &str = "2ba563426b822261398fe8f1af1e3c54cee97f984870200d62c43f85db7770ba";
 
     #[test]
     fn the_list_in_the_program_is_complete() {
         let list = built_in();
         assert_eq!((list.entries.len(), list.version), (4068, 261_121));
-        assert_eq!(rules().expect("classes and overrides can be read").classes.len(), 103);
+        assert_eq!(rules().expect("classes and overrides can be read").classes.len(), 106);
     }
 
     #[test]
@@ -734,6 +751,9 @@ mod tests {
         assert_eq!(class("%AppData%\\X\\Profiles\\*", "key4.db"), Some(("credentials", true)));
         assert_eq!(class("%AppData%\\X\\Profiles\\*", "cert9.db"), Some(("security", true)));
         assert_eq!(class("%AppData%\\X\\Cache", "*"), Some(("cache", false)));
+        // They end in .LOG but hold settings Windows has not written yet.
+        assert_eq!(class("%LocalAppData%\\Packages\\X_1\\Settings", "*.log*"), Some(("registry-files", true)));
+        assert_eq!(class("%LocalAppData%\\Packages\\X_1\\AC\\TokenBroker", "*"), Some(("credentials", true)));
     }
 
     #[test]

@@ -274,39 +274,6 @@ source = "winapp2"
 
 # --- Browsers and mail that are not Chromium based ---
 
-[[rule]]
-id = "firefox-cache"
-title = "Firefox (Zwischenspeicher)"
-area = "programs"
-risk = "safe"
-what = ["Zwischengespeicherte Seiten und Bilder von Firefox", "Cached pages and images of Firefox"]
-after = ["Firefox lädt sie beim nächsten Besuch neu. Anmeldungen bleiben.", "Firefox loads them again at the next visit. Sign-ins stay."]
-windows = ["%LOCALAPPDATA%/Mozilla/Firefox/Profiles/*/cache2"]
-busy = ["firefox"]
-source = "winapp2"
-
-[[rule]]
-id = "thunderbird-cache"
-title = "Thunderbird (Zwischenspeicher)"
-area = "programs"
-risk = "safe"
-what = ["Zwischengespeicherte Bilder und Seiten von Thunderbird", "Cached images and pages of Thunderbird"]
-after = ["Thunderbird lädt sie bei Bedarf neu. Die Mails bleiben.", "Thunderbird loads them again when needed. The mail stays."]
-windows = ["%LOCALAPPDATA%/Thunderbird/Profiles/*/cache2"]
-busy = ["thunderbird"]
-source = "winapp2"
-
-[[rule]]
-id = "opera-cache"
-title = "Opera (Zwischenspeicher)"
-area = "programs"
-risk = "safe"
-what = ["Zwischengespeicherte Seiten und Bilder von Opera", "Cached pages and images of Opera"]
-after = ["Opera lädt sie beim nächsten Besuch neu.", "Opera loads them again at the next visit."]
-windows = ["%LOCALAPPDATA%/Opera Software/Opera Stable/Cache"]
-busy = ["opera"]
-source = "winapp2"
-
 # --- Office, cloud and system tools ---
 
 [[rule]]

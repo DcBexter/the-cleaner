@@ -12,11 +12,11 @@
 #
 # id:      Name der Klasse, Teil der Kennung eines Funds. Nie ändern. Gleiche id heißt ein gemeinsamer Fund.
 # forever: Zwischenspeicher, Protokolle und Ähnliches. Geprüfte Einträge löschen hier endgültig, sonst Papierkorb.
-# never:   wird nie angeboten (Anmeldungen und Schlüssel).
+# never:   wird nie angeboten (Anmeldungen, Schlüssel, Schutzdaten).
 #
 # id:      name of the class, part of the ID of a finding. Never change it. The same id means one finding together.
 # forever: caches, logs and the like. Reviewed entries delete for good here, everything else goes to the recycle bin.
-# never:   is never offered (logins and keys).
+# never:   is never offered (logins, keys, protection data).
 #
 # Regel: Was nach Zwischenspeicher, Protokoll oder Temp klingt, aber Daten
 # enthält (Spielstände, Sitzungen, Verläufe, Lizenzen, Datenbanken, Autosave,
@@ -49,6 +49,32 @@ what = ["Schutzdaten von {app}: Sperrlisten, Zertifikate, sichere Verbindungen",
 after = ["Der Schutz im Internet ist schwächer, bis alles neu geladen ist.", "Protection on the internet is weaker until everything is loaded again."]
 
 [[class]]
+id = "registry-files"
+never = true
+match = ["*/packages/*/settings|*.log*", "*/systemappdata/helium|*", "*.dat.log*", "*|ntuser.dat*", "*|usrclass.dat*"]
+area = "system"
+risk = "touchy"
+what = ["Änderungen an Einstellungen von {app}, die Windows noch nicht übernommen hat", "Changes to settings of {app} that Windows has not taken over yet"]
+after = ["Die Einstellungen der App können beschädigt sein. Der Name endet auf .LOG, es sind aber keine Protokolle.", "The settings of the app can be damaged. The names end in .LOG, but these are no logs."]
+
+[[class]]
+id = "credentials"
+never = true
+match = ["*/tokenbroker*", "*/oneauth*", "*/identitycache*", "*|login data*", "*|logins.json*", "*|signons*", "*|key3.db*", "*|key4.db*", "*|credentialstate*"]
+area = "programs"
+risk = "touchy"
+what = ["Anmeldungen, Schlüssel oder Tokens von {app}", "Logins, keys or tokens of {app}"]
+after = ["Anmeldungen müssen neu eingegeben werden.", "Logins must be entered again."]
+
+[[class]]
+id = "unsaved"
+match = ["*/microsoft.windowsnotepad_*/localstate/*", "*/notepad++/backup*", "*/autosavefiles*", "*/autosaveinformation*", "*/unsavedfiles*", "*/unsaved files*"]
+area = "programs"
+risk = "touchy"
+what = ["Nicht gespeicherte Texte und offene Dateien in {app}", "Unsaved text and open files in {app}"]
+after = ["Was nie gespeichert wurde, ist danach weg.", "What was never saved is gone."]
+
+[[class]]
 id = "chats"
 match = ["*chat*", "*scrollback*", "*/.purple/logs*"]
 not = ["*cache*", "*cookie*", "*database*", "*.db*", "*login*", "*token*", "*password*", "*license*", "*licence*", "*config*", "*setting*"]
@@ -59,7 +85,7 @@ after = ["Gespräche sind danach weg und lassen sich nicht zurückholen.", "Conv
 
 [[class]]
 id = "default-apps"
-match = ["*preferredapps*", "*default app handlers*", "*default apps*"]
+match = ["*/explorer/fileexts|*", "*preferredapps*", "*default app handlers*", "*default apps*"]
 area = "programs"
 risk = "touchy"
 what = ["Standard-Apps von {app}: welches Programm Links oder Dateien öffnet", "Default apps of {app}: which program opens links or files"]
@@ -76,7 +102,7 @@ after = ["Noch nicht gesendete Daten gehen verloren.", "Data not yet sent is los
 
 [[class]]
 id = "browser-state"
-match = ["*|dips*", "*/dips*"]
+match = ["*/user data/*datasharing*", "*|dips*", "*/dips*"]
 area = "programs"
 risk = "touchy"
 what = ["Browser-Zustand von {app}, zum Beispiel Anmeldungen auf Webseiten", "Browser state of {app}, for example sign-ins on websites"]
@@ -92,7 +118,7 @@ after = ["Webseiten bauen die Symbole und Werte beim Besuch neu auf.", "Websites
 
 [[class]]
 id = "app-data"
-match = ["*/packages/*/ac|*", "*/packages/*/ac/*", "*/packages/*/localstate|*", "*/packages/*/localstate/*"]
+match = ["*/packages/*/localcache|*", "*/packages/*/appdata|*", "*/packages/*/ac|*", "*/packages/*/ac/*", "*/packages/*/localstate|*", "*/packages/*/localstate/*"]
 not = ["*cache*", "*log*", "*temp*", "*thumb*", "*promotion*"]
 area = "programs"
 risk = "touchy"
@@ -109,7 +135,7 @@ after = ["Eigene Dateien mit gleichem Namen können mit weg sein.", "Your own fi
 
 [[class]]
 id = "home-files"
-match = ["*/documents|*", "*/dokumente|*", "*/desktop|*", "*/pictures|*", "*/bilder|*", "*/videos|*", "*/music|*", "*/musik|*", "%userprofile%|*"]
+match = ["*/searches|*", "*/documents|*", "*/dokumente|*", "*/desktop|*", "*/pictures|*", "*/bilder|*", "*/videos|*", "*/music|*", "*/musik|*", "%userprofile%|*"]
 area = "programs"
 risk = "touchy"
 what = ["Dateien von {app} direkt im Benutzerordner oder in Dokumente", "Files of {app} directly in the user folder or Documents"]
@@ -196,7 +222,7 @@ after = ["Kann Systemfunktionen stören.", "Can break system functions."]
 
 [[class]]
 id = "cookies"
-match = ["*cookie*", "*cookies*"]
+match = ["*/inetcookies*", "*cookie*", "*cookies*"]
 not = ["*cache*", "*.log*", "*cookiereadiness*"]
 area = "traces"
 risk = "costs"
@@ -205,7 +231,7 @@ after = ["Man ist auf den Webseiten abgemeldet.", "You are logged out of website
 
 [[class]]
 id = "history"
-match = ["*history*", "*visited*", "*typed*", "*typedpath*", "*searchhistory*", "*search history*", "*navigationhistory*"]
+match = ["*/psreadline|*", "*/connecteddevicesplatform/*|*.db*", "*|connections_incoming*", "*/teamviewer*|connections.txt*", "*history*", "*visited*", "*typed*", "*typedpath*", "*searchhistory*", "*search history*", "*navigationhistory*"]
 not = ["*/cache/*", "*.log*", "*jumplisticons*", "*/logs*", "*install*", "*license*", "*password*", "*|*count*"]
 area = "traces"
 risk = "touchy"
@@ -246,7 +272,7 @@ after = ["Gehen verloren, wenn sie gelöscht werden.", "Are lost when deleted."]
 [[class]]
 id = "savegames"
 match = ["*spielstand*", "*save*", "*savegame*", "*/*profile*", "*player*", "*progress*", "*character*", "*world*", "*campaign*"]
-not = ["*savedialog*", "*saved*games*", "*/cache/*", "*.log*", "*/temp*", "*thumb*", "*/logs*", "*recent*", "*mru*", "*history*", "*temporary*", "*shader*"]
+not = ["*startupprofiledata*", "*savedialog*", "*saved*games*", "*/cache/*", "*.log*", "*/temp*", "*thumb*", "*/logs*", "*recent*", "*mru*", "*history*", "*temporary*", "*shader*"]
 area = "programs"
 risk = "touchy"
 what = ["Spielstände oder Profile von {app}", "Save games or profiles of {app}"]
@@ -322,7 +348,7 @@ after = ["Das Programm legt sie bei Bedarf neu an.", "The program creates them a
 [[class]]
 id = "cache"
 forever = true
-match = ["*cache*", "*.cache*", "*_cache*", "*cache_*", "*httpcache*", "*webcache*", "*cefcache*", "*cachefiles*", "*/http*|*", "*/https*|*", "*/unity|*", "*/unity/*", "*/ac|*", "*clr_v*", "*jumplisticons*", "*cookiereadiness*", "*sslerrorassistant*", "*sslerror*"]
+match = ["*|startupprofiledata*", "*cache*", "*.cache*", "*_cache*", "*cache_*", "*httpcache*", "*webcache*", "*cefcache*", "*cachefiles*", "*/http*|*", "*/https*|*", "*/unity|*", "*/unity/*", "*/ac|*", "*clr_v*", "*jumplisticons*", "*cookiereadiness*", "*sslerrorassistant*", "*sslerror*"]
 not = ["*database*", "*.db*", "*save*", "*cookie*", "*login*", "*license*", "*licence*", "*/*profile*", "*backup*", "*token*", "*password*", "*session*", "*credential*", "*offline*", "*local storage*", "*session storage*", "*indexeddb*", "*webstorage*", "*web storage*", "*local state*", "*history*", "*recent*", "*favicons*", "*web data*", "*.sav*", "*/logs*", "*.log*", "*service worker*"]
 area = "programs"
 risk = "safe"
@@ -355,8 +381,8 @@ after = ["Wird bei Bedarf neu geladen, Berechtigungen werden neu gefragt.", "Loa
 [[class]]
 id = "updates"
 forever = true
-match = ["*installer*", "*/install|*", "*/install/*", "*/installs/*", "*setup*", "*update*", "*patch*", "*.msp", "*.msi", "*upgrade*", "*/installers*", "*prerequisites*"]
-not = ["*updater.exe*", "*database*", "*.db*", "*save*", "*cookie*", "*license*", "*licence*", "*/*profile*", "*config*", "*settings*", "*preferences*", "*update.log*", "*/logs*", "*.log*", "*setup.ini*", "*setup.xml*", "*.ini*"]
+match = ["*/packages|*.nupkg*", "*installer*", "*/install|*", "*/install/*", "*/installs/*", "*setup*", "*update*", "*patch*", "*.msp", "*.msi", "*upgrade*", "*/installers*", "*prerequisites*"]
+not = ["*appbadgeupdated*", "*updater.exe*", "*database*", "*.db*", "*save*", "*cookie*", "*license*", "*licence*", "*/*profile*", "*config*", "*settings*", "*preferences*", "*update.log*", "*/logs*", "*.log*", "*setup.ini*", "*setup.xml*", "*.ini*"]
 area = "programs"
 risk = "costs"
 what = ["Installer- oder Update-Dateien von {app}", "Installer or update files of {app}"]
@@ -437,7 +463,7 @@ after = ["Das System legt sie bei Bedarf neu an.", "The system creates them agai
 [[class]]
 id = "counters"
 # Zähler und Statistik: nur Zahlen, die das Programm neu zählt.
-match = ["hk*|*count", "hk*|*counts", "hk*|*launchcount*", "hk*|*launches", "hk*|*runcount*", "hk*|*statistic*", "hk*|*stats", "hk*|*usage", "hk*|*lastrun*", "hk*|*firstrun*", "hk*|*lastlaunch*", "hk*|*position", "hk*|*geometry", "hk*|*windowpos*", "hk*|*lastopened*"]
+match = ["*appbadgeupdated*", "hk*|*count", "hk*|*counts", "hk*|*launchcount*", "hk*|*launches", "hk*|*runcount*", "hk*|*statistic*", "hk*|*stats", "hk*|*usage", "hk*|*lastrun*", "hk*|*firstrun*", "hk*|*lastlaunch*", "hk*|*position", "hk*|*geometry", "hk*|*windowpos*", "hk*|*lastopened*"]
 not = ["*install*", "*license*", "*password*", "*path*", "*dir*", "*folder*"]
 area = "traces"
 risk = "safe"
@@ -447,7 +473,7 @@ after = ["Das Programm zählt wieder von vorn.", "The program counts again from 
 [[class]]
 id = "settings"
 # Einstellungen: sie kehren auf die Standardwerte zurück.
-match = ["*setting*", "*config*", "*option*", "*preference*", "*prefs*", "*.ini", "*.ini|*", "*.cfg", "*.conf*", "*.xml", "*.json", "*.plist", "*.toml", "*.yaml", "*.yml", "*layout*", "*toolbar*", "*|*state*", "*|*path*", "*|*dir*", "*|*folder*"]
+match = ["*/microsoft/mmc|*", "*setting*", "*config*", "*option*", "*preference*", "*prefs*", "*.ini", "*.ini|*", "*.cfg", "*.conf*", "*.xml", "*.json", "*.plist", "*.toml", "*.yaml", "*.yml", "*layout*", "*toolbar*", "*|*state*", "*|*path*", "*|*dir*", "*|*folder*"]
 not = ["*install*", "*license*", "*licence*", "*password*", "*token*", "*credential*", "*.db*", "*save*", "*.log*", "*/logs*", "*/cache/*", "*/*profile*", "*update*", "*setup*"]
 area = "programs"
 risk = "costs"
@@ -477,7 +503,7 @@ match = ["*blob_storage*", "*blob storage*", "*service worker*", "*serviceworker
 not = ["*database*", "*.db*", "*save*", "*login*", "*token*", "*password*", "*local state*", "*cookie*"]
 area = "programs"
 risk = "touchy"
-what = ["Gespeicherte Daten von Webseiten-Apps in {app}", "Saved data of web apps in {app}"]
+what = ["Gespeicherte Daten von Web- und .NET-Programmen in {app}", "Saved data of web and .NET programs in {app}"]
 after = ["Offline-Daten von Webseiten sind weg.", "Offline data of websites is gone."]
 
 [[class]]
@@ -557,7 +583,7 @@ after = ["Kommt beim nächsten Abruf wieder.", "Comes back at the next check."]
 [[class]]
 id = "runtimes"
 # Laufzeitpakete und Deinstallationsdateien: Reparatur und Entfernen brauchen sie.
-match = ["*redist*", "*uninst*", "*-kb*.exe", "*kb*.exe", "*hotfix*"]
+match = ["*/microsoft/visualstudio/packages*", "*redist*", "*uninst*", "*-kb*.exe", "*kb*.exe", "*hotfix*"]
 not = ["*save*", "*database*", "*.db*", "*token*", "*license*", "*licence*", "*password*", "*/*profile*", "*settings*", "*config*"]
 area = "programs"
 risk = "costs"
@@ -1031,8 +1057,8 @@ match = ["*localstorage*", "*isolatedstorage*", "*domstore*"]
 not = ["*cache*", "*log*"]
 area = "programs"
 risk = "touchy"
-what = ["Gespeicherte Daten von Webseiten-Apps in {app}", "Saved data of web apps in {app}"]
-after = ["Gespeicherte Einstellungen oder Daten der Web-App sind danach weg.", "Saved settings or data of the web app are gone afterwards."]
+what = ["Gespeicherte Daten von Web- und .NET-Programmen in {app}", "Saved data of web and .NET programs in {app}"]
+after = ["Gespeicherte Einstellungen oder Daten dieser Programme sind danach weg.", "Saved settings or data of the web app are gone afterwards."]
 
 [[class]]
 id = "backups"

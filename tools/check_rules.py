@@ -8,6 +8,8 @@ Winapp2 helpers:
   --classes            classify every FileKey and RegKey part, print JSON (last line)
   --batches <folder>   write stapel-NN.json, 150 entries each, for review
   --merge <folder>     read urteil-NN.json and write rules/winapp2/overrides.toml
+  --stamp <name> ...   somebody looked at every key of these entries: write their fingerprints
+  --digest             the class of every part as one SHA-256, for the test in rules/winapp2.rs
 """
 
 import getpass
@@ -35,7 +37,7 @@ SPEC = {
     "tool": (["id", "title", "source"], ["windows", "linux", "env"]),
     "project": (["title", "marker", "folders", "risk", "after"], ["folders"]),
     "entry": (["match", "os", "kind", "advice", "what", "source"], ["match"]),
-    "class": (["match", "area", "risk", "what", "after"], ["match"]),
+    "class": (["id", "match", "area", "risk", "what", "after"], ["match"]),
 }
 TWO_TEXT = {"rule": ["what", "after"], "generic": ["what", "after"],
             "class": ["what", "after"], "entry": ["what"]}
@@ -393,7 +395,37 @@ def merge(folder):
     return 0
 
 
+def stamp(names):
+    entries = {e["name"]: e for e in read_ini()}
+    missing = [n for n in names if n not in entries]
+    if missing:
+        print(f"ERROR not in winapp2.ini: {', '.join(missing)}")
+        return 1
+    overrides = WINAPP / "overrides.toml"
+    lines = overrides.read_text(encoding="utf-8").splitlines()
+    for name in names:
+        lines = set_values(lines, name, {"reviewed": f'"{fingerprint(entries[name])}"'})
+    new = "\n".join(lines) + "\n"
+    tomllib.loads(new)  # refuse to write broken TOML
+    overrides.write_text(new, encoding="utf-8", newline="\n")
+    print(f"reviewed {len(names)}")
+    return 0
+
+
+def digest():
+    total = hashlib.sha256()
+    for entry, art, nr, path, pattern, cls in classified(read_ini(), load_classes()):
+        number = int(cls["id"].split()[0]) if cls else 0
+        total.update(f"{entry['name']}\t{art}{nr}\t{path}|{pattern}\t{number}\n".encode())
+    print(total.hexdigest())
+    return 0
+
+
 def main():
+    if sys.argv[1:2] == ["--stamp"] and len(sys.argv) > 2:
+        return stamp(sys.argv[2:])
+    if sys.argv[1:2] == ["--digest"]:
+        return digest()
     if sys.argv[1:2] == ["--classes"]:
         return classes_report()
     if sys.argv[1:2] == ["--batches"] and len(sys.argv) == 3:

@@ -9,10 +9,9 @@ area = "developer"
 risk = "safe"
 what = ["Globaler Paket-Cache von Yarn ab Version 2", "Global package cache of Yarn version 2 and later"]
 after = ["Pakete werden beim nächsten yarn install neu geladen.", "Packages are loaded again on the next yarn install."]
-windows = ["%LOCALAPPDATA%/Yarn/zpm"]
-linux = ["~/.yarn/zpm"]
+windows = ["%LOCALAPPDATA%/Yarn/Berry/cache", "%LOCALAPPDATA%/Yarn/zpm"]
+linux = ["~/.yarn/berry/cache", "~/.yarn/zpm"]
 env = ["YARN_CACHE_FOLDER"]
-command = ["yarn", "cache", "clean"]
 source = "https://yarnpkg.com/configuration/yarnrc"
 
 [[rule]]
@@ -48,7 +47,6 @@ after = ["Vor dem nächsten Testlauf lädt npx playwright install sie neu.", "Be
 windows = ["%USERPROFILE%/AppData/Local/ms-playwright"]
 linux = ["~/.cache/ms-playwright"]
 env = ["PLAYWRIGHT_BROWSERS_PATH"]
-command = ["npx", "playwright", "uninstall"]
 source = "https://playwright.dev/docs/browsers"
 
 [[rule]]
@@ -71,7 +69,6 @@ after = ["Es wird beim nächsten cypress install oder Lauf neu geladen.", "It is
 windows = ["%LOCALAPPDATA%/Cypress/Cache"]
 linux = ["~/.cache/Cypress"]
 env = ["CYPRESS_CACHE_FOLDER"]
-command = ["npx", "cypress", "cache", "clear"]
 source = "https://docs.cypress.io/app/references/advanced-installation"
 
 [[rule]]
@@ -84,7 +81,6 @@ after = ["Treiber werden beim nächsten Lauf neu geladen.", "Drivers are downloa
 windows = ["%USERPROFILE%/.cache/selenium"]
 linux = ["~/.cache/selenium"]
 env = ["SE_CACHE_PATH"]
-command = ["selenium-manager", "--clear-cache"]
 source = "https://www.selenium.dev/documentation/selenium_manager/"
 
 [[rule]]
@@ -107,50 +103,6 @@ what = ["Lokaler Aufgaben-Cache von Nx je Arbeitsbereich", "Local task cache of 
 after = ["Aufgaben werden beim nächsten Lauf neu berechnet, etwas langsamer.", "Tasks are recalculated on the next run, a bit slower."]
 linux = ["~/.nx/*/cache"]
 source = "https://nx.dev/docs/reference/nx-json"
-
-[[rule]]
-id = "nvm-versions"
-title = "nvm Node-Versionen"
-area = "developer"
-risk = "touchy"
-what = ["Installierte Node-Versionen von nvm", "Installed Node versions of nvm"]
-after = ["Die Version ist weg, Projekte mit ihr müssen sie neu installieren. Globale Pakete dieser Version gehen mit verloren.", "The version is gone, projects using it must install it again. Global packages of that version are lost too."]
-linux = ["~/.nvm/versions/node"]
-env = ["NVM_DIR/versions/node"]
-source = "https://github.com/nvm-sh/nvm"
-
-[[rule]]
-id = "fnm-versions"
-title = "fnm Node-Versionen"
-area = "developer"
-risk = "touchy"
-what = ["Installierte Node-Versionen von fnm", "Installed Node versions of fnm"]
-after = ["Die Version ist weg, Projekte mit ihr müssen sie neu installieren.", "The version is gone, projects using it must install it again."]
-linux = ["~/.local/share/fnm"]
-env = ["XDG_DATA_HOME/fnm"]
-source = "https://github.com/Schniz/fnm"
-
-[[rule]]
-id = "n-download-cache"
-title = "n Node-Downloads"
-area = "developer"
-risk = "safe"
-what = ["Heruntergeladene Node-Versionen von n", "Downloaded Node versions of n"]
-after = ["Eine Version wird bei Bedarf neu geladen.", "A version is downloaded again when needed."]
-linux = ["/usr/local/n/versions"]
-env = ["N_CACHE_PREFIX/n/versions"]
-source = "https://github.com/tj/n"
-
-[[rule]]
-id = "nodenv-versions"
-title = "nodenv Node-Versionen"
-area = "developer"
-risk = "touchy"
-what = ["Installierte Node-Versionen von nodenv", "Installed Node versions of nodenv"]
-after = ["Die Version ist weg, Projekte mit ihr müssen sie neu installieren.", "The version is gone, projects using it must install it again."]
-linux = ["~/.nodenv/versions"]
-env = ["NODENV_ROOT/versions"]
-source = "https://github.com/nodenv/nodenv"
 
 [[rule]]
 id = "poetry-cache"
@@ -211,27 +163,6 @@ linux = ["~/.local/share/pdm/venvs"]
 source = "https://pdm-project.org/latest/reference/configuration/"
 
 [[rule]]
-id = "pyenv-win-versions"
-title = "pyenv-win Python-Versionen"
-area = "developer"
-risk = "touchy"
-what = ["Installierte Python-Versionen von pyenv-win", "Installed Python versions of pyenv-win"]
-after = ["Die Version ist weg, Projekte mit ihr brauchen eine andere oder eine neue Installation.", "The version is gone, projects using it need another or a new installation."]
-windows = ["%USERPROFILE%/.pyenv/pyenv-win/versions"]
-source = "https://github.com/pyenv-win/pyenv-win"
-
-[[rule]]
-id = "pyenv-versions"
-title = "pyenv Python-Versionen"
-area = "developer"
-risk = "touchy"
-what = ["Installierte Python-Versionen von pyenv", "Installed Python versions of pyenv"]
-after = ["Die Version ist weg, Projekte mit ihr brauchen eine andere oder eine neue Installation.", "The version is gone, projects using it need another or a new installation."]
-linux = ["~/.pyenv/versions"]
-env = ["PYENV_ROOT/versions"]
-source = "https://github.com/pyenv/pyenv/blob/master/README.md"
-
-[[rule]]
 id = "go-modcache"
 title = "Go Modul-Cache"
 area = "developer"
@@ -254,7 +185,6 @@ after = ["Modelle werden beim nächsten Laden neu geladen.", "Models are downloa
 windows = ["%USERPROFILE%/.cache/huggingface/hub"]
 linux = ["~/.cache/huggingface/hub"]
 env = ["HF_HUB_CACHE"]
-command = ["hf", "cache", "prune"]
 source = "https://huggingface.co/docs/huggingface_hub/guides/manage-cache"
 
 [[rule]]

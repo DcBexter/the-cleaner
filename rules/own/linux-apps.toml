@@ -124,16 +124,6 @@ linux = ["~/.local/share/bottles/temps"]
 source = "https://docs.usebottles.com/flatpak/migrate-bottles-to-flatpak"
 
 [[rule]]
-id = "linux-thunderbird-cache"
-title = "Thunderbird-Cache"
-area = "programs"
-risk = "safe"
-what = ["Zwischenspeicher von Thunderbird", "Cache of Thunderbird"]
-after = ["Thunderbird baut ihn beim nächsten Start neu auf.", "Thunderbird rebuilds it at the next start."]
-linux = ["~/.cache/thunderbird"]
-source = "https://sources.debian.org/src/bleachbit/5.0.2-1/cleaners/thunderbird.xml"
-
-[[rule]]
 id = "linux-baloo-index"
 title = "KDE-Suchindex (Baloo)"
 area = "programs"

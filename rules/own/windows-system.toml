@@ -340,7 +340,7 @@ area = "system"
 risk = "costs"
 what = ["Dateien, die im Papierkorb liegen", "Files in the Recycle Bin"]
 after = ["Sie sind endgültig weg und lassen sich nicht zurückholen.", "They are gone for good and cannot be restored."]
-windows = ["%SystemDrive%/$Recycle.Bin/*"]
+windows = ["%RecycleBin%"]
 source = "winapp2"
 
 # --- Traces: what Windows remembers about you (area traces, never checked by default) ---
@@ -436,10 +436,10 @@ source = "winapp2"
 
 [[rule]]
 id = "notification-db"
-title = "Windows (Benachrichtigungs-Verlauf)"
+title = "Bilder aus Benachrichtigungen"
 area = "system"
 risk = "safe"
-what = ["Verlauf der Benachrichtigungen aus dem Infobereich", "History of the notifications from the tray"]
-after = ["Der alte Verlauf ist weg. Windows legt einen neuen an.", "The old history is gone. Windows creates a new one."]
+what = ["Bilder, die in alten Benachrichtigungen standen", "Pictures from old notifications"]
+after = ["Alte Benachrichtigungen zeigen kein Bild mehr. Neue bringen ihre Bilder mit.", "Old notifications show no picture any more. New ones bring their own."]
 windows = ["%LOCALAPPDATA%/Microsoft/Windows/Notifications/wpnidm"]
 source = "winapp2"

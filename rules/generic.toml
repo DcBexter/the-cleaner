@@ -19,6 +19,8 @@ after = ["Entsteht beim nächsten Start neu.", "Is created again at the next sta
 windows = ["%APPDATA%/*", "%LOCALAPPDATA%/*", "%LOCALAPPDATA%/*/*", "%LOCALAPPDATA%/*/*/*", "%APPDATA%/*/*"]
 proof = ["Local State"]
 folders = ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache", "Service Worker/CacheStorage", "Service Worker/ScriptCache", "Crashpad/reports", "Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/Service Worker/CacheStorage"]
+# Browsers with their own module (src/browsers/)
+not = ["Google/Chrome/User Data", "Microsoft/Edge/User Data", "BraveSoftware/Brave-Browser/User Data", "Vivaldi/User Data", "Opera Software/Opera Stable", "Chromium/User Data", "Thorium/User Data"]
 source = "checked"
 
 # --- WebView2 user data (EBWebView) ---
@@ -65,36 +67,37 @@ only = ["Player*.log"]
 source = "checked"
 
 # --- Unreal: logs and crash reports of projects (never Saved/SaveGames, Config or autosaves) ---
-# The found folder is Saved/Logs or Saved/Crashes itself, so the whole folder goes. Nothing else of the project is named.
+# The project lies in Documents, so only files with these names go, never a whole folder.
 
 [[generic]]
 id = "unreal-saved"
-title = "Unreal-Projekt: Protokolle und Absturzberichte"
+title = "{app} (Unreal-Protokolle)"
 area = "programs"
 risk = "safe"
 what = ["Protokolle und Absturzberichte eines Unreal-Projekts", "Logs and crash reports of an Unreal project"]
 after = ["Neue entstehen beim nächsten Lauf des Projekts.", "New ones appear with the next run of the project."]
-windows = ["%USERPROFILE%/Documents/Unreal Projects/*/Saved/Logs", "%USERPROFILE%/Documents/Unreal Projects/*/Saved/Crashes"]
+windows = ["%USERPROFILE%/Documents/Unreal Projects/*/Saved/Logs", "%USERPROFILE%/Documents/Unreal Projects/*/Saved/Crashes/*"]
+only = ["*.log", "*.dmp", "CrashContext*", "CrashReportClient.ini"]
 source = "checked"
 
 # --- Store apps (packaged): cache folders the package keeps, never its data ---
 
 [[generic]]
 id = "store-ac-inetcache"
-title = "Store-App: Zwischenspeicher"
+title = "{app} (Store-App)"
 area = "programs"
 risk = "safe"
-what = ["Zwischenspeicher einer Store-App", "Cache of a Store app"]
+what = ["Zwischenspeicher der Store-App {app}", "Cache of the Store app {app}"]
 after = ["Die App legt ihn beim nächsten Start neu an.", "The app creates it again at the next start."]
 windows = ["%LOCALAPPDATA%/Packages/*/AC/INetCache", "%LOCALAPPDATA%/Packages/*/AC/Temp", "%LOCALAPPDATA%/Packages/*/TempState"]
 source = "checked"
 
 [[generic]]
 id = "store-localcache"
-title = "Store-App: Cache im Paket"
+title = "{app} (LocalCache)"
 area = "programs"
 risk = "touchy"
-what = ["Cache im Ordner LocalCache einer Store-App", "Cache in the LocalCache folder of a Store app"]
+what = ["Zwischenspeicher im Ordner LocalCache der Store-App {app}", "Cache in the LocalCache folder of the Store app {app}"]
 after = ["Die App baut ihn neu auf. Manche Apps speichern dort auch eigene Daten.", "The app rebuilds it. Some apps also keep their own data there."]
 windows = ["%LOCALAPPDATA%/Packages/*/LocalCache"]
 folders = ["Cache"]
@@ -104,7 +107,7 @@ source = "checked"
 
 [[generic]]
 id = "squirrel-old-versions"
-title = "{app}: alte Programmfassungen"
+title = "{app} (alte Fassungen)"
 area = "programs"
 risk = "touchy"
 what = ["Alte Fassung von {app}, die das Update nicht mehr braucht", "Old version of {app} that the update no longer needs"]
@@ -126,7 +129,8 @@ risk = "safe"
 what = ["Zwischenspeicher von {app}", "Cache of {app}"]
 after = ["Entsteht beim nächsten Gebrauch neu.", "Is created again the next time it is used."]
 linux = ["$XDG_CACHE_HOME/*"]
-not = ["thumbnails", "mesa_shader_cache", "nvidia", "kio_http", "huggingface", "ms-playwright", "tracker", "tracker3", "baloo", "lutris", "spotify", "thunderbird"]
+# Rules or modules of their own, or not dispensable
+not = ["google-chrome", "chromium", "microsoft-edge", "BraveSoftware", "vivaldi", "opera", "thorium", "mozilla", "librewolf", "waterfox", "zen", "floorp", "thumbnails", "mesa_shader_cache", "nvidia", "kio_http", "huggingface", "ms-playwright", "tracker", "tracker3", "baloo", "lutris", "spotify", "thunderbird"]
 source = "https://specifications.freedesktop.org/basedir-spec/latest/"
 
 # Snap: the cache of a snap app lives in its common folder.
@@ -136,7 +140,7 @@ id = "linux-snap-cache"
 title = "Snap-App: {app}"
 area = "programs"
 risk = "safe"
-what = ["Zwischenspeicher einer Snap-App", "Cache of a Snap app"]
+what = ["Zwischenspeicher der Snap-App {app}", "Cache of the Snap app {app}"]
 after = ["Die App legt ihn beim nächsten Start neu an.", "The app creates it again at the next start."]
 linux = ["~/snap/*/common/.cache/*"]
 source = "https://snapcraft.io/docs/environment-variables"
@@ -153,6 +157,7 @@ after = ["Entsteht beim nächsten Start neu.", "Is created again at the next sta
 linux = ["$XDG_CONFIG_HOME/*", "~/.var/app/*/config/*", "~/snap/*/current/.config/*"]
 proof = ["Local State"]
 folders = ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache", "Service Worker/CacheStorage", "Service Worker/ScriptCache", "Crashpad/reports", "Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/Service Worker/CacheStorage"]
+not = ["google-chrome", "chromium", "microsoft-edge", "vivaldi", "opera", "thorium"]
 source = "https://specifications.freedesktop.org/basedir-spec/latest/"
 
 # Logs in the state folder (XDG state spec): only plain and rotated log files.

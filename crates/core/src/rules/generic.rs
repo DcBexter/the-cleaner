@@ -146,6 +146,7 @@ fn is_there(path: &Path) -> bool {
 
 /// Folders that say what is in them and not whose they are.
 const LAYOUT: &[&str] = &[
+    "cefcache",
     "ebwebview",
     "qtwebengine",
     "user data",
@@ -185,7 +186,9 @@ fn app_name(folder: &Path) -> String {
     if let Some(package) = after(&[".var", "app"]).or_else(|| after(&["snap"])) {
         return package;
     }
-    let is_layout = |name: &str| LAYOUT.contains(&name.to_lowercase().as_str()) || name.starts_with("app-");
+    let is_layout = |name: &str| {
+        LAYOUT.contains(&name.to_lowercase().as_str()) || name.starts_with("app-") || name.starts_with("webcache")
+    };
     names.iter().rev().find(|name| !is_layout(name)).cloned().unwrap_or_default()
 }
 
@@ -264,6 +267,7 @@ mod tests {
             ("/h/.var/app/org.some.App/config/some", "org.some.App"),
             ("/h/snap/some/common/.cache/x", "some"),
             ("/h/Documents/Unreal Projects/Game/Saved/Logs", "Game"),
+            ("/h/AppData/Local/Foo/Saved/webcache_7727", "Foo"),
             ("/h/.cache/some", "some"),
         ] {
             assert_eq!(app_name(Path::new(folder)), name, "{folder}");
