@@ -402,8 +402,10 @@ impl Places {
             _ => return None,
         }
         let key = norm(&set.folder);
-        // Also when the temp folder lies somewhere below: the walk would come through it.
-        if self.temp.iter().any(|temp| is_in(&key, temp) || (set.deep && is_in(temp, &key))) {
+        // Also when the temp folder lies somewhere below: the walk would come through it. A worktree was asked about more
+        // than its age, and folders in it look new as soon as something in them is gone.
+        let proven = set.built.as_ref().is_some_and(|built| built.proven);
+        if !proven && self.temp.iter().any(|temp| is_in(&key, temp) || (set.deep && is_in(temp, &key))) {
             set.older_than_days = Some(set.older_than_days.unwrap_or(0).max(TEMP_DAYS));
         }
         set.whole &= !self.temp.contains(&key);

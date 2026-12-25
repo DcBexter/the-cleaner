@@ -22,6 +22,7 @@ pub(crate) mod tasks;
 mod units;
 #[cfg(unix)]
 mod unlock;
+mod worktrees;
 
 #[cfg(test)]
 pub(crate) use changes::Before;
@@ -160,6 +161,7 @@ fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, pr
         Plan::Command(list) if list.is_empty() => Outcome::stuck(finding.after.clone()),
         Plan::Command(list) => command::run_all(list, finding.bytes, progress),
         Plan::Rows(list) => rows::clean(list, progress),
+        Plan::Worktrees(list) => worktrees::clean(list, progress),
         #[cfg(windows)]
         Plan::Shrink(disk) => disks::shrink(disk, progress),
         Plan::Changes(list) => {
@@ -208,6 +210,7 @@ fn first_path(finding: &Finding) -> String {
         Plan::Command(list) => list.first().map(|fixed| fixed.program.display().to_string()),
         Plan::Rows(list) => list.first().map(|rows| rows.db.display().to_string()),
         Plan::Changes(list) => list.first().map(changes::name_of),
+        Plan::Worktrees(list) => list.first().map(|one| one.folder.display().to_string()),
         #[cfg(windows)]
         Plan::Shrink(disk) => Some(disk.display().to_string()),
     }

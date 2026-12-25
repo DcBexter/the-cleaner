@@ -74,6 +74,41 @@ impl Seen {
     }
 }
 
+/// One look into a build folder while somebody walks through it: a source for its finding, a worktree for all of them.
+pub(super) struct Watch<'a> {
+    seen: Seen,
+    own: Option<Own<'a>>,
+    pub part: &'a Part,
+}
+
+impl<'a> Watch<'a> {
+    pub fn new(cx: &'a Context, project: &'a Project, part: &'a Part) -> Self {
+        Self { seen: Seen::default(), own: Own::new(cx, project, part), part }
+    }
+
+    pub fn note(&self, entry: &Entry) {
+        self.seen.note(entry, &self.part.folder, Some(self.part.rule), &self.part.rule.repos);
+        if let Some(own) = &self.own {
+            own.note(entry);
+        }
+    }
+
+    /// Does something in it belong to somebody, so that it has to stay?
+    pub fn must_stay(&self) -> bool {
+        self.seen.repository.load(Relaxed) || self.seen.state.load(Relaxed)
+    }
+
+    fn newest(&self) -> i64 {
+        self.seen.newest.load(Relaxed)
+    }
+
+    /// Files the build does not seem to have made, and whether there are more.
+    pub fn strange(self) -> (Vec<String>, bool) {
+        let (names, more) = self.own.map(Own::found).unwrap_or_default();
+        (self.seen.database.into_inner().into_iter().chain(names).collect(), more)
+    }
+}
+
 /// The part of `path` below the build folder, with `/`. The walk writes the real folder, which may start in another way
 /// than the one that was found, but both are equally deep.
 fn inside(folder: &Path, path: &Path) -> String {
@@ -113,25 +148,18 @@ struct Measured<'a> {
 
 /// `None` when it is empty, or when something in it must stay.
 fn measure<'a>(cx: &Context, project: &'a Project, part: &'a Part, now: i64) -> Option<Measured<'a>> {
-    let seen = Seen::default();
     let rule = part.rule;
-    let own = Own::new(cx, project, part);
-    let look = |entry: &Entry| {
-        seen.note(entry, &part.folder, Some(rule), &rule.repos);
-        if let Some(own) = &own {
-            own.note(entry);
-        }
-    };
+    let watch = Watch::new(cx, project, part);
+    let look = |entry: &Entry| watch.note(entry);
     let (mut set, bytes, count) = sweep::files::measure_watched(part.set(), now, &cx.stop(), &look)?;
-    if count == 0 || seen.repository.load(Relaxed) || seen.state.load(Relaxed) {
+    if count == 0 || watch.must_stay() {
         return None;
     }
-    let newest = seen.newest.load(Relaxed);
-    set.built = Some(Built { newest, count, repos: &rule.repos });
+    let newest = watch.newest();
+    set.built = Some(Built { newest, count, repos: &rule.repos, proven: false });
     let (mut risk, mut notes) = (rule.risk(), Vec::new());
     let place = part.folder.display();
-    let (names, more) = own.map(Own::found).unwrap_or_default();
-    let names: Vec<String> = seen.database.into_inner().into_iter().chain(names).collect();
+    let (names, more) = watch.strange();
     if !names.is_empty() {
         risk = Risk::Touchy;
         let (de, en) = (names.join("“, „"), names.join("”, “"));

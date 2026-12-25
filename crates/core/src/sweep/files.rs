@@ -435,6 +435,24 @@ pub(crate) fn may_delete_in(folder: &Path) -> bool {
     }
 }
 
+/// Does somebody work in this folder? Windows keeps the current folder of every program open and lets nobody delete it,
+/// so asking for that is enough, and it also shows programs with more rights than ours.
+#[cfg(windows)]
+pub(crate) fn is_held(folder: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    use windows::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
+    let mut options = fs::OpenOptions::new();
+    options.access_mode(DELETE.0).custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0);
+    options.open(folder).is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32))
+}
+
+/// Linux lets everybody delete it. `dev::running` knows who works where.
+#[cfg(unix)]
+pub(crate) fn is_held(_: &Path) -> bool {
+    false
+}
+
 /// May this process delete in this folder? Windows and Linux are asked, nothing is changed.
 #[cfg(unix)]
 pub(crate) fn may_delete_in(folder: &Path) -> bool {

@@ -84,6 +84,9 @@ pub struct Built {
     pub count: u64,
     /// Where in it the tool itself puts Git repositories. One in any other place belongs to somebody.
     pub repos: &'static [String],
+    /// Of a worktree: everything in it was just found in the repository or in the main copy as well, so files with keys
+    /// go too. Only what is not newer than `newest` goes.
+    pub proven: bool,
 }
 
 impl FileSet {
@@ -137,7 +140,10 @@ impl FileSet {
         (self.only.is_empty() || self.only.iter().any(|pattern| wildcard(pattern, name)))
             && !self.keep.iter().any(|pattern| wildcard(pattern, name))
             && self.rested(touched, now)
-            && !places::is_secret(name)
+            && match &self.built {
+                Some(built) if built.proven => touched <= built.newest,
+                _ => !places::is_secret(name),
+            }
     }
 
     /// Was it left alone for long enough?
@@ -352,6 +358,20 @@ pub(crate) enum Bookmarks {
     Firefox(PathBuf),
 }
 
+/// A worktree of Git, or what is left of one. `sweep` lets `dev::worktrees` look at it once more, with the same questions
+/// as the search, and gets the files to delete from there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Worktree {
+    /// Its folder below `.git/worktrees`
+    pub entry: PathBuf,
+    /// The working copy
+    pub folder: PathBuf,
+    /// The working copy is gone, only the entry is left.
+    pub gone: bool,
+    /// Files that lie only there. The user was told their names.
+    pub own: Vec<String>,
+}
+
 /// What `sweep` carries out. Nobody outside of this crate can build one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Plan {
@@ -363,6 +383,9 @@ pub(crate) enum Plan {
     Rows(Vec<Rows>),
     /// Each one whole or not at all. One that is not possible does not hold up the others.
     Changes(Vec<Change>),
+    /// Each one whole or not at all. Not among the files: its build folders are findings of their own, and nobody shall
+    /// lose the one for the other.
+    Worktrees(Vec<Worktree>),
     /// Makes the file of a virtual disk smaller. What is in it stays.
     #[cfg(windows)]
     Shrink(PathBuf),
@@ -552,6 +575,8 @@ impl Finding {
             _ if self.area == Area::Traces => WayBack::None,
             Plan::Changes(_) => WayBack::History,
             Plan::Files(sets) if sets.iter().all(|set| set.way == Way::Bin) => WayBack::Bin,
+            // What Git has comes back with one command, and the text names it. The rest is in the bin.
+            Plan::Worktrees(list) if list.iter().any(|one| !one.own.is_empty()) => WayBack::Bin,
             _ => WayBack::None,
         }
     }

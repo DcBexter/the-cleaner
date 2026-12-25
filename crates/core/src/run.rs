@@ -176,12 +176,26 @@ unsafe extern "system" {
     fn NtResumeProcess(process: windows::Win32::Foundation::HANDLE) -> windows::Win32::Foundation::NTSTATUS;
 }
 
+/// What a program is told besides its arguments: of our own variables those that begin with `without` are left out, then
+/// the ones in `with` are added.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Vars<'a> {
+    pub without: &'a str,
+    pub with: &'a [(&'a str, &'a str)],
+}
+
 /// Starts the program as the root of a tree. `bound`: without a window, and it ends with us.
-fn start(program: &Path, args: &[&str], bound: bool) -> Result<(Child, Tree), RunError> {
+fn start(program: &Path, args: &[&str], vars: Vars, bound: bool) -> Result<(Child, Tree), RunError> {
     if !program.is_absolute() {
         return Err(RunError::NotAbsolute);
     }
     let mut command = Command::new(program);
+    let out = |name: &std::ffi::OsString| {
+        let (name, start) = (name.as_encoded_bytes(), vars.without.as_bytes());
+        !start.is_empty() && name.len() >= start.len() && name[..start.len()].eq_ignore_ascii_case(start)
+    };
+    std::env::vars_os().map(|(name, _)| name).filter(out).for_each(|name| _ = command.env_remove(name));
+    command.envs(vars.with.iter().copied());
     command.stdin(Stdio::null()).stderr(Stdio::null());
     command.stdout(if bound { Stdio::piped() } else { Stdio::null() });
     #[cfg(unix)]
@@ -250,7 +264,7 @@ impl Family {
     fn start(program: &Path, args: &[&str]) -> Result<Self, RunError> {
         #[cfg(windows)]
         let strangers = processes().into_iter().map(|(id, _)| id).collect();
-        match start(program, args, false) {
+        match start(program, args, Vars::default(), false) {
             Ok((child, tree)) => Ok(Self {
                 #[cfg(windows)]
                 line: Descent::new(strangers, child.id()),
@@ -578,7 +592,18 @@ fn decode(bytes: &[u8]) -> String {
 /// Starts `program` with `args`. When the time is up or `stop` is set, the whole tree ends. Only for questions, never for
 /// something that changes the system.
 pub fn run(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> Result<Output, RunError> {
-    let (mut child, tree) = start(program, args, true)?;
+    run_with(program, args, Vars::default(), limits, stop)
+}
+
+/// [`run`] with other variables than ours.
+pub fn run_with(
+    program: &Path,
+    args: &[&str],
+    vars: Vars,
+    limits: Limits,
+    stop: &AtomicBool,
+) -> Result<Output, RunError> {
+    let (mut child, tree) = start(program, args, vars, true)?;
     let pipe = child.stdout.take();
     let max = limits.max_output;
     // The output is always read, a full pipe would block. That happens in a thread of its own.
