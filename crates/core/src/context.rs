@@ -27,7 +27,9 @@ pub struct Context {
 }
 
 impl Context {
+    /// The start of a run. `places` asks the system again too.
     pub fn new() -> Self {
+        crate::places::forget();
         Self::default()
     }
 
@@ -120,7 +122,8 @@ pub fn running_now() -> HashSet<String> {
     names
 }
 
-/// The names of all processes right now.
+/// The names of all processes right now: the name a process gave itself and the name of its program file. Some change
+/// the first one, `node` writes the title of the script there.
 #[cfg(unix)]
 pub fn running_now() -> HashSet<String> {
     fs::read_dir("/proc")
@@ -128,8 +131,16 @@ pub fn running_now() -> HashSet<String> {
         .flatten()
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
-        .filter_map(|e| fs::read_to_string(e.path().join("comm")).ok())
-        .map(|comm| plain_name(&comm))
+        .flat_map(|e| {
+            let given = fs::read_to_string(e.path().join("comm")).ok();
+            // Only readable for processes of the same user, and those are the ones that count. After an update of the
+            // program the kernel adds " (deleted)" to the old file.
+            let file = fs::read_link(e.path().join("exe")).ok();
+            let file = file.and_then(|f| Some(f.file_name()?.to_string_lossy().replace(" (deleted)", "")));
+            [given, file]
+        })
+        .flatten()
+        .map(|name| plain_name(&name))
         .collect()
 }
 

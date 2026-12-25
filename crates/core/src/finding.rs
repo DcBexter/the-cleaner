@@ -50,10 +50,11 @@ pub struct FileSet {
     pub only: Vec<String>,
     /// Patterns for file names that stay, stronger than `only`.
     pub keep: Vec<String>,
-    /// Subfolders as well (winapp2: RECURSE). When everything goes (no pattern, no age), emptied subfolders go too.
+    /// Subfolders as well (winapp2: RECURSE). When all files go (no pattern), empty subfolders go too.
     pub deep: bool,
     /// Every empty subfolder, and at the end the folder itself if it is empty (winapp2: REMOVESELF).
     pub whole: bool,
+    /// Files and empty subfolders that were changed later than that stay.
     pub older_than_days: Option<u32>,
     pub way: Way,
 }
@@ -70,10 +71,12 @@ impl FileSet {
     }
 
     /// Does this file belong to the set? `folder` must be written like the one that is walked, `sweep::files` sees to
-    /// that. Links never belong, nor files the system says nothing about.
+    /// that. Links never belong, nor files the system says nothing about, nor files a cloud keeps: they would be gone on
+    /// every other device too.
     pub(crate) fn accepts(&self, entry: &files::Entry, now: i64) -> bool {
         !entry.is_folder
             && !entry.is_link
+            && !entry.is_cloud
             && !entry.denied
             && (self.deep || entry.folder == self.folder)
             && self.takes(&entry.name.to_string_lossy(), entry.modified, now)
@@ -83,7 +86,12 @@ impl FileSet {
     pub(crate) fn takes(&self, name: &str, modified: i64, now: i64) -> bool {
         (self.only.is_empty() || self.only.iter().any(|pattern| wildcard(pattern, name)))
             && !self.keep.iter().any(|pattern| wildcard(pattern, name))
-            && self.older_than_days.is_none_or(|days| modified < now - i64::from(days) * DAY)
+            && self.rested(modified, now)
+    }
+
+    /// Was it left alone for long enough?
+    pub(crate) fn rested(&self, modified: i64, now: i64) -> bool {
+        self.older_than_days.is_none_or(|days| modified < now - i64::from(days) * DAY)
     }
 }
 

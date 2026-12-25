@@ -18,9 +18,12 @@ pub(crate) use changes::{Before, undo};
 use crate::context;
 use crate::finding::{Area, Change, Done, Finding, Open, Plan, Report, Rows};
 use crate::journal::{self, Entry, Journal};
+use crate::places;
 use crate::progress::Progress;
 use crate::text::{Text, t};
+use std::collections::HashSet;
 use std::fmt::Display;
+use std::time::{Duration, Instant};
 
 /// What came of one finding: what is gone and, when not everything worked, the reason.
 #[derive(Default)]
@@ -40,19 +43,23 @@ impl Outcome {
 pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Report {
     let mut report = Report { run: journal::new_run(), ..Report::default() };
     let mut backups = 0;
+    // The search may have been hours ago.
+    places::forget();
+    let mut processes = None;
     for finding in findings {
+        progress.start(&finding.id);
         let cancelled = progress.cancelled();
         let outcome = if cancelled {
             Outcome::stuck(t("Abgebrochen, nichts mehr angefasst", "Cancelled, nothing more touched"))
         } else if finding.admin && !context::is_elevated() {
             Outcome::stuck(t("Braucht Adminrechte", "Needs administrator rights"))
-        } else if let Some(program) = running(finding) {
+        } else if let Some(program) = running(finding, &mut processes) {
             Outcome::stuck(t(&format!("{program} läuft noch"), &format!("{program} is still running")))
         } else {
             apply(finding, journal, report.run, &mut backups, progress)
         };
         let Outcome { bytes, count, open } = outcome;
-        progress.advance(bytes);
+        progress.advance(bytes, count);
         if count > 0 || bytes > 0 {
             report.done.push(Done { id: finding.id.clone(), bytes, count });
         }
@@ -79,13 +86,20 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
     report
 }
 
+/// For so long the list of processes serves the next findings too. Asking takes some milliseconds, with many processes
+/// more, and hundreds of small findings may follow each other.
+const FRESH: Duration = Duration::from_millis(200);
+
 /// The first program that has to be closed and is not. Asked right before the work, not at the search.
-fn running(finding: &Finding) -> Option<&str> {
+fn running<'a>(finding: &'a Finding, processes: &mut Option<(Instant, HashSet<String>)>) -> Option<&'a str> {
     if finding.busy.is_empty() {
         return None;
     }
-    let now = context::running_now();
-    finding.busy.iter().find(|program| context::is_running(&now, program)).map(String::as_str)
+    if processes.as_ref().is_none_or(|(asked, _)| asked.elapsed() > FRESH) {
+        *processes = Some((Instant::now(), context::running_now()));
+    }
+    let (_, now) = processes.as_ref()?;
+    finding.busy.iter().find(|program| context::is_running(now, program)).map(String::as_str)
 }
 
 fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, progress: &Progress) -> Outcome {
