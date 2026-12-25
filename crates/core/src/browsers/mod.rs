@@ -1114,7 +1114,7 @@ mod tests {
         old_fixture(&computer.chrome.0.join("lockfile"), b"");
         let mut found: Vec<Finding> = computer.search(&[]).into_iter().map(|(_, finding)| finding).collect();
         found.iter_mut().for_each(|finding| finding.busy = vec!["some-other-name".into()]);
-        let journal = crate::journal::Journal::new(computer.home.join("log"), false);
+        let journal = crate::journal::Journal::at(computer.home.join("log"), false);
         let sweep = || sweep::sweep(&found, &journal, &crate::Progress::new());
         let browser = lock::hold(&computer.chrome.0.join("lockfile"));
         let report = sweep();
@@ -1160,7 +1160,7 @@ mod tests {
         let found: Vec<Finding> = computer.search(&[]).into_iter().map(|(_, finding)| finding).collect();
         assert_eq!(found.len(), 3);
         let folder = computer.home.join("log");
-        let report = sweep::sweep(&found, &crate::journal::Journal::new(folder.clone(), true), &crate::Progress::new());
+        let report = sweep::sweep(&found, &crate::journal::Journal::at(folder.clone(), true), &crate::Progress::new());
         assert_eq!((report.done.len(), &report.open[..]), (3, &[][..]));
         let log = fs::read_to_string(folder.join("history.jsonl")).unwrap();
         assert!(log.lines().count() == 3 && !log.contains("geheim"), "{log}");
@@ -1182,7 +1182,7 @@ mod tests {
         found.retain(|finding| kinds.split(',').any(|kind| finding.id.ends_with(&format!(":{kind}"))));
         found.iter_mut().for_each(|finding| finding.busy.clear());
         found.iter().for_each(|f| println!("{} {} {} {}", f.id, f.bytes, f.count, f.what.de));
-        let journal = crate::journal::Journal::new(computer.home.join("log"), true);
+        let journal = crate::journal::Journal::at(computer.home.join("log"), true);
         println!("{:#?}", sweep::sweep(&found, &journal, &crate::Progress::new()));
     }
 
