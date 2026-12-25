@@ -2669,7 +2669,7 @@ os = "windows"
 kind = "service"
 advice = "keep"
 what = ["Prüft, ob Programme und Treiber zum nächsten Update passen", "Checks whether programs and drivers fit the next update"]
-why = ["Windows entscheidet damit, welche Updates dieser Computer bekommt.", "Windows uses it to decide which updates this computer gets."]
+why = ["Windows entscheidet damit, welche Updates dieser Computer bekommt. Manchmal rechnet er deshalb lange, danach ist wieder Ruhe.", "Windows uses it to decide which updates this computer gets. So sometimes it computes for a long time, then it is quiet again."]
 source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
 
 [[entry]]
@@ -2881,6 +2881,678 @@ advice = "keep"
 what = ["Aktualisiert Microsoft Office", "Updates Microsoft Office"]
 why = ["Ohne ihn starten Word, Excel und Outlook nicht.", "Without it Word, Excel and Outlook do not start."]
 source = "https://learn.microsoft.com/en-us/microsoft-365-apps/updates/overview-update-process-microsoft-365-apps"
+
+[[entry]]
+match = "avast! *"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Avast", "Virus protection of Avast"]
+source = "https://www.avast.com"
+
+[[entry]]
+match = "aswbIDSAgent"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Avast", "Virus protection of Avast"]
+source = "https://www.avast.com"
+
+[[entry]]
+match = "aswEngSrv"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Avast", "Virus protection of Avast"]
+source = "https://www.avast.com"
+
+[[entry]]
+match = "AvastWscReporter"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Avast", "Virus protection of Avast"]
+source = "https://www.avast.com"
+
+[[entry]]
+match = "AVG Antivirus"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von AVG", "Virus protection of AVG"]
+source = "https://www.avg.com"
+
+[[entry]]
+match = "AVG Firewall"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von AVG", "Virus protection of AVG"]
+source = "https://www.avg.com"
+
+[[entry]]
+match = "avgbIDSAgent"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von AVG", "Virus protection of AVG"]
+source = "https://www.avg.com"
+
+[[entry]]
+match = "avgEngSrv"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von AVG", "Virus protection of AVG"]
+source = "https://www.avg.com"
+
+[[entry]]
+match = "AVGWscReporter"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von AVG", "Virus protection of AVG"]
+source = "https://www.avg.com"
+
+[[entry]]
+match = "AVP*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Kaspersky", "Virus protection of Kaspersky"]
+source = "https://www.kaspersky.com"
+
+[[entry]]
+match = "klnagent"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Kaspersky", "Virus protection of Kaspersky"]
+source = "https://www.kaspersky.com"
+
+[[entry]]
+match = "mfe*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von McAfee", "Virus protection of McAfee"]
+source = "https://www.mcafee.com"
+
+[[entry]]
+match = "McShield"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von McAfee", "Virus protection of McAfee"]
+source = "https://www.mcafee.com"
+
+[[entry]]
+match = "McAPExe"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von McAfee", "Virus protection of McAfee"]
+source = "https://www.mcafee.com"
+
+[[entry]]
+match = "mccspsvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von McAfee", "Virus protection of McAfee"]
+source = "https://www.mcafee.com"
+
+[[entry]]
+match = "McAfeeFramework"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von McAfee", "Virus protection of McAfee"]
+source = "https://www.mcafee.com"
+
+[[entry]]
+match = "McTaskManager"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von McAfee", "Virus protection of McAfee"]
+source = "https://www.mcafee.com"
+
+[[entry]]
+match = "masvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von McAfee", "Virus protection of McAfee"]
+source = "https://www.mcafee.com"
+
+[[entry]]
+match = "macmnsvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von McAfee", "Virus protection of McAfee"]
+source = "https://www.mcafee.com"
+
+[[entry]]
+match = "ModuleCoreService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von McAfee", "Virus protection of McAfee"]
+source = "https://www.mcafee.com"
+
+[[entry]]
+match = "VSSERV"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Bitdefender", "Virus protection of Bitdefender"]
+source = "https://www.bitdefender.com"
+
+[[entry]]
+match = "bdredline*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Bitdefender", "Virus protection of Bitdefender"]
+source = "https://www.bitdefender.com"
+
+[[entry]]
+match = "BDAuxSrv"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Bitdefender", "Virus protection of Bitdefender"]
+source = "https://www.bitdefender.com"
+
+[[entry]]
+match = "BDProtSrv"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Bitdefender", "Virus protection of Bitdefender"]
+source = "https://www.bitdefender.com"
+
+[[entry]]
+match = "UPDATESRV"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Bitdefender", "Virus protection of Bitdefender"]
+source = "https://www.bitdefender.com"
+
+[[entry]]
+match = "EPSecurityService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Bitdefender", "Virus protection of Bitdefender"]
+source = "https://www.bitdefender.com"
+
+[[entry]]
+match = "EPProtectedService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Bitdefender", "Virus protection of Bitdefender"]
+source = "https://www.bitdefender.com"
+
+[[entry]]
+match = "EPIntegrationService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Bitdefender", "Virus protection of Bitdefender"]
+source = "https://www.bitdefender.com"
+
+[[entry]]
+match = "EPUpdateService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Bitdefender", "Virus protection of Bitdefender"]
+source = "https://www.bitdefender.com"
+
+[[entry]]
+match = "AntiVir*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Avira", "Virus protection of Avira"]
+source = "https://www.avira.com"
+
+[[entry]]
+match = "Avira.ServiceHost"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Avira", "Virus protection of Avira"]
+source = "https://www.avira.com"
+
+[[entry]]
+match = "AviraSecurity*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Avira", "Virus protection of Avira"]
+source = "https://www.avira.com"
+
+[[entry]]
+match = "AVK*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von G DATA", "Virus protection of G DATA"]
+source = "https://www.gdata.de"
+
+[[entry]]
+match = "GDFwSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von G DATA", "Virus protection of G DATA"]
+source = "https://www.gdata.de"
+
+[[entry]]
+match = "GDScan"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von G DATA", "Virus protection of G DATA"]
+source = "https://www.gdata.de"
+
+[[entry]]
+match = "GDBackupSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von G DATA", "Virus protection of G DATA"]
+source = "https://www.gdata.de"
+
+[[entry]]
+match = "fshoster*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von F-Secure", "Virus protection of F-Secure"]
+source = "https://www.f-secure.com"
+
+[[entry]]
+match = "FSMA"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von F-Secure", "Virus protection of F-Secure"]
+source = "https://www.f-secure.com"
+
+[[entry]]
+match = "fsulhoster*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von F-Secure", "Virus protection of F-Secure"]
+source = "https://www.f-secure.com"
+
+[[entry]]
+match = "fsulprothoster"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von F-Secure", "Virus protection of F-Secure"]
+source = "https://www.f-secure.com"
+
+[[entry]]
+match = "CSFalcon*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von CrowdStrike", "Virus protection of CrowdStrike"]
+source = "https://www.crowdstrike.com"
+
+[[entry]]
+match = "SentinelAgent"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von SentinelOne", "Virus protection of SentinelOne"]
+source = "https://www.sentinelone.com"
+
+[[entry]]
+match = "SentinelStaticEngine"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von SentinelOne", "Virus protection of SentinelOne"]
+source = "https://www.sentinelone.com"
+
+[[entry]]
+match = "SentinelHelperService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von SentinelOne", "Virus protection of SentinelOne"]
+source = "https://www.sentinelone.com"
+
+[[entry]]
+match = "Sophos*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Sophos", "Virus protection of Sophos"]
+source = "https://www.sophos.com"
+
+[[entry]]
+match = "SAVAdminService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Sophos", "Virus protection of Sophos"]
+source = "https://www.sophos.com"
+
+[[entry]]
+match = "SntpService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Sophos", "Virus protection of Sophos"]
+source = "https://www.sophos.com"
+
+[[entry]]
+match = "hmpalertsvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Sophos", "Virus protection of Sophos"]
+source = "https://www.sophos.com"
+
+[[entry]]
+match = "swi_*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Sophos", "Virus protection of Sophos"]
+source = "https://www.sophos.com"
+
+[[entry]]
+match = "ekrn*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von ESET", "Virus protection of ESET"]
+source = "https://www.eset.com"
+
+[[entry]]
+match = "efwd"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von ESET", "Virus protection of ESET"]
+source = "https://www.eset.com"
+
+[[entry]]
+match = "EraAgentSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von ESET", "Virus protection of ESET"]
+source = "https://www.eset.com"
+
+[[entry]]
+match = "Norton 360"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Norton", "Virus protection of Norton"]
+source = "https://www.norton.com"
+
+[[entry]]
+match = "NortonAntivirus*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Norton", "Virus protection of Norton"]
+source = "https://www.norton.com"
+
+[[entry]]
+match = "NortonWscReporter"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Norton", "Virus protection of Norton"]
+source = "https://www.norton.com"
+
+[[entry]]
+match = "NS"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Norton", "Virus protection of Norton"]
+source = "https://www.norton.com"
+
+[[entry]]
+match = "N360"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Norton", "Virus protection of Norton"]
+source = "https://www.norton.com"
+
+[[entry]]
+match = "SepMasterService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Norton", "Virus protection of Norton"]
+source = "https://www.norton.com"
+
+[[entry]]
+match = "Amsp"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Trend Micro", "Virus protection of Trend Micro"]
+source = "https://www.trendmicro.com"
+
+[[entry]]
+match = "ntrtscan"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Trend Micro", "Virus protection of Trend Micro"]
+source = "https://www.trendmicro.com"
+
+[[entry]]
+match = "TMBMServer"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Trend Micro", "Virus protection of Trend Micro"]
+source = "https://www.trendmicro.com"
+
+[[entry]]
+match = "TmCCSF"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Trend Micro", "Virus protection of Trend Micro"]
+source = "https://www.trendmicro.com"
+
+[[entry]]
+match = "tmlisten"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Trend Micro", "Virus protection of Trend Micro"]
+source = "https://www.trendmicro.com"
+
+[[entry]]
+match = "TmPfw"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Trend Micro", "Virus protection of Trend Micro"]
+source = "https://www.trendmicro.com"
+
+[[entry]]
+match = "PccNTMon"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Trend Micro", "Virus protection of Trend Micro"]
+source = "https://www.trendmicro.com"
+
+[[entry]]
+match = "MBAM*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Malwarebytes", "Virus protection of Malwarebytes"]
+source = "https://www.malwarebytes.com"
+
+[[entry]]
+match = "MBEndpointAgent"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Malwarebytes", "Virus protection of Malwarebytes"]
+source = "https://www.malwarebytes.com"
+
+[[entry]]
+match = "PSUAService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Panda", "Virus protection of Panda"]
+source = "https://www.pandasecurity.com"
+
+[[entry]]
+match = "NanoServiceMain"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Panda", "Virus protection of Panda"]
+source = "https://www.pandasecurity.com"
+
+[[entry]]
+match = "PandaAgent"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Panda", "Virus protection of Panda"]
+source = "https://www.pandasecurity.com"
+
+[[entry]]
+match = "PSANHost"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Panda", "Virus protection of Panda"]
+source = "https://www.pandasecurity.com"
+
+[[entry]]
+match = "cyserver"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Cortex XDR", "Virus protection of Cortex XDR"]
+source = "https://www.paloaltonetworks.com/cortex/cortex-xdr"
+
+[[entry]]
+match = "cyverak*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Cortex XDR", "Virus protection of Cortex XDR"]
+source = "https://www.paloaltonetworks.com/cortex/cortex-xdr"
+
+[[entry]]
+match = "CortexXDR*"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Cortex XDR", "Virus protection of Cortex XDR"]
+source = "https://www.paloaltonetworks.com/cortex/cortex-xdr"
+
+[[entry]]
+match = "cmdAgent"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Comodo", "Virus protection of Comodo"]
+source = "https://www.comodo.com"
+
+[[entry]]
+match = "CmdVirth"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Comodo", "Virus protection of Comodo"]
+source = "https://www.comodo.com"
+
+[[entry]]
+match = "isesrv"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Comodo", "Virus protection of Comodo"]
+source = "https://www.comodo.com"
+
+[[entry]]
+match = "vsmon"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von ZoneAlarm", "Virus protection of ZoneAlarm"]
+source = "https://www.zonealarm.com"
+
+[[entry]]
+match = "ZAPrivacyService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von ZoneAlarm", "Virus protection of ZoneAlarm"]
+source = "https://www.zonealarm.com"
+
+[[entry]]
+match = "CylanceSvc"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Cylance", "Virus protection of Cylance"]
+source = "https://www.blackberry.com"
+
+[[entry]]
+match = "elastic-endpoint"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Elastic", "Virus protection of Elastic"]
+source = "https://www.elastic.co/security"
+
+[[entry]]
+match = "ElasticEndpoint"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Elastic", "Virus protection of Elastic"]
+source = "https://www.elastic.co/security"
+
+[[entry]]
+match = "WRCoreService"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Webroot", "Virus protection of Webroot"]
+source = "https://www.webroot.com"
+
+[[entry]]
+match = "WRSkyClient"
+os = "windows"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz von Webroot", "Virus protection of Webroot"]
+source = "https://www.webroot.com"
 
 # Windows: tasks
 
@@ -3098,7 +3770,7 @@ kind = "task"
 advice = "keep"
 what = ["Aktualisiert Apps aus dem Store", "Updates apps from the store"]
 why = ["Ohne sie bekommt das Programm keine Sicherheitsupdates, bis Sie selbst nachsehen.", "Without it the program gets no security updates until you look yourself."]
-source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+source = "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
 
 [[entry]]
 match = "StartComponentCleanup"
@@ -3106,7 +3778,7 @@ os = "windows"
 kind = "task"
 advice = "keep"
 what = ["Räumt alte Fassungen von Windows-Dateien weg", "Clears old versions of Windows files"]
-source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+source = "https://learn.microsoft.com/en-us/previous-versions/windows-server/it-pro/windows-server-2019/remote/remote-desktop-services/rds-vdi-recommendations-2004"
 
 [[entry]]
 match = "ScheduledDefrag"
@@ -3114,7 +3786,7 @@ os = "windows"
 kind = "task"
 advice = "keep"
 what = ["Hält Laufwerke in Ordnung (TRIM)", "Keeps drives in order (TRIM)"]
-source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+source = "https://learn.microsoft.com/en-us/previous-versions/windows-server/it-pro/windows-server-2019/remote/remote-desktop-services/rds-vdi-recommendations-2004"
 
 [[entry]]
 match = "Windows Defender Scheduled Scan"
@@ -3122,7 +3794,7 @@ os = "windows"
 kind = "task"
 advice = "keep"
 what = ["Sucht nach Viren", "Looks for viruses"]
-source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+source = "https://support.microsoft.com/windows/windows-security"
 
 [[entry]]
 match = "Windows Defender Cache Maintenance"
@@ -3130,7 +3802,7 @@ os = "windows"
 kind = "task"
 advice = "keep"
 what = ["Pflegt den Virenschutz", "Maintains the virus protection"]
-source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+source = "https://support.microsoft.com/windows/windows-security"
 
 [[entry]]
 match = "Windows Defender Cleanup"
@@ -3138,7 +3810,7 @@ os = "windows"
 kind = "task"
 advice = "keep"
 what = ["Pflegt den Virenschutz", "Maintains the virus protection"]
-source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+source = "https://support.microsoft.com/windows/windows-security"
 
 [[entry]]
 match = "Windows Defender Verification"
@@ -3146,7 +3818,7 @@ os = "windows"
 kind = "task"
 advice = "keep"
 what = ["Prüft den Virenschutz", "Checks the virus protection"]
-source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+source = "https://support.microsoft.com/windows/windows-security"
 
 [[entry]]
 match = "Schedule Maintenance Work"
@@ -3154,7 +3826,7 @@ os = "windows"
 kind = "task"
 advice = "keep"
 what = ["Holt Updates von Windows", "Gets updates of Windows"]
-source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+source = "https://learn.microsoft.com/en-us/windows/deployment/update/how-windows-update-works"
 
 [[entry]]
 match = "GoogleUpdateTaskUserS-*"
@@ -3226,7 +3898,7 @@ kind = "task"
 advice = "optional"
 what = ["Aktualisiert heruntergeladene Karten", "Updates downloaded maps"]
 why = ["Nötig nur, wenn Sie Karten ohne Internet benutzen.", "Needed only if you use maps without internet."]
-source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+source = "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
 
 [[entry]]
 match = "MapsToastTask"
@@ -3235,7 +3907,7 @@ kind = "task"
 advice = "optional"
 what = ["Hinweise zu heruntergeladenen Karten", "Notices about downloaded maps"]
 why = ["Nötig nur, wenn Sie Karten ohne Internet benutzen.", "Needed only if you use maps without internet."]
-source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-start-page"
+source = "https://learn.microsoft.com/en-us/previous-versions/windows-server/it-pro/windows-server-2019/remote/remote-desktop-services/rds-vdi-recommendations-2004"
 
 [[entry]]
 match = "XblGameSaveTask"
@@ -3281,6 +3953,889 @@ advice = "optional"
 what = ["Sammelt Nutzungsdaten von Office", "Collects usage data of Office"]
 why = ["Sendet nur Daten an Microsoft. Office läuft ohne sie gleich gut.", "Only sends data to Microsoft. Office runs just as well without it."]
 source = "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization"
+
+# Whole folders, for all tasks in them that have no entry of their own
+
+[[entry]]
+match = '\Microsoft\Windows\.NET Framework\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Lässt Programme für .NET schneller starten", "Makes programs for .NET start faster"]
+source = "https://learn.microsoft.com/en-us/dotnet/framework/tools/ngen-exe-native-image-generator"
+
+[[entry]]
+match = '\Microsoft\Windows\AccountHealth\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Erinnert daran, den Zugang zum Microsoft-Konto zu sichern", "Reminds you to secure the access to your Microsoft account"]
+source = "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+
+[[entry]]
+match = '\Microsoft\Windows\Active Directory Rights Management Services Client\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Vorlagen für geschützte Dokumente in Firmen", "Templates for protected documents in companies"]
+source = "https://learn.microsoft.com/en-us/azure/information-protection/rms-client/client-admin-guide"
+
+[[entry]]
+match = '\Microsoft\Windows\AppID\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Prüft, welche Programme eine Firma erlaubt", "Checks which programs a company allows"]
+source = "https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/applocker/applocker-overview"
+
+[[entry]]
+match = '\Microsoft\Windows\AppListBackup\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Merkt sich Ihre Apps für einen neuen Computer", "Remembers your apps for a new computer"]
+source = "https://learn.microsoft.com/en-us/windows/configuration/windows-backup/"
+
+[[entry]]
+match = '\Microsoft\Windows\Application Experience\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Hält ältere Programme lauffähig", "Keeps older programs working"]
+source = "https://learn.microsoft.com/en-us/windows/win32/devnotes/application-compatibility-database"
+
+[[entry]]
+match = '\Microsoft\Windows\ApplicationData\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Räumt temporäre Daten von Apps auf", "Tidies up temporary data of apps"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\AppxDeploymentClient\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Räumt vorbereitete Apps weg, die niemand benutzt", "Removes prepared apps that nobody uses"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\BitLocker\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Verschlüsselt Laufwerke (BitLocker)", "Encrypts drives (BitLocker)"]
+source = "https://learn.microsoft.com/en-us/windows/security/operating-system-security/data-protection/bitlocker/"
+
+[[entry]]
+match = '\Microsoft\Windows\Bluetooth\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Entfernt Bluetooth-Geräte", "Removes Bluetooth devices"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\BrokerInfrastructure\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Regelt, was Apps im Hintergrund dürfen", "Controls what apps may do in the background"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\CertificateServicesClient\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Erneuert Zertifikate, mit denen sich der Computer ausweist", "Renews certificates that identify the computer"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\Chkdsk\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Prüft Laufwerke auf Fehler", "Checks drives for errors"]
+source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/chkdsk"
+
+[[entry]]
+match = '\Microsoft\Windows\Clip\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Lizenzen von Apps aus dem Store", "Licenses of apps from the store"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\CloudExperienceHost\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Einrichtung und Anmeldung mit dem Microsoft-Konto", "Setup and sign-in with the Microsoft account"]
+source = "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+
+[[entry]]
+match = '\Microsoft\Windows\CloudRestore\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Sichert Einstellungen im Microsoft-Konto und holt sie zurück", "Saves settings in the Microsoft account and brings them back"]
+source = "https://learn.microsoft.com/en-us/windows/configuration/windows-backup/"
+
+[[entry]]
+match = '\Microsoft\Windows\ConsentUX\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Merkt sich, welchen Diensten Sie zugestimmt haben", "Remembers which services you agreed to"]
+source = "https://learn.microsoft.com/en-us/windows/privacy/manage-connections-from-windows-operating-system-components-to-microsoft-services"
+
+[[entry]]
+match = '\Microsoft\Windows\Containers\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Räumt nach abgeschotteten Umgebungen auf (Container)", "Tidies up after isolated environments (containers)"]
+source = "https://learn.microsoft.com/en-us/virtualization/windowscontainers/about/"
+
+[[entry]]
+match = '\Microsoft\Windows\CUAssistant\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Hilft bei Updates von Windows", "Helps with updates of Windows"]
+source = "https://learn.microsoft.com/en-us/windows/deployment/update/how-windows-update-works"
+
+[[entry]]
+match = '\Microsoft\Windows\DUSM\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Zählt, wie viele Daten über das Netz gehen", "Counts how much data goes over the network"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\Data Integrity Scan\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Sucht beschädigte Daten auf Laufwerken und repariert sie", "Finds damaged data on drives and repairs it"]
+source = "https://learn.microsoft.com/en-us/windows-server/storage/refs/refs-overview"
+
+[[entry]]
+match = '\Microsoft\Windows\Device Information\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Stellt fest, welche Updates zum Gerät passen", "Finds out which updates fit the device"]
+source = "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization"
+
+[[entry]]
+match = '\Microsoft\Windows\Device Setup\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Stellt Treiber nach einem Fehler wieder her", "Restores drivers after an error"]
+source = "https://learn.microsoft.com/en-us/windows-hardware/drivers/install/"
+
+[[entry]]
+match = '\Microsoft\Windows\Diagnosis\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Sucht Probleme und schlägt Lösungen vor", "Looks for problems and suggests solutions"]
+source = "https://learn.microsoft.com/en-us/previous-versions/windows-server/it-pro/windows-server-2019/remote/remote-desktop-services/rds-vdi-recommendations-2004"
+
+[[entry]]
+match = '\Microsoft\Windows\DirectX\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Einstellungen für Grafik und Spiele", "Settings for graphics and games"]
+source = "https://learn.microsoft.com/en-us/windows/win32/directx"
+
+[[entry]]
+match = '\Microsoft\Windows\DiskCleanup\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Räumt auf, wenn der Platz knapp wird", "Cleans up when space runs low"]
+source = "https://learn.microsoft.com/en-us/previous-versions/windows-server/it-pro/windows-server-2019/remote/remote-desktop-services/rds-vdi-recommendations-2004"
+
+[[entry]]
+match = '\Microsoft\Windows\DiskDiagnostic\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Warnt, wenn ein Laufwerk kaputtgeht", "Warns when a drive is failing"]
+source = "https://learn.microsoft.com/en-us/previous-versions/windows-server/it-pro/windows-server-2019/remote/remote-desktop-services/rds-vdi-recommendations-2004"
+
+[[entry]]
+match = '\Microsoft\Windows\DiskFootprint\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Hält Platz auf dem Laufwerk frei", "Keeps space free on the drive"]
+source = "https://learn.microsoft.com/en-us/previous-versions/windows-server/it-pro/windows-server-2019/remote/remote-desktop-services/rds-vdi-recommendations-2004"
+
+[[entry]]
+match = '\Microsoft\Windows\EDP\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Schützt Daten einer Firma auf diesem Gerät", "Protects data of a company on this device"]
+source = "https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/information-protection/windows-information-protection/protect-enterprise-data-using-wip"
+
+[[entry]]
+match = '\Microsoft\Windows\EnterpriseMgmt\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Verwaltung durch eine Firma oder Schule", "Management by a company or school"]
+source = "https://learn.microsoft.com/en-us/windows/client-management/mdm-overview"
+
+[[entry]]
+match = '\Microsoft\Windows\ExploitGuard\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Schutz vor Angriffen über Lücken in Programmen", "Protection from attacks through holes in programs"]
+source = "https://learn.microsoft.com/en-us/defender-endpoint/exploit-protection"
+
+[[entry]]
+match = '\Microsoft\Windows\File Classification Infrastructure\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Ordnet Dateien auf den Servern einer Firma", "Sorts files on the servers of a company"]
+source = "https://learn.microsoft.com/en-us/windows-server/storage/work-folders/work-folders-overview"
+
+[[entry]]
+match = '\Microsoft\Windows\FileHistory\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Sichert Ihre Dateien (Dateiversionsverlauf)", "Backs up your files (File History)"]
+source = "https://support.microsoft.com/en-us/windows/backup-and-restore-with-file-history-7bf065bf-f1ea-0a78-c1cf-7dcf51cc8bfc"
+
+[[entry]]
+match = '\Microsoft\Windows\Flighting\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Schaltet neue Funktionen von Windows ein, oder aus, wenn sie Probleme machen", "Switches new features of Windows on, or off when they cause problems"]
+source = "https://learn.microsoft.com/en-us/windows/deployment/update/safeguard-holds"
+
+[[entry]]
+match = '\Microsoft\Windows\GroupPolicy\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Holt die Regeln einer Firma", "Fetches the rules of a company"]
+source = "https://learn.microsoft.com/en-us/windows/client-management/mdm-overview"
+
+[[entry]]
+match = '\Microsoft\Windows\Hotpatch\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Updates von Windows ohne Neustart", "Updates of Windows without a restart"]
+source = "https://learn.microsoft.com/en-us/windows/deployment/windows-autopatch/manage/windows-autopatch-hotpatch-updates"
+
+[[entry]]
+match = '\Microsoft\Windows\InstallService\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Installiert und aktualisiert Apps aus dem Store", "Installs and updates apps from the store"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\International\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Gleicht Einstellungen für Sprachen ab", "Keeps language settings the same everywhere"]
+source = "https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/add-language-packs-to-windows"
+
+[[entry]]
+match = '\Microsoft\Windows\Kernel\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Wartet den Kern von Windows", "Maintains the core of Windows"]
+source = "https://learn.microsoft.com/en-us/sysinternals/resources/windows-internals"
+
+[[entry]]
+match = '\Microsoft\Windows\LanguageComponentsInstaller\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Installiert Sprachen", "Installs languages"]
+source = "https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/add-language-packs-to-windows"
+
+[[entry]]
+match = '\Microsoft\Windows\License Manager\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Lizenzen von Apps aus dem Store", "Licenses of apps from the store"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\Location\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Zeigt, wenn ein Programm den Standort wissen will", "Shows when a program wants to know the location"]
+source = "https://learn.microsoft.com/en-us/previous-versions/windows-server/it-pro/windows-server-2019/remote/remote-desktop-services/rds-vdi-recommendations-2004"
+
+[[entry]]
+match = '\Microsoft\Windows\MUI\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Entfernt Sprachen, die niemand benutzt", "Removes languages that nobody uses"]
+source = "https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/add-language-packs-to-windows"
+
+[[entry]]
+match = '\Microsoft\Windows\Management\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Einrichtung durch eine Firma oder Schule", "Setup by a company or school"]
+source = "https://learn.microsoft.com/en-us/autopilot/overview"
+
+[[entry]]
+match = '\Microsoft\Windows\MemoryDiagnostic\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Prüft den Arbeitsspeicher nach Abstürzen", "Checks the memory after crashes"]
+source = "https://learn.microsoft.com/en-us/previous-versions/windows-server/it-pro/windows-server-2019/remote/remote-desktop-services/rds-vdi-recommendations-2004"
+
+[[entry]]
+match = '\Microsoft\Windows\Mobile Broadband Accounts\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Mobiles Internet", "Mobile internet"]
+source = "https://learn.microsoft.com/en-us/previous-versions/windows-server/it-pro/windows-server-2019/remote/remote-desktop-services/rds-vdi-recommendations-2004"
+
+[[entry]]
+match = '\Microsoft\Windows\Multimedia\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Klänge von Windows", "Sounds of Windows"]
+source = "https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/windows-audio-architecture"
+
+[[entry]]
+match = '\Microsoft\Windows\NetTrace\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Sammelt Angaben zum Netz, wenn jemand einen Fehler sucht", "Collects details about the network when somebody looks for an error"]
+source = "https://learn.microsoft.com/en-us/windows-server/networking/ncsi/ncsi-overview"
+
+[[entry]]
+match = '\Microsoft\Windows\Network Connectivity Status Indicator\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Erkennt, ob und wie der Computer im Netz ist", "Finds out whether and how the computer is online"]
+source = "https://learn.microsoft.com/en-us/windows-server/networking/ncsi/ncsi-overview"
+
+[[entry]]
+match = '\Microsoft\Windows\NlaSvc\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Erkennt, ob und wie der Computer im Netz ist", "Finds out whether and how the computer is online"]
+source = "https://learn.microsoft.com/en-us/windows-server/networking/ncsi/ncsi-overview"
+
+[[entry]]
+match = '\Microsoft\Windows\WCM\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Erkennt, ob und wie der Computer im Netz ist", "Finds out whether and how the computer is online"]
+source = "https://learn.microsoft.com/en-us/windows-server/networking/ncsi/ncsi-overview"
+
+[[entry]]
+match = '\Microsoft\Windows\Offline Files\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Hält Dateien von Firmenservern auch ohne Netz bereit", "Keeps files of company servers ready without a network"]
+source = "https://learn.microsoft.com/en-us/windows-server/storage/folder-redirection/folder-redirection-rup-overview"
+
+[[entry]]
+match = '\Microsoft\Windows\PCRPF\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Pflegt den Sicherheitschip des Computers (TPM)", "Looks after the security chip of the computer (TPM)"]
+source = "https://learn.microsoft.com/en-us/windows/security/hardware-security/tpm/trusted-platform-module-overview"
+
+[[entry]]
+match = '\Microsoft\Windows\TPM\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Pflegt den Sicherheitschip des Computers (TPM)", "Looks after the security chip of the computer (TPM)"]
+source = "https://learn.microsoft.com/en-us/windows/security/hardware-security/tpm/trusted-platform-module-overview"
+
+[[entry]]
+match = '\Microsoft\Windows\PI\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Hält den Schutz beim Hochfahren aktuell (Secure Boot)", "Keeps the protection of the start up to date (Secure Boot)"]
+source = "https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/windows-secure-boot-key-creation-and-management-guidance"
+
+[[entry]]
+match = '\Microsoft\Windows\SecureBootEncodeUEFI\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Hält den Schutz beim Hochfahren aktuell (Secure Boot)", "Keeps the protection of the start up to date (Secure Boot)"]
+source = "https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/windows-secure-boot-key-creation-and-management-guidance"
+
+[[entry]]
+match = '\Microsoft\Windows\PLA\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Zeichnet die Leistung auf, wenn jemand das einrichtet", "Records the performance when somebody sets it up"]
+source = "https://learn.microsoft.com/en-us/windows/win32/wer/windows-error-reporting"
+
+[[entry]]
+match = '\Microsoft\Windows\PerformanceTrace\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Meldet sich, wenn Windows langsam war", "Speaks up when Windows was slow"]
+source = "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization"
+
+[[entry]]
+match = '\Microsoft\Windows\Plug and Play\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Richtet neue Geräte ein", "Sets up new devices"]
+source = "https://learn.microsoft.com/en-us/windows-hardware/drivers/install/"
+
+[[entry]]
+match = '\Microsoft\Windows\Printing\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Räumt Drucker und Druckaufträge auf, die niemand mehr braucht", "Removes printers and print jobs that nobody needs any more"]
+source = "https://learn.microsoft.com/en-us/windows-hardware/drivers/print/introduction-to-printing"
+
+[[entry]]
+match = '\Microsoft\Windows\PushToInstall\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Installiert Apps, die Sie im Internet ausgesucht haben", "Installs apps you picked on the internet"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\Ras\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["VPN-Verbindungen", "VPN connections"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\ReFsDedupSvc\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Spart Platz, wenn Dateien mehrfach vorkommen", "Saves space when files are there several times"]
+source = "https://learn.microsoft.com/en-us/windows-server/storage/refs/refs-overview"
+
+[[entry]]
+match = '\Microsoft\Windows\RecoveryEnvironment\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Prüft, ob sich Windows im Notfall reparieren lässt", "Checks whether Windows can be repaired in an emergency"]
+source = "https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/windows-recovery-environment--windows-re--technical-reference"
+
+[[entry]]
+match = '\Microsoft\Windows\Registry\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Sichert die Einstellungen von Windows", "Backs up the settings of Windows"]
+source = "https://learn.microsoft.com/en-us/previous-versions/windows-server/it-pro/windows-server-2019/remote/remote-desktop-services/rds-vdi-recommendations-2004"
+
+[[entry]]
+match = '\Microsoft\Windows\RemoteApp and Desktop Connections Update\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Aktualisiert Programme, die auf einem Firmenserver laufen", "Updates programs that run on a company server"]
+source = "https://learn.microsoft.com/en-us/windows-server/remote/remote-desktop-services/remote-desktop-services-overview"
+
+[[entry]]
+match = '\Microsoft\Windows\RemoteAssistance\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Hilfe aus der Ferne", "Help from afar"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\RetailDemo\*'
+os = "windows"
+kind = "task"
+advice = "optional"
+what = ["Vorführmodus für Geschäfte", "Demo mode for shops"]
+why = ["Nötig nur für Ausstellungsstücke im Laden.", "Needed only for display devices in a shop."]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\SMB\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Entfernt eine veraltete, unsichere Art der Dateifreigabe", "Removes an outdated, unsafe way of sharing files"]
+source = "https://learn.microsoft.com/en-us/windows-server/storage/file-server/troubleshoot/smbv1-not-installed-by-default-in-windows"
+
+[[entry]]
+match = '\Microsoft\Windows\Server Manager\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Öffnet den Server-Manager nach dem Anmelden", "Opens the Server Manager after signing in"]
+source = "https://learn.microsoft.com/en-us/windows-server/administration/server-manager/server-manager"
+
+[[entry]]
+match = '\Microsoft\Windows\Servicing\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Wartet die Dateien von Windows", "Maintains the files of Windows"]
+source = "https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/clean-up-the-winsxs-folder"
+
+[[entry]]
+match = '\Microsoft\Windows\SettingSync\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Gleicht Einstellungen mit dem Microsoft-Konto ab", "Syncs settings with the Microsoft account"]
+source = "https://learn.microsoft.com/en-us/windows/configuration/windows-backup/"
+
+[[entry]]
+match = '\Microsoft\Windows\Setup\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Bereitet größere Updates von Windows vor", "Prepares larger updates of Windows"]
+source = "https://learn.microsoft.com/en-us/windows/deployment/update/how-windows-update-works"
+
+[[entry]]
+match = '\Microsoft\Windows\SharedPC\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Räumt Konten auf, wenn sich viele einen Computer teilen", "Removes accounts when many people share a computer"]
+source = "https://learn.microsoft.com/en-us/windows/configuration/shared-pc/shared-devices-concepts"
+
+[[entry]]
+match = '\Microsoft\Windows\Shell\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Gehört zu Suche, Designs und Familienschutz", "Belongs to search, themes and family safety"]
+source = "https://learn.microsoft.com/en-us/previous-versions/windows-server/it-pro/windows-server-2019/remote/remote-desktop-services/rds-vdi-recommendations-2004"
+
+[[entry]]
+match = '\Microsoft\Windows\SoftwareProtectionPlatform\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Aktivierung von Windows", "Activation of Windows"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\SpacePort\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Verwaltet mehrere Laufwerke als eines (Speicherplätze)", "Manages several drives as one (Storage Spaces)"]
+source = "https://learn.microsoft.com/en-us/windows-server/storage/storage-spaces/overview"
+
+[[entry]]
+match = '\Microsoft\Windows\Speech\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Lädt, was die Spracherkennung braucht", "Downloads what speech recognition needs"]
+source = "https://learn.microsoft.com/en-us/previous-versions/windows-server/it-pro/windows-server-2019/remote/remote-desktop-services/rds-vdi-recommendations-2004"
+
+[[entry]]
+match = '\Microsoft\Windows\StateRepository\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Hält die Liste der Apps in Ordnung", "Keeps the list of apps in order"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\Storage Tiers Management\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Verteilt Daten auf schnelle und langsame Laufwerke", "Spreads data over fast and slow drives"]
+source = "https://learn.microsoft.com/en-us/windows-server/storage/storage-spaces/overview"
+
+[[entry]]
+match = '\Microsoft\Windows\Subscription\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Lizenz von Windows über eine Firma", "License of Windows through a company"]
+source = "https://learn.microsoft.com/en-us/windows/deployment/windows-subscription-activation"
+
+[[entry]]
+match = '\Microsoft\Windows\Sustainability\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Holt Updates, wenn gerade viel sauberer Strom da ist", "Fetches updates when there is much clean power"]
+source = "https://learn.microsoft.com/en-us/windows/deployment/update/how-windows-update-works"
+
+[[entry]]
+match = '\Microsoft\Windows\Sysmain\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Lädt oft benutzte Programme vor", "Loads often used programs in advance"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\SystemRestore\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Legt Punkte an, zu denen Windows zurückkehren kann", "Makes points that Windows can go back to"]
+source = "https://learn.microsoft.com/en-us/previous-versions/windows-server/it-pro/windows-server-2019/remote/remote-desktop-services/rds-vdi-recommendations-2004"
+
+[[entry]]
+match = '\Microsoft\Windows\Task Manager\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Öffnet den Task-Manager", "Opens the Task Manager"]
+source = "https://learn.microsoft.com/en-us/sysinternals/resources/windows-internals"
+
+[[entry]]
+match = '\Microsoft\Windows\TaskScheduler\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Regelmäßige Wartung von Windows", "Regular maintenance of Windows"]
+source = "https://learn.microsoft.com/en-us/windows/win32/taskschd/task-idle-conditions"
+
+[[entry]]
+match = '\Microsoft\Windows\TextServicesFramework\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Tastatur und Eingabe", "Keyboard and input"]
+source = "https://learn.microsoft.com/en-us/windows/win32/tsf/text-services-framework"
+
+[[entry]]
+match = '\Microsoft\Windows\Time Synchronization\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Stellt die Uhr", "Sets the clock"]
+source = "https://learn.microsoft.com/en-us/windows-server/networking/windows-time-service/windows-time-service-top"
+
+[[entry]]
+match = '\Microsoft\Windows\Time Zone\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Passt die Zeitzone an", "Adjusts the time zone"]
+source = "https://learn.microsoft.com/en-us/windows-server/networking/windows-time-service/windows-time-service-top"
+
+[[entry]]
+match = '\Microsoft\Windows\UNP\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Zeigt Hinweise zu Updates", "Shows notes about updates"]
+source = "https://learn.microsoft.com/en-us/windows/deployment/update/how-windows-update-works"
+
+[[entry]]
+match = '\Microsoft\Windows\UPnP\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Findet Geräte im eigenen Netz", "Finds devices in your own network"]
+source = "https://learn.microsoft.com/en-us/windows/win32/upnp/universal-plug-and-play-start-page"
+
+[[entry]]
+match = '\Microsoft\Windows\USB\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Meldet Probleme mit USB-Geräten", "Reports problems with USB devices"]
+source = "https://learn.microsoft.com/en-us/windows-hardware/drivers/install/"
+
+[[entry]]
+match = '\Microsoft\Windows\UpdateOrchestrator\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Holt Updates von Windows", "Fetches updates of Windows"]
+source = "https://learn.microsoft.com/en-us/windows/deployment/update/how-windows-update-works"
+
+[[entry]]
+match = '\Microsoft\Windows\User Profile Service\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Lädt Ihre Einstellungen beim Anmelden", "Loads your settings at sign-in"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\WDI\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Findet Ursachen von Problemen", "Finds the causes of problems"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\WOF\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Spart Platz, indem Dateien von Windows gepackt liegen", "Saves space by compressing files of Windows"]
+source = "https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/clean-up-the-winsxs-folder"
+
+[[entry]]
+match = '\Microsoft\Windows\WaaSMedic\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Repariert Updates von Windows, wenn sie hängen", "Repairs updates of Windows when they are stuck"]
+source = "https://learn.microsoft.com/en-us/windows/deployment/update/how-windows-update-works"
+
+[[entry]]
+match = '\Microsoft\Windows\WindowsAI\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Funktionen von Windows mit künstlicher Intelligenz", "Features of Windows with artificial intelligence"]
+source = "https://learn.microsoft.com/en-us/windows/client-management/manage-recall"
+
+[[entry]]
+match = '\Microsoft\Windows\Windows Defender\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Virenschutz von Windows", "Virus protection of Windows"]
+source = "https://support.microsoft.com/windows/windows-security"
+
+[[entry]]
+match = '\Microsoft\Windows\Windows Filtering Platform\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Grundlage der Firewall", "Basis of the firewall"]
+source = "https://learn.microsoft.com/en-us/windows/win32/fwp/windows-filtering-platform-start-page"
+
+[[entry]]
+match = '\Microsoft\Windows\Windows Media Sharing\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Teilt Musik und Videos im eigenen Netz", "Shares music and videos in your own network"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\WindowsColorSystem\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Lädt Farbeinstellungen für Bildschirme", "Loads color settings for screens"]
+source = "https://learn.microsoft.com/en-us/windows/win32/wcs/windows-color-system"
+
+[[entry]]
+match = '\Microsoft\Windows\WindowsUpdate\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Holt Updates von Windows", "Fetches updates of Windows"]
+source = "https://learn.microsoft.com/en-us/windows/deployment/update/how-windows-update-works"
+
+[[entry]]
+match = '\Microsoft\Windows\Wininet\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Hält Seiten aus dem Internet für Programme bereit", "Keeps pages from the internet ready for programs"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\WlanSvc\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["WLAN und mobiles Internet", "Wi-Fi and mobile internet"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\WwanSvc\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["WLAN und mobiles Internet", "Wi-Fi and mobile internet"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\Work Folders\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Gleicht Dateien mit einer Firma ab", "Syncs files with a company"]
+source = "https://learn.microsoft.com/en-us/windows-server/storage/work-folders/work-folders-overview"
+
+[[entry]]
+match = '\Microsoft\Windows\Workplace Join\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Meldet den Computer bei einer Firma oder Schule an", "Registers the computer with a company or school"]
+source = "https://learn.microsoft.com/en-us/entra/identity/devices/overview"
+
+[[entry]]
+match = '\Microsoft\Windows\capabilityaccessmanager\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Verwaltet, welche Apps Kamera, Mikrofon und Standort benutzen dürfen", "Manages which apps may use camera, microphone and location"]
+source = "https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services"
+
+[[entry]]
+match = '\Microsoft\Windows\input\*'
+os = "windows"
+kind = "task"
+advice = "keep"
+what = ["Gleicht Einstellungen von Maus, Stift und Touchpad ab", "Syncs settings of mouse, pen and touchpad"]
+source = "https://learn.microsoft.com/en-us/windows/configuration/windows-backup/"
 
 # Windows: Autostart
 
@@ -3743,7 +5298,7 @@ kind = "process"
 advice = "keep"
 what = ["Der Kern von Windows mit den Treibern", "The core of Windows with its drivers"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/sysinternals/resources/windows-internals"
 
 [[entry]]
 match = "Registry"
@@ -3752,7 +5307,7 @@ kind = "process"
 advice = "keep"
 what = ["Einstellungen von Windows im Arbeitsspeicher", "Settings of Windows in memory"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/sysinternals/resources/windows-internals"
 
 [[entry]]
 match = "Memory Compression"
@@ -3761,7 +5316,7 @@ kind = "process"
 advice = "keep"
 what = ["Zusammengepackter Arbeitsspeicher. Viel davon ist gut, es spart Zugriffe auf das Laufwerk", "Compressed memory. A lot of it is good, it saves access to the drive"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/sysinternals/resources/windows-internals"
 
 [[entry]]
 match = "Secure System"
@@ -3770,7 +5325,7 @@ kind = "process"
 advice = "keep"
 what = ["Geschützter Bereich für Schlüssel und Kennwörter", "Protected area for keys and passwords"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/sysinternals/resources/windows-internals"
 
 [[entry]]
 match = "explorer.exe"
@@ -3788,7 +5343,7 @@ kind = "process"
 advice = "keep"
 what = ["Zeichnet alle Fenster auf den Bildschirm", "Draws all windows on the screen"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/windows/win32/dwm/dwm-overview"
 
 [[entry]]
 match = "csrss.exe"
@@ -3797,7 +5352,7 @@ kind = "process"
 advice = "keep"
 what = ["Grundlage für alle Programme mit Fenstern", "Base for all programs with windows"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/sysinternals/resources/windows-internals"
 
 [[entry]]
 match = "winlogon.exe"
@@ -3806,7 +5361,7 @@ kind = "process"
 advice = "keep"
 what = ["Anmelden und Abmelden", "Signing in and out"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/windows/win32/secauthn/winlogon-and-credential-providers"
 
 [[entry]]
 match = "wininit.exe"
@@ -3815,7 +5370,7 @@ kind = "process"
 advice = "keep"
 what = ["Start von Windows", "Start of Windows"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/sysinternals/resources/windows-internals"
 
 [[entry]]
 match = "services.exe"
@@ -3824,7 +5379,7 @@ kind = "process"
 advice = "keep"
 what = ["Startet und beendet Dienste", "Starts and stops services"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/sysinternals/resources/windows-internals"
 
 [[entry]]
 match = "lsass.exe"
@@ -3833,7 +5388,7 @@ kind = "process"
 advice = "keep"
 what = ["Prüft Kennwörter und Rechte", "Checks passwords and rights"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/windows/security/identity-protection/credential-guard/how-it-works"
 
 [[entry]]
 match = "LsaIso.exe"
@@ -3842,7 +5397,7 @@ kind = "process"
 advice = "keep"
 what = ["Schützt gespeicherte Kennwörter", "Protects saved passwords"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/windows/security/identity-protection/credential-guard/how-it-works"
 
 [[entry]]
 match = "smss.exe"
@@ -3851,7 +5406,7 @@ kind = "process"
 advice = "keep"
 what = ["Start von Windows", "Start of Windows"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/sysinternals/resources/windows-internals"
 
 [[entry]]
 match = "svchost.exe"
@@ -3860,7 +5415,7 @@ kind = "process"
 advice = "keep"
 what = ["Hülle für Dienste von Windows", "Shell for services of Windows"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/windows/application-management/svchost-service-refactoring"
 
 [[entry]]
 match = "fontdrvhost.exe"
@@ -3887,7 +5442,7 @@ kind = "process"
 advice = "keep"
 what = ["Eingabe und Tastatursprachen", "Input and keyboard languages"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/windows/win32/tsf/text-services-framework"
 
 [[entry]]
 match = "taskhostw.exe"
@@ -3923,7 +5478,7 @@ kind = "process"
 advice = "keep"
 what = ["Fenster für Befehlszeilen", "Windows for command lines"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/windows/console/consoles"
 
 [[entry]]
 match = "WmiPrvSE.exe"
@@ -3932,7 +5487,7 @@ kind = "process"
 advice = "keep"
 what = ["Beantwortet Fragen von Programmen zum Computer", "Answers questions of programs about the computer"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/windows/win32/wmisdk/provider-hosting-and-security"
 
 [[entry]]
 match = "audiodg.exe"
@@ -3941,7 +5496,7 @@ kind = "process"
 advice = "keep"
 what = ["Klangeffekte", "Sound effects"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/windows-audio-architecture"
 
 [[entry]]
 match = "SearchHost.exe"
@@ -3950,7 +5505,7 @@ kind = "process"
 advice = "keep"
 what = ["Suche in der Taskleiste", "Search in the taskbar"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/troubleshoot/windows-client/shell-experience/windows-search-performance-issues"
 
 [[entry]]
 match = "SearchIndexer.exe"
@@ -3959,7 +5514,7 @@ kind = "process"
 advice = "keep"
 what = ["Suche", "Search"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/troubleshoot/windows-client/shell-experience/windows-search-performance-issues"
 
 [[entry]]
 match = "StartMenuExperienceHost.exe"
@@ -3995,7 +5550,7 @@ kind = "process"
 advice = "keep"
 what = ["Bildschirmtastatur und Emojis", "On-screen keyboard and emojis"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/windows/win32/tsf/text-services-framework"
 
 [[entry]]
 match = "ApplicationFrameHost.exe"
@@ -4022,7 +5577,7 @@ kind = "process"
 advice = "keep"
 what = ["Prüft Downloads und Programme vor dem ersten Start", "Checks downloads and programs before their first start"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/windows/security/operating-system-security/virus-and-threat-protection/microsoft-defender-smartscreen/"
 
 [[entry]]
 match = "WUDFHost.exe"
@@ -4031,7 +5586,7 @@ kind = "process"
 advice = "keep"
 what = ["Treiber für angeschlossene Geräte", "Drivers for connected devices"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/windows-hardware/drivers/wdf/umdf-driver-host-process"
 
 [[entry]]
 match = "dasHost.exe"
@@ -4049,7 +5604,7 @@ kind = "process"
 advice = "keep"
 what = ["Arbeitsspeicher und Rechenzeit von Linux unter Windows (WSL, Docker)", "Memory and time of Linux on Windows (WSL, Docker)"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/windows/wsl/"
 
 [[entry]]
 match = "vmmem"
@@ -4058,7 +5613,7 @@ kind = "process"
 advice = "keep"
 what = ["Arbeitsspeicher und Rechenzeit eines virtuellen Computers", "Memory and time of a virtual computer"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/virtualization/hyper-v-on-windows/reference/hyper-v-architecture"
 
 [[entry]]
 match = "vmwp.exe"
@@ -4067,7 +5622,7 @@ kind = "process"
 advice = "keep"
 what = ["Virtueller Computer", "Virtual computer"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/virtualization/hyper-v-on-windows/reference/hyper-v-architecture"
 
 [[entry]]
 match = "TrustedInstaller.exe"
@@ -4076,7 +5631,7 @@ kind = "process"
 advice = "keep"
 what = ["Installiert Updates von Windows", "Installs updates of Windows"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/clean-up-the-winsxs-folder"
 
 [[entry]]
 match = "TiWorker.exe"
@@ -4085,7 +5640,7 @@ kind = "process"
 advice = "keep"
 what = ["Installiert Updates von Windows", "Installs updates of Windows"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/clean-up-the-winsxs-folder"
 
 [[entry]]
 match = "CompatTelRunner.exe"
@@ -4094,7 +5649,7 @@ kind = "process"
 advice = "keep"
 what = ["Sammelt Daten für Updates und für Microsoft", "Collects data for updates and for Microsoft"]
 why = ["Gehört zu Windows und lässt sich nicht abschalten.", "Belongs to Windows and cannot be switched off."]
-source = "https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/tasklist"
+source = "https://learn.microsoft.com/en-us/windows/privacy/configure-windows-diagnostic-data-in-your-organization"
 
 # Linux: services and sockets
 
@@ -4123,7 +5678,7 @@ kind = "service"
 advice = "keep"
 what = ["Wacht darüber, was Programme dürfen", "Watches what programs may do"]
 why = ["Schützt den Computer.", "Protects the computer."]
-source = "https://apparmor.net"
+source = "https://github.com/linux-audit/audit-userspace"
 
 [[entry]]
 match = "accounts-daemon.service"
@@ -4237,9 +5792,8 @@ source = "https://gpsd.io"
 match = "cloud-init.service"
 os = "linux"
 kind = "service"
-advice = "optional"
+advice = "keep"
 what = ["Richtet gemietete Server beim Start ein", "Sets up rented servers at the start"]
-why = ["Nötig nur auf gemieteten Servern. Ohne ihn übernimmt der Server Änderungen des Anbieters nicht mehr.", "Needed only on rented servers. Without it the server no longer takes over changes of the provider."]
 source = "https://docs.cloud-init.io"
 
 [[entry]]
@@ -4312,7 +5866,7 @@ kind = "service"
 advice = "optional"
 what = ["Merkt sich, was in Dateien steht, damit die Suche schnell ist", "Remembers what is in files, so searching is fast"]
 why = ["Nötig nur, wenn Sie oft nach Dateien suchen.", "Needed only if you often search for files."]
-source = "https://gnome.pages.gitlab.gnome.org/localsearch/"
+source = "https://community.kde.org/Baloo"
 
 [[entry]]
 match = "unattended-upgrades.service"
@@ -4573,7 +6127,7 @@ kind = "service"
 advice = "keep"
 what = ["Netzwerk", "Network"]
 why = ["Ohne ihn fehlt die Netzwerkverbindung.", "Without it the network connection is missing."]
-source = "https://netplan.io"
+source = "https://gitlab.com/craftyguy/networkd-dispatcher"
 
 [[entry]]
 match = "networking.service"
@@ -4582,7 +6136,7 @@ kind = "service"
 advice = "keep"
 what = ["Netzwerk", "Network"]
 why = ["Ohne ihn fehlt die Netzwerkverbindung.", "Without it the network connection is missing."]
-source = "https://netplan.io"
+source = "https://wiki.debian.org/NetworkConfiguration"
 
 [[entry]]
 match = "netplan*"
@@ -4609,7 +6163,7 @@ kind = "service"
 advice = "keep"
 what = ["WLAN", "Wi-Fi"]
 why = ["Ohne ihn fehlt die Netzwerkverbindung.", "Without it the network connection is missing."]
-source = "https://w1.fi/wpa_supplicant/"
+source = "https://iwd.wiki.kernel.org"
 
 [[entry]]
 match = "dhcpcd*"
@@ -4627,7 +6181,7 @@ kind = "service"
 advice = "keep"
 what = ["Netzwerk", "Network"]
 why = ["Ohne ihn fehlt die Netzwerkverbindung.", "Without it the network connection is missing."]
-source = "https://roy.marples.name/projects/dhcpcd/"
+source = "https://git.kernel.org/pub/scm/network/connman/connman.git"
 
 [[entry]]
 match = "ssh.service"
@@ -4663,7 +6217,7 @@ kind = "service"
 advice = "keep"
 what = ["Firewall", "Firewall"]
 why = ["Schützt den Computer.", "Protects the computer."]
-source = "https://firewalld.org"
+source = "https://launchpad.net/ufw"
 
 [[entry]]
 match = "nftables.service"
@@ -4672,7 +6226,7 @@ kind = "service"
 advice = "keep"
 what = ["Firewall", "Firewall"]
 why = ["Schützt den Computer.", "Protects the computer."]
-source = "https://firewalld.org"
+source = "https://wiki.nftables.org"
 
 [[entry]]
 match = "iptables.service"
@@ -4681,7 +6235,7 @@ kind = "service"
 advice = "keep"
 what = ["Firewall", "Firewall"]
 why = ["Schützt den Computer.", "Protects the computer."]
-source = "https://firewalld.org"
+source = "https://www.netfilter.org/projects/iptables/"
 
 [[entry]]
 match = "ip6tables.service"
@@ -4690,7 +6244,7 @@ kind = "service"
 advice = "keep"
 what = ["Firewall", "Firewall"]
 why = ["Schützt den Computer.", "Protects the computer."]
-source = "https://firewalld.org"
+source = "https://www.netfilter.org/projects/iptables/"
 
 [[entry]]
 match = "apparmor.service"
@@ -4708,7 +6262,7 @@ kind = "service"
 advice = "keep"
 what = ["Wacht darüber, was Programme dürfen", "Watches what programs may do"]
 why = ["Schützt den Computer.", "Protects the computer."]
-source = "https://apparmor.net"
+source = "https://github.com/SELinuxProject/selinux"
 
 [[entry]]
 match = "fail2ban.service"
@@ -4744,7 +6298,7 @@ kind = "service"
 advice = "keep"
 what = ["Anmeldebildschirm", "Sign-in screen"]
 why = ["Ohne ihn kann sich niemand anmelden.", "Without it nobody can sign in."]
-source = "https://wiki.archlinux.org/title/Display_manager"
+source = "https://gitlab.gnome.org/GNOME/gdm"
 
 [[entry]]
 match = "sddm.service"
@@ -4753,7 +6307,7 @@ kind = "service"
 advice = "keep"
 what = ["Anmeldebildschirm", "Sign-in screen"]
 why = ["Ohne ihn kann sich niemand anmelden.", "Without it nobody can sign in."]
-source = "https://wiki.archlinux.org/title/Display_manager"
+source = "https://github.com/sddm/sddm"
 
 [[entry]]
 match = "lightdm.service"
@@ -4762,7 +6316,7 @@ kind = "service"
 advice = "keep"
 what = ["Anmeldebildschirm", "Sign-in screen"]
 why = ["Ohne ihn kann sich niemand anmelden.", "Without it nobody can sign in."]
-source = "https://wiki.archlinux.org/title/Display_manager"
+source = "https://github.com/canonical/lightdm"
 
 [[entry]]
 match = "lxdm.service"
@@ -4780,7 +6334,7 @@ kind = "service"
 advice = "keep"
 what = ["Anmeldebildschirm", "Sign-in screen"]
 why = ["Ohne ihn kann sich niemand anmelden.", "Without it nobody can sign in."]
-source = "https://wiki.archlinux.org/title/Display_manager"
+source = "https://github.com/fairyglade/ly"
 
 [[entry]]
 match = "greetd.service"
@@ -4789,7 +6343,7 @@ kind = "service"
 advice = "keep"
 what = ["Anmeldebildschirm", "Sign-in screen"]
 why = ["Ohne ihn kann sich niemand anmelden.", "Without it nobody can sign in."]
-source = "https://wiki.archlinux.org/title/Display_manager"
+source = "https://sr.ht/~kennylevinsen/greetd/"
 
 [[entry]]
 match = "display-manager.service"
@@ -4879,7 +6433,7 @@ kind = "service"
 advice = "keep"
 what = ["Stellt die Uhr", "Sets the clock"]
 why = ["Mit falscher Uhrzeit scheitern sichere Verbindungen.", "With a wrong time secure connections fail."]
-source = "https://chrony-project.org"
+source = "https://www.ntp.org"
 
 [[entry]]
 match = "ntpsec.service"
@@ -4888,7 +6442,7 @@ kind = "service"
 advice = "keep"
 what = ["Stellt die Uhr", "Sets the clock"]
 why = ["Mit falscher Uhrzeit scheitern sichere Verbindungen.", "With a wrong time secure connections fail."]
-source = "https://chrony-project.org"
+source = "https://docs.ntpsec.org"
 
 [[entry]]
 match = "lvm2-*"
@@ -4906,7 +6460,7 @@ kind = "service"
 advice = "keep"
 what = ["Verbindet und überwacht Laufwerke", "Connects and watches drives"]
 why = ["Ohne ihn können Laufwerke fehlen.", "Without it drives can be missing."]
-source = "https://sourceware.org/lvm2/"
+source = "https://github.com/opensvc/multipath-tools"
 
 [[entry]]
 match = "iscsi*"
@@ -4915,7 +6469,7 @@ kind = "service"
 advice = "keep"
 what = ["Verbindet und überwacht Laufwerke", "Connects and watches drives"]
 why = ["Ohne ihn können Laufwerke fehlen.", "Without it drives can be missing."]
-source = "https://sourceware.org/lvm2/"
+source = "https://github.com/open-iscsi/open-iscsi"
 
 [[entry]]
 match = "mdmonitor*"
@@ -4924,7 +6478,7 @@ kind = "service"
 advice = "keep"
 what = ["Verbindet und überwacht Laufwerke", "Connects and watches drives"]
 why = ["Ohne ihn können Laufwerke fehlen.", "Without it drives can be missing."]
-source = "https://sourceware.org/lvm2/"
+source = "https://github.com/md-raid-utilities/mdadm"
 
 [[entry]]
 match = "qemu-guest-agent.service"
@@ -4942,7 +6496,7 @@ kind = "service"
 advice = "keep"
 what = ["Hilfen für virtuelle Computer", "Helpers for virtual computers"]
 why = ["Verbindet diesen virtuellen Computer mit seinem Host.", "Connects this virtual computer with its host."]
-source = "https://wiki.qemu.org/Features/GuestAgent"
+source = "https://github.com/vmware/open-vm-tools"
 
 [[entry]]
 match = "open-vm-tools.service"
@@ -4951,7 +6505,7 @@ kind = "service"
 advice = "keep"
 what = ["Hilfen für virtuelle Computer", "Helpers for virtual computers"]
 why = ["Verbindet diesen virtuellen Computer mit seinem Host.", "Connects this virtual computer with its host."]
-source = "https://wiki.qemu.org/Features/GuestAgent"
+source = "https://github.com/vmware/open-vm-tools"
 
 [[entry]]
 match = "walinuxagent.service"
@@ -4960,7 +6514,7 @@ kind = "service"
 advice = "keep"
 what = ["Hilfen für virtuelle Computer", "Helpers for virtual computers"]
 why = ["Verbindet diesen virtuellen Computer mit seinem Host.", "Connects this virtual computer with its host."]
-source = "https://wiki.qemu.org/Features/GuestAgent"
+source = "https://github.com/Azure/WALinuxAgent"
 
 [[entry]]
 match = "waagent.service"
@@ -4969,7 +6523,7 @@ kind = "service"
 advice = "keep"
 what = ["Hilfen für virtuelle Computer", "Helpers for virtual computers"]
 why = ["Verbindet diesen virtuellen Computer mit seinem Host.", "Connects this virtual computer with its host."]
-source = "https://wiki.qemu.org/Features/GuestAgent"
+source = "https://github.com/Azure/WALinuxAgent"
 
 [[entry]]
 match = "spice-vdagentd.*"
@@ -4978,7 +6532,7 @@ kind = "service"
 advice = "keep"
 what = ["Hilfen für virtuelle Computer", "Helpers for virtual computers"]
 why = ["Verbindet diesen virtuellen Computer mit seinem Host.", "Connects this virtual computer with its host."]
-source = "https://wiki.qemu.org/Features/GuestAgent"
+source = "https://www.spice-space.org"
 
 [[entry]]
 match = "pipewire*"
@@ -4996,7 +6550,7 @@ kind = "service"
 advice = "keep"
 what = ["Ton und Bildübertragung", "Sound and screen sharing"]
 why = ["Ohne ihn gibt es keinen Ton.", "Without it there is no sound."]
-source = "https://pipewire.org"
+source = "https://pipewire.pages.freedesktop.org/wireplumber/"
 
 [[entry]]
 match = "pulseaudio.*"
@@ -5005,7 +6559,7 @@ kind = "service"
 advice = "keep"
 what = ["Ton und Bildübertragung", "Sound and screen sharing"]
 why = ["Ohne ihn gibt es keinen Ton.", "Without it there is no sound."]
-source = "https://pipewire.org"
+source = "https://www.freedesktop.org/wiki/Software/PulseAudio/"
 
 [[entry]]
 match = "rtkit-daemon.service"
@@ -5038,7 +6592,7 @@ os = "linux"
 kind = "service"
 advice = "keep"
 what = ["Hält den Computer kühl und spart Strom", "Keeps the computer cool and saves power"]
-source = "https://github.com/intel/thermal_daemon"
+source = "https://linrunner.de/tlp/"
 
 [[entry]]
 match = "irqbalance.service"
@@ -5062,7 +6616,7 @@ os = "linux"
 kind = "service"
 advice = "keep"
 what = ["Laufwerke und Akku in der Oberfläche", "Drives and battery in the interface"]
-source = "https://www.freedesktop.org/wiki/Software/udisks/"
+source = "https://upower.freedesktop.org"
 
 [[entry]]
 match = "gnome-keyring-daemon.*"
@@ -5134,7 +6688,7 @@ kind = "service"
 advice = "optional"
 what = ["Sammelt und sendet Fehlerberichte", "Collects and sends error reports"]
 why = ["Nötig nur, wenn Sie Fehler melden möchten.", "Needed only if you want to report errors."]
-source = "https://wiki.ubuntu.com/Apport"
+source = "https://launchpad.net/whoopsie"
 
 [[entry]]
 match = "whoopsie.path"
@@ -5143,7 +6697,7 @@ kind = "service"
 advice = "optional"
 what = ["Sammelt und sendet Fehlerberichte", "Collects and sends error reports"]
 why = ["Nötig nur, wenn Sie Fehler melden möchten.", "Needed only if you want to report errors."]
-source = "https://wiki.ubuntu.com/Apport"
+source = "https://launchpad.net/whoopsie"
 
 [[entry]]
 match = "kerneloops.service"
@@ -5152,7 +6706,7 @@ kind = "service"
 advice = "optional"
 what = ["Sammelt und sendet Fehlerberichte", "Collects and sends error reports"]
 why = ["Nötig nur, wenn Sie Fehler melden möchten.", "Needed only if you want to report errors."]
-source = "https://wiki.ubuntu.com/Apport"
+source = "https://launchpad.net/kerneloops"
 
 [[entry]]
 match = "containerd.service"
@@ -5161,7 +6715,7 @@ kind = "service"
 advice = "optional"
 what = ["Container (Docker)", "Containers (Docker)"]
 why = ["Nötig nur, wenn Sie Docker benutzen.", "Needed only if you use Docker."]
-source = "https://docs.docker.com"
+source = "https://containerd.io"
 
 [[entry]]
 match = "apache2.service"
@@ -5188,7 +6742,7 @@ kind = "service"
 advice = "optional"
 what = ["Webserver", "Web server"]
 why = ["Nötig nur, wenn dieser Computer Webseiten ausliefert.", "Needed only if this computer serves web pages."]
-source = "https://httpd.apache.org"
+source = "https://nginx.org"
 
 [[entry]]
 match = "caddy.service"
@@ -5197,7 +6751,7 @@ kind = "service"
 advice = "optional"
 what = ["Webserver", "Web server"]
 why = ["Nötig nur, wenn dieser Computer Webseiten ausliefert.", "Needed only if this computer serves web pages."]
-source = "https://httpd.apache.org"
+source = "https://caddyserver.com"
 
 [[entry]]
 match = "lighttpd.service"
@@ -5206,7 +6760,7 @@ kind = "service"
 advice = "optional"
 what = ["Webserver", "Web server"]
 why = ["Nötig nur, wenn dieser Computer Webseiten ausliefert.", "Needed only if this computer serves web pages."]
-source = "https://httpd.apache.org"
+source = "https://www.lighttpd.net"
 
 [[entry]]
 match = "mysql.service"
@@ -5215,7 +6769,7 @@ kind = "service"
 advice = "optional"
 what = ["Datenbank", "Database"]
 why = ["Nötig nur, wenn ein Programm auf diesem Computer sie benutzt.", "Needed only if a program on this computer uses it."]
-source = "https://www.postgresql.org"
+source = "https://www.mysql.com"
 
 [[entry]]
 match = "mysqld.service"
@@ -5224,7 +6778,7 @@ kind = "service"
 advice = "optional"
 what = ["Datenbank", "Database"]
 why = ["Nötig nur, wenn ein Programm auf diesem Computer sie benutzt.", "Needed only if a program on this computer uses it."]
-source = "https://www.postgresql.org"
+source = "https://www.mysql.com"
 
 [[entry]]
 match = "mariadb.service"
@@ -5233,7 +6787,7 @@ kind = "service"
 advice = "optional"
 what = ["Datenbank", "Database"]
 why = ["Nötig nur, wenn ein Programm auf diesem Computer sie benutzt.", "Needed only if a program on this computer uses it."]
-source = "https://www.postgresql.org"
+source = "https://mariadb.org"
 
 [[entry]]
 match = "postgresql.service"
@@ -5260,7 +6814,7 @@ kind = "service"
 advice = "optional"
 what = ["Datenbank", "Database"]
 why = ["Nötig nur, wenn ein Programm auf diesem Computer sie benutzt.", "Needed only if a program on this computer uses it."]
-source = "https://www.postgresql.org"
+source = "https://www.mongodb.com/docs/"
 
 [[entry]]
 match = "redis.service"
@@ -5269,7 +6823,7 @@ kind = "service"
 advice = "optional"
 what = ["Datenbank", "Database"]
 why = ["Nötig nur, wenn ein Programm auf diesem Computer sie benutzt.", "Needed only if a program on this computer uses it."]
-source = "https://www.postgresql.org"
+source = "https://redis.io/docs/latest/"
 
 [[entry]]
 match = "redis-server.service"
@@ -5278,7 +6832,7 @@ kind = "service"
 advice = "optional"
 what = ["Datenbank", "Database"]
 why = ["Nötig nur, wenn ein Programm auf diesem Computer sie benutzt.", "Needed only if a program on this computer uses it."]
-source = "https://www.postgresql.org"
+source = "https://redis.io/docs/latest/"
 
 [[entry]]
 match = "valkey.service"
@@ -5287,7 +6841,7 @@ kind = "service"
 advice = "optional"
 what = ["Datenbank", "Database"]
 why = ["Nötig nur, wenn ein Programm auf diesem Computer sie benutzt.", "Needed only if a program on this computer uses it."]
-source = "https://www.postgresql.org"
+source = "https://valkey.io"
 
 [[entry]]
 match = "tailscaled.service"
@@ -5296,7 +6850,7 @@ kind = "service"
 advice = "optional"
 what = ["Verbindung zu einem privaten Netzwerk (VPN)", "Connection to a private network (VPN)"]
 why = ["Nötig nur, wenn Sie dieses Netzwerk benutzen.", "Needed only if you use this network."]
-source = "https://www.wireguard.com"
+source = "https://tailscale.com/kb"
 
 [[entry]]
 match = "openvpn.service"
@@ -5305,7 +6859,7 @@ kind = "service"
 advice = "optional"
 what = ["Verbindung zu einem privaten Netzwerk (VPN)", "Connection to a private network (VPN)"]
 why = ["Nötig nur, wenn Sie dieses Netzwerk benutzen.", "Needed only if you use this network."]
-source = "https://www.wireguard.com"
+source = "https://openvpn.net"
 
 [[entry]]
 match = "openvpn@*"
@@ -5314,15 +6868,14 @@ kind = "service"
 advice = "optional"
 what = ["Verbindung zu einem privaten Netzwerk (VPN)", "Connection to a private network (VPN)"]
 why = ["Nötig nur, wenn Sie dieses Netzwerk benutzen.", "Needed only if you use this network."]
-source = "https://www.wireguard.com"
+source = "https://openvpn.net"
 
 [[entry]]
 match = "wg-quick@*"
 os = "linux"
 kind = "service"
-advice = "optional"
+advice = "keep"
 what = ["Verbindung zu einem privaten Netzwerk (VPN)", "Connection to a private network (VPN)"]
-why = ["Nötig nur, wenn Sie dieses Netzwerk benutzen.", "Needed only if you use this network."]
 source = "https://www.wireguard.com"
 
 [[entry]]
@@ -5341,7 +6894,7 @@ kind = "service"
 advice = "optional"
 what = ["Bedienung aus der Ferne", "Remote control"]
 why = ["Nötig nur, wenn jemand diesen Computer aus der Ferne bedient.", "Needed only if somebody controls this computer from afar."]
-source = "https://www.teamviewer.com"
+source = "https://anydesk.com"
 
 [[entry]]
 match = "rustdesk.service"
@@ -5350,7 +6903,7 @@ kind = "service"
 advice = "optional"
 what = ["Bedienung aus der Ferne", "Remote control"]
 why = ["Nötig nur, wenn jemand diesen Computer aus der Ferne bedient.", "Needed only if somebody controls this computer from afar."]
-source = "https://www.teamviewer.com"
+source = "https://rustdesk.com"
 
 [[entry]]
 match = "xrdp.service"
@@ -5359,7 +6912,7 @@ kind = "service"
 advice = "optional"
 what = ["Bedienung aus der Ferne", "Remote control"]
 why = ["Nötig nur, wenn jemand diesen Computer aus der Ferne bedient.", "Needed only if somebody controls this computer from afar."]
-source = "https://www.teamviewer.com"
+source = "https://www.xrdp.org"
 
 [[entry]]
 match = "x11vnc.service"
@@ -5368,51 +6921,46 @@ kind = "service"
 advice = "optional"
 what = ["Bedienung aus der Ferne", "Remote control"]
 why = ["Nötig nur, wenn jemand diesen Computer aus der Ferne bedient.", "Needed only if somebody controls this computer from afar."]
-source = "https://www.teamviewer.com"
+source = "https://github.com/LibVNC/x11vnc"
 
 [[entry]]
 match = "cloud-init-local.service"
 os = "linux"
 kind = "service"
-advice = "optional"
+advice = "keep"
 what = ["Richtet gemietete Server beim Start ein", "Sets up rented servers at the start"]
-why = ["Nötig nur auf gemieteten Servern. Ohne ihn übernimmt der Server Änderungen des Anbieters nicht mehr.", "Needed only on rented servers. Without it the server no longer takes over changes of the provider."]
 source = "https://docs.cloud-init.io"
 
 [[entry]]
 match = "cloud-init-main.service"
 os = "linux"
 kind = "service"
-advice = "optional"
+advice = "keep"
 what = ["Richtet gemietete Server beim Start ein", "Sets up rented servers at the start"]
-why = ["Nötig nur auf gemieteten Servern. Ohne ihn übernimmt der Server Änderungen des Anbieters nicht mehr.", "Needed only on rented servers. Without it the server no longer takes over changes of the provider."]
 source = "https://docs.cloud-init.io"
 
 [[entry]]
 match = "cloud-init-network.service"
 os = "linux"
 kind = "service"
-advice = "optional"
+advice = "keep"
 what = ["Richtet gemietete Server beim Start ein", "Sets up rented servers at the start"]
-why = ["Nötig nur auf gemieteten Servern. Ohne ihn übernimmt der Server Änderungen des Anbieters nicht mehr.", "Needed only on rented servers. Without it the server no longer takes over changes of the provider."]
 source = "https://docs.cloud-init.io"
 
 [[entry]]
 match = "cloud-config.service"
 os = "linux"
 kind = "service"
-advice = "optional"
+advice = "keep"
 what = ["Richtet gemietete Server beim Start ein", "Sets up rented servers at the start"]
-why = ["Nötig nur auf gemieteten Servern. Ohne ihn übernimmt der Server Änderungen des Anbieters nicht mehr.", "Needed only on rented servers. Without it the server no longer takes over changes of the provider."]
 source = "https://docs.cloud-init.io"
 
 [[entry]]
 match = "cloud-final.service"
 os = "linux"
 kind = "service"
-advice = "optional"
+advice = "keep"
 what = ["Richtet gemietete Server beim Start ein", "Sets up rented servers at the start"]
-why = ["Nötig nur auf gemieteten Servern. Ohne ihn übernimmt der Server Änderungen des Anbieters nicht mehr.", "Needed only on rented servers. Without it the server no longer takes over changes of the provider."]
 source = "https://docs.cloud-init.io"
 
 [[entry]]
@@ -5431,7 +6979,7 @@ kind = "service"
 advice = "optional"
 what = ["Vorlesen und Blindenschrift", "Reading aloud and Braille"]
 why = ["Nötig nur für Menschen, die nicht oder schlecht sehen.", "Needed only for people who cannot see well."]
-source = "https://freebsoft.org/speechd"
+source = "https://brltty.app"
 
 [[entry]]
 match = "pcscd.service"
@@ -5473,9 +7021,8 @@ source = "https://www.samba.org"
 match = "winbind.service"
 os = "linux"
 kind = "service"
-advice = "optional"
+advice = "keep"
 what = ["Gibt Ordner für Windows-Computer frei", "Shares folders with Windows computers"]
-why = ["Nötig nur, wenn andere Computer auf Ordner dieses Computers zugreifen.", "Needed only if other computers use folders of this computer."]
 source = "https://www.samba.org"
 
 [[entry]]
@@ -5485,7 +7032,7 @@ kind = "service"
 advice = "optional"
 what = ["Merkt sich, was in Dateien steht, damit die Suche schnell ist", "Remembers what is in files, so searching is fast"]
 why = ["Nötig nur, wenn Sie oft nach Dateien suchen.", "Needed only if you often search for files."]
-source = "https://gnome.pages.gitlab.gnome.org/localsearch/"
+source = "https://community.kde.org/Baloo"
 
 [[entry]]
 match = "libvirtd.socket"
@@ -5540,6 +7087,262 @@ advice = "keep"
 what = ["Stellt die Uhr", "Sets the clock"]
 why = ["Mit falscher Uhrzeit scheitern sichere Verbindungen.", "With a wrong time secure connections fail."]
 source = "https://www.freedesktop.org/software/systemd/man/latest/systemd-timesyncd.service.html"
+
+[[entry]]
+match = "wicked*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Verbindet den Computer mit dem Netz", "Connects the computer to the network"]
+source = "https://github.com/openSUSE/wicked"
+
+[[entry]]
+match = "zfs*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Bindet Laufwerke ein", "Makes drives available"]
+source = "https://openzfs.github.io/openzfs-docs/"
+
+[[entry]]
+match = "cryptsetup*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Bindet Laufwerke ein", "Makes drives available"]
+source = "https://gitlab.com/cryptsetup/cryptsetup"
+
+[[entry]]
+match = "dm-event.*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Bindet Laufwerke ein", "Makes drives available"]
+source = "https://sourceware.org/lvm2/"
+
+[[entry]]
+match = "autofs.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Bindet Laufwerke ein", "Makes drives available"]
+source = "https://www.kernel.org/doc/html/latest/filesystems/autofs.html"
+
+[[entry]]
+match = "dnsmasq.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Findet die Adressen von Seiten im Netz", "Finds the addresses of sites in the network"]
+source = "https://thekelleys.org.uk/dnsmasq/doc.html"
+
+[[entry]]
+match = "unbound.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Findet die Adressen von Seiten im Netz", "Finds the addresses of sites in the network"]
+source = "https://nlnetlabs.nl/projects/unbound/about/"
+
+[[entry]]
+match = "named.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Findet die Adressen von Seiten im Netz", "Finds the addresses of sites in the network"]
+source = "https://www.isc.org/bind/"
+
+[[entry]]
+match = "bind9.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Findet die Adressen von Seiten im Netz", "Finds the addresses of sites in the network"]
+source = "https://www.isc.org/bind/"
+
+[[entry]]
+match = "dnscrypt-proxy*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Findet die Adressen von Seiten im Netz", "Finds the addresses of sites in the network"]
+source = "https://dnscrypt.info"
+
+[[entry]]
+match = "stubby.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Findet die Adressen von Seiten im Netz", "Finds the addresses of sites in the network"]
+source = "https://github.com/getdnsapi/stubby"
+
+[[entry]]
+match = "pihole-FTL.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Findet die Adressen von Seiten im Netz", "Finds the addresses of sites in the network"]
+source = "https://pi-hole.net"
+
+[[entry]]
+match = "AdGuardHome.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Findet die Adressen von Seiten im Netz", "Finds the addresses of sites in the network"]
+source = "https://github.com/AdguardTeam/AdGuardHome"
+
+[[entry]]
+match = "mullvad*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Geschützte Verbindung ins Netz (VPN)", "Protected connection to the network (VPN)"]
+source = "https://mullvad.net"
+
+[[entry]]
+match = "strongswan*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Geschützte Verbindung ins Netz (VPN)", "Protected connection to the network (VPN)"]
+source = "https://www.strongswan.org"
+
+[[entry]]
+match = "ipsec.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Geschützte Verbindung ins Netz (VPN)", "Protected connection to the network (VPN)"]
+source = "https://www.strongswan.org"
+
+[[entry]]
+match = "usbguard*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Schutz vor fremden USB-Geräten", "Protection from unknown USB devices"]
+source = "https://usbguard.github.io"
+
+[[entry]]
+match = "opensnitch*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Firewall", "Firewall"]
+source = "https://github.com/evilsocket/opensnitch"
+
+[[entry]]
+match = "shorewall*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Firewall", "Firewall"]
+source = "https://shorewall.org"
+
+[[entry]]
+match = "crowdsec*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Schutz vor Angriffen aus dem Netz", "Protection from attacks over the network"]
+source = "https://www.crowdsec.net"
+
+[[entry]]
+match = "dropbear*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Zugang aus der Ferne (SSH)", "Access from afar (SSH)"]
+source = "https://matt.ucc.asn.au/dropbear/dropbear.html"
+
+[[entry]]
+match = "seatd.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Lässt die Oberfläche an Bildschirm und Tastatur", "Lets the desktop use screen and keyboard"]
+source = "https://git.sr.ht/~kennylevinsen/seatd"
+
+[[entry]]
+match = "elogind.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Verwaltet die Anmeldung", "Manages the sign-in"]
+source = "https://github.com/elogind/elogind"
+
+[[entry]]
+match = "nslcd.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Anmeldung mit Konten einer Firma", "Sign-in with accounts of a company"]
+source = "https://github.com/arthurdejong/nss-pam-ldapd"
+
+[[entry]]
+match = "falcon-sensor.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz und Überwachung", "Virus protection and monitoring"]
+source = "https://www.crowdstrike.com"
+
+[[entry]]
+match = "sentinelone.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz und Überwachung", "Virus protection and monitoring"]
+source = "https://www.sentinelone.com"
+
+[[entry]]
+match = "mdatp.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz und Überwachung", "Virus protection and monitoring"]
+source = "https://learn.microsoft.com/en-us/defender-endpoint/microsoft-defender-endpoint-linux"
+
+[[entry]]
+match = "sophos*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz und Überwachung", "Virus protection and monitoring"]
+source = "https://www.sophos.com"
+
+[[entry]]
+match = "sav-protect.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz und Überwachung", "Virus protection and monitoring"]
+source = "https://www.sophos.com"
+
+[[entry]]
+match = "eset*"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz und Überwachung", "Virus protection and monitoring"]
+source = "https://www.eset.com"
+
+[[entry]]
+match = "efs.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz und Überwachung", "Virus protection and monitoring"]
+source = "https://www.eset.com"
+
+[[entry]]
+match = "eea.service"
+os = "linux"
+kind = "service"
+advice = "keep"
+what = ["Virenschutz und Überwachung", "Virus protection and monitoring"]
+source = "https://www.eset.com"
 
 # Linux: Timer
 
@@ -5622,7 +7425,7 @@ kind = "timer"
 advice = "keep"
 what = ["Holt und installiert Updates", "Gets and installs updates"]
 why = ["Ohne ihn fehlen Sicherheitsupdates.", "Without it security updates are missing."]
-source = "https://wiki.debian.org/UnattendedUpgrades"
+source = "https://dnf.readthedocs.io/en/latest/automatic.html"
 
 [[entry]]
 match = "dnf5-automatic*"
@@ -5631,7 +7434,7 @@ kind = "timer"
 advice = "keep"
 what = ["Holt und installiert Updates", "Gets and installs updates"]
 why = ["Ohne ihn fehlen Sicherheitsupdates.", "Without it security updates are missing."]
-source = "https://wiki.debian.org/UnattendedUpgrades"
+source = "https://dnf.readthedocs.io/en/latest/automatic.html"
 
 [[entry]]
 match = "dnf5-makecache.timer"
@@ -5658,7 +7461,7 @@ kind = "timer"
 advice = "keep"
 what = ["Regelmäßige Wartung", "Regular maintenance"]
 why = ["Räumt auf und prüft, braucht kaum Zeit.", "Cleans up and checks, takes hardly any time."]
-source = "https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html"
+source = "https://github.com/logrotate/logrotate"
 
 [[entry]]
 match = "man-db.timer"
@@ -5667,7 +7470,7 @@ kind = "timer"
 advice = "keep"
 what = ["Regelmäßige Wartung", "Regular maintenance"]
 why = ["Räumt auf und prüft, braucht kaum Zeit.", "Cleans up and checks, takes hardly any time."]
-source = "https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html"
+source = "https://gitlab.com/man-db/man-db"
 
 [[entry]]
 match = "dpkg-db-backup.timer"
@@ -5676,7 +7479,7 @@ kind = "timer"
 advice = "keep"
 what = ["Regelmäßige Wartung", "Regular maintenance"]
 why = ["Räumt auf und prüft, braucht kaum Zeit.", "Cleans up and checks, takes hardly any time."]
-source = "https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html"
+source = "https://wiki.debian.org/dpkg"
 
 [[entry]]
 match = "e2scrub_all.timer"
@@ -5685,7 +7488,7 @@ kind = "timer"
 advice = "keep"
 what = ["Regelmäßige Wartung", "Regular maintenance"]
 why = ["Räumt auf und prüft, braucht kaum Zeit.", "Cleans up and checks, takes hardly any time."]
-source = "https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html"
+source = "https://github.com/tytso/e2fsprogs"
 
 [[entry]]
 match = "sysstat-*"
@@ -5694,7 +7497,7 @@ kind = "timer"
 advice = "keep"
 what = ["Regelmäßige Wartung", "Regular maintenance"]
 why = ["Räumt auf und prüft, braucht kaum Zeit.", "Cleans up and checks, takes hardly any time."]
-source = "https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html"
+source = "https://github.com/sysstat/sysstat"
 
 [[entry]]
 match = "shadow.timer"
@@ -5703,7 +7506,7 @@ kind = "timer"
 advice = "keep"
 what = ["Regelmäßige Wartung", "Regular maintenance"]
 why = ["Räumt auf und prüft, braucht kaum Zeit.", "Cleans up and checks, takes hardly any time."]
-source = "https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html"
+source = "https://github.com/shadow-maint/shadow"
 
 [[entry]]
 match = "xfs_scrub_all.timer"
@@ -5712,7 +7515,7 @@ kind = "timer"
 advice = "keep"
 what = ["Regelmäßige Wartung", "Regular maintenance"]
 why = ["Räumt auf und prüft, braucht kaum Zeit.", "Cleans up and checks, takes hardly any time."]
-source = "https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html"
+source = "https://xfs.wiki.kernel.org"
 
 [[entry]]
 match = "btrfs-scrub*"
@@ -5721,7 +7524,7 @@ kind = "timer"
 advice = "keep"
 what = ["Regelmäßige Wartung", "Regular maintenance"]
 why = ["Räumt auf und prüft, braucht kaum Zeit.", "Cleans up and checks, takes hardly any time."]
-source = "https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html"
+source = "https://github.com/kdave/btrfsmaintenance"
 
 [[entry]]
 match = "raid-check.timer"
@@ -5730,7 +7533,7 @@ kind = "timer"
 advice = "keep"
 what = ["Regelmäßige Wartung", "Regular maintenance"]
 why = ["Räumt auf und prüft, braucht kaum Zeit.", "Cleans up and checks, takes hardly any time."]
-source = "https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html"
+source = "https://github.com/md-raid-utilities/mdadm"
 
 [[entry]]
 match = "snapper-*"
@@ -5739,7 +7542,7 @@ kind = "timer"
 advice = "keep"
 what = ["Regelmäßige Wartung", "Regular maintenance"]
 why = ["Räumt auf und prüft, braucht kaum Zeit.", "Cleans up and checks, takes hardly any time."]
-source = "https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html"
+source = "https://github.com/openSUSE/snapper"
 
 [[entry]]
 match = "snapd.snap-repair.timer"
@@ -5748,7 +7551,7 @@ kind = "timer"
 advice = "keep"
 what = ["Regelmäßige Wartung", "Regular maintenance"]
 why = ["Räumt auf und prüft, braucht kaum Zeit.", "Cleans up and checks, takes hardly any time."]
-source = "https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html"
+source = "https://snapcraft.io/docs"
 
 [[entry]]
 match = "unbound-anchor.timer"
@@ -5757,7 +7560,7 @@ kind = "timer"
 advice = "keep"
 what = ["Regelmäßige Wartung", "Regular maintenance"]
 why = ["Räumt auf und prüft, braucht kaum Zeit.", "Cleans up and checks, takes hardly any time."]
-source = "https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html"
+source = "https://nlnetlabs.nl/projects/unbound/about/"
 
 [[entry]]
 match = "archlinux-keyring-wkd-sync.timer"
@@ -5766,7 +7569,7 @@ kind = "timer"
 advice = "keep"
 what = ["Regelmäßige Wartung", "Regular maintenance"]
 why = ["Räumt auf und prüft, braucht kaum Zeit.", "Cleans up and checks, takes hardly any time."]
-source = "https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html"
+source = "https://wiki.archlinux.org/title/Pacman/Package_signing"
 
 [[entry]]
 match = "pamac-*"
@@ -5775,7 +7578,7 @@ kind = "timer"
 advice = "keep"
 what = ["Regelmäßige Wartung", "Regular maintenance"]
 why = ["Räumt auf und prüft, braucht kaum Zeit.", "Cleans up and checks, takes hardly any time."]
-source = "https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html"
+source = "https://github.com/manjaro/pamac"
 
 [[entry]]
 match = "plocate-updatedb.timer"
@@ -5840,7 +7643,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Teil der Oberfläche", "Part of the interface"]
 why = ["Ohne es fehlen Teile der Oberfläche.", "Without it parts of the interface are missing."]
-source = "https://specifications.freedesktop.org/autostart-spec/latest/"
+source = "https://www.gnome.org/"
 
 [[entry]]
 match = "org.gnome.Shell*"
@@ -5849,7 +7652,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Teil der Oberfläche", "Part of the interface"]
 why = ["Ohne es fehlen Teile der Oberfläche.", "Without it parts of the interface are missing."]
-source = "https://specifications.freedesktop.org/autostart-spec/latest/"
+source = "https://www.gnome.org/"
 
 [[entry]]
 match = "gnome-shell-*"
@@ -5858,7 +7661,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Teil der Oberfläche", "Part of the interface"]
 why = ["Ohne es fehlen Teile der Oberfläche.", "Without it parts of the interface are missing."]
-source = "https://specifications.freedesktop.org/autostart-spec/latest/"
+source = "https://www.gnome.org/"
 
 [[entry]]
 match = "gnome-settings-daemon*"
@@ -5867,7 +7670,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Teil der Oberfläche", "Part of the interface"]
 why = ["Ohne es fehlen Teile der Oberfläche.", "Without it parts of the interface are missing."]
-source = "https://specifications.freedesktop.org/autostart-spec/latest/"
+source = "https://www.gnome.org/"
 
 [[entry]]
 match = "gnome-initial-setup-*"
@@ -5876,7 +7679,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Teil der Oberfläche", "Part of the interface"]
 why = ["Ohne es fehlen Teile der Oberfläche.", "Without it parts of the interface are missing."]
-source = "https://specifications.freedesktop.org/autostart-spec/latest/"
+source = "https://www.gnome.org/"
 
 [[entry]]
 match = "org.kde.plasmashell.desktop"
@@ -5885,7 +7688,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Teil der Oberfläche", "Part of the interface"]
 why = ["Ohne es fehlen Teile der Oberfläche.", "Without it parts of the interface are missing."]
-source = "https://specifications.freedesktop.org/autostart-spec/latest/"
+source = "https://kde.org/plasma-desktop/"
 
 [[entry]]
 match = "plasmashell.desktop"
@@ -5894,7 +7697,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Teil der Oberfläche", "Part of the interface"]
 why = ["Ohne es fehlen Teile der Oberfläche.", "Without it parts of the interface are missing."]
-source = "https://specifications.freedesktop.org/autostart-spec/latest/"
+source = "https://kde.org/plasma-desktop/"
 
 [[entry]]
 match = "kaccess.desktop"
@@ -5903,7 +7706,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Teil der Oberfläche", "Part of the interface"]
 why = ["Ohne es fehlen Teile der Oberfläche.", "Without it parts of the interface are missing."]
-source = "https://specifications.freedesktop.org/autostart-spec/latest/"
+source = "https://kde.org/plasma-desktop/"
 
 [[entry]]
 match = "gmenudbusmenuproxy.desktop"
@@ -5912,7 +7715,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Teil der Oberfläche", "Part of the interface"]
 why = ["Ohne es fehlen Teile der Oberfläche.", "Without it parts of the interface are missing."]
-source = "https://specifications.freedesktop.org/autostart-spec/latest/"
+source = "https://kde.org/plasma-desktop/"
 
 [[entry]]
 match = "xembedsniproxy.desktop"
@@ -5921,7 +7724,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Teil der Oberfläche", "Part of the interface"]
 why = ["Ohne es fehlen Teile der Oberfläche.", "Without it parts of the interface are missing."]
-source = "https://specifications.freedesktop.org/autostart-spec/latest/"
+source = "https://kde.org/plasma-desktop/"
 
 [[entry]]
 match = "org.kde.plasma*"
@@ -5930,7 +7733,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Teil der Oberfläche", "Part of the interface"]
 why = ["Ohne es fehlen Teile der Oberfläche.", "Without it parts of the interface are missing."]
-source = "https://specifications.freedesktop.org/autostart-spec/latest/"
+source = "https://kde.org/plasma-desktop/"
 
 [[entry]]
 match = "cinnamon-*"
@@ -5939,7 +7742,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Teil der Oberfläche", "Part of the interface"]
 why = ["Ohne es fehlen Teile der Oberfläche.", "Without it parts of the interface are missing."]
-source = "https://specifications.freedesktop.org/autostart-spec/latest/"
+source = "https://github.com/linuxmint/cinnamon"
 
 [[entry]]
 match = "mate-settings-daemon.desktop"
@@ -5948,7 +7751,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Teil der Oberfläche", "Part of the interface"]
 why = ["Ohne es fehlen Teile der Oberfläche.", "Without it parts of the interface are missing."]
-source = "https://specifications.freedesktop.org/autostart-spec/latest/"
+source = "https://mate-desktop.org"
 
 [[entry]]
 match = "xfsettingsd.desktop"
@@ -5957,7 +7760,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Teil der Oberfläche", "Part of the interface"]
 why = ["Ohne es fehlen Teile der Oberfläche.", "Without it parts of the interface are missing."]
-source = "https://specifications.freedesktop.org/autostart-spec/latest/"
+source = "https://www.xfce.org"
 
 [[entry]]
 match = "xfce4-*"
@@ -5966,7 +7769,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Teil der Oberfläche", "Part of the interface"]
 why = ["Ohne es fehlen Teile der Oberfläche.", "Without it parts of the interface are missing."]
-source = "https://specifications.freedesktop.org/autostart-spec/latest/"
+source = "https://www.xfce.org"
 
 [[entry]]
 match = "lxqt-*"
@@ -5975,7 +7778,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Teil der Oberfläche", "Part of the interface"]
 why = ["Ohne es fehlen Teile der Oberfläche.", "Without it parts of the interface are missing."]
-source = "https://specifications.freedesktop.org/autostart-spec/latest/"
+source = "https://lxqt-project.org"
 
 [[entry]]
 match = "xdg-user-dirs*"
@@ -5984,7 +7787,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Teil der Oberfläche", "Part of the interface"]
 why = ["Ohne es fehlen Teile der Oberfläche.", "Without it parts of the interface are missing."]
-source = "https://specifications.freedesktop.org/autostart-spec/latest/"
+source = "https://www.freedesktop.org/wiki/Software/xdg-user-dirs/"
 
 [[entry]]
 match = "ibus*"
@@ -5993,7 +7796,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Teil der Oberfläche", "Part of the interface"]
 why = ["Ohne es fehlen Teile der Oberfläche.", "Without it parts of the interface are missing."]
-source = "https://specifications.freedesktop.org/autostart-spec/latest/"
+source = "https://github.com/ibus/ibus"
 
 [[entry]]
 match = "im-launch.desktop"
@@ -6011,7 +7814,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Teil der Oberfläche", "Part of the interface"]
 why = ["Ohne es fehlen Teile der Oberfläche.", "Without it parts of the interface are missing."]
-source = "https://specifications.freedesktop.org/autostart-spec/latest/"
+source = "https://fcitx-im.org"
 
 [[entry]]
 match = "polkit-*"
@@ -6056,7 +7859,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Bewahrt Kennwörter und Schlüssel auf", "Keeps passwords and keys"]
 why = ["Ohne es fragen Programme immer wieder nach dem Kennwort.", "Without it programs ask for the password again and again."]
-source = "https://wiki.gnome.org/Projects/GnomeKeyring"
+source = "https://invent.kde.org/frameworks/kwallet"
 
 [[entry]]
 match = "pulseaudio.desktop"
@@ -6065,7 +7868,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Ton", "Sound"]
 why = ["Ohne es gibt es keinen Ton.", "Without it there is no sound."]
-source = "https://pipewire.org"
+source = "https://www.freedesktop.org/wiki/Software/PulseAudio/"
 
 [[entry]]
 match = "pipewire*"
@@ -6092,7 +7895,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Bedienungshilfen", "Accessibility"]
 why = ["Vorlesen und andere Hilfen brauchen es.", "Reading aloud and other helpers need it."]
-source = "https://gitlab.gnome.org/GNOME/at-spi2-core"
+source = "https://orca.gnome.org"
 
 [[entry]]
 match = "spice-vdagent.desktop"
@@ -6110,7 +7913,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Hilfen für virtuelle Computer", "Helpers for virtual computers"]
 why = ["Verbindet diesen virtuellen Computer mit seinem Host.", "Connects this virtual computer with its host."]
-source = "https://www.spice-space.org"
+source = "https://github.com/vmware/open-vm-tools"
 
 [[entry]]
 match = "vboxclient.desktop"
@@ -6119,7 +7922,7 @@ kind = "autostart"
 advice = "keep"
 what = ["Hilfen für virtuelle Computer", "Helpers for virtual computers"]
 why = ["Verbindet diesen virtuellen Computer mit seinem Host.", "Connects this virtual computer with its host."]
-source = "https://www.spice-space.org"
+source = "https://www.virtualbox.org/manual/"
 
 [[entry]]
 match = "snap-userd-autostart.desktop"
@@ -6155,7 +7958,7 @@ kind = "autostart"
 advice = "optional"
 what = ["Merkt sich, was in Dateien steht, damit die Suche schnell ist", "Remembers what is in files, so searching is fast"]
 why = ["Nötig nur, wenn Sie oft nach Dateien suchen.", "Needed only if you often search for files."]
-source = "https://gnome.pages.gitlab.gnome.org/localsearch/"
+source = "https://community.kde.org/Baloo"
 
 [[entry]]
 match = "org.gnome.Evolution-alarm-notify.desktop"
@@ -6182,7 +7985,7 @@ kind = "autostart"
 advice = "optional"
 what = ["Weist auf Updates hin", "Tells about updates"]
 why = ["Nötig nur für diese Hinweise. Ohne es müssen Sie selbst nach Updates sehen.", "Needed only for these notices. Without it you have to look for updates yourself."]
-source = "https://apps.kde.org/discover/"
+source = "https://launchpad.net/update-notifier"
 
 [[entry]]
 match = "org.kde.discover.notifier.desktop"
@@ -6200,7 +8003,7 @@ kind = "autostart"
 advice = "optional"
 what = ["Weist auf Updates hin", "Tells about updates"]
 why = ["Nötig nur für diese Hinweise. Ohne es müssen Sie selbst nach Updates sehen.", "Needed only for these notices. Without it you have to look for updates yourself."]
-source = "https://apps.kde.org/discover/"
+source = "https://apps.gnome.org/Software/"
 
 [[entry]]
 match = "org.gnome.Software*"
@@ -6209,7 +8012,7 @@ kind = "autostart"
 advice = "optional"
 what = ["Weist auf Updates hin", "Tells about updates"]
 why = ["Nötig nur für diese Hinweise. Ohne es müssen Sie selbst nach Updates sehen.", "Needed only for these notices. Without it you have to look for updates yourself."]
-source = "https://apps.kde.org/discover/"
+source = "https://apps.gnome.org/Software/"
 
 [[entry]]
 match = "mintupdate.desktop"
@@ -6218,7 +8021,7 @@ kind = "autostart"
 advice = "optional"
 what = ["Weist auf Updates hin", "Tells about updates"]
 why = ["Nötig nur für diese Hinweise. Ohne es müssen Sie selbst nach Updates sehen.", "Needed only for these notices. Without it you have to look for updates yourself."]
-source = "https://apps.kde.org/discover/"
+source = "https://github.com/linuxmint/mintupdate"
 
 [[entry]]
 match = "pamac-tray*"
@@ -6227,7 +8030,7 @@ kind = "autostart"
 advice = "optional"
 what = ["Weist auf Updates hin", "Tells about updates"]
 why = ["Nötig nur für diese Hinweise. Ohne es müssen Sie selbst nach Updates sehen.", "Needed only for these notices. Without it you have to look for updates yourself."]
-source = "https://apps.kde.org/discover/"
+source = "https://github.com/manjaro/pamac"
 
 [[entry]]
 match = "ubuntu-advantage-notification.desktop"

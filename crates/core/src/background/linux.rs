@@ -2,29 +2,47 @@
 //! uses comes from its cgroup, so helpers count and nothing counts twice. Processes are only listed on their own when
 //! none of these started them.
 
+#[path = "makers.rs"]
+mod makers;
+
 use super::rules;
 use super::{Advice, Item, Kind, not_by_itself, of_the_system, plain_list};
 use crate::context::Context;
 use crate::finding::Change;
 use crate::run::{self, Limits};
 use crate::text::{Text, t};
+use makers::Makers;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::io::{ErrorKind, Read};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How long the list waits for the packages to name their makers, from its start on
+const PATIENCE: Duration = Duration::from_millis(350);
+/// Where packages put their units. Those of a user lie beside them.
+const UNITS: &[&str] =
+    &["/usr/lib/systemd/system", "/usr/lib/systemd/user", "/lib/systemd/system", "/lib/systemd/user"];
 
 pub(super) fn list(cx: &Context, found: &(dyn Fn(Item) + Sync)) {
+    let until = Instant::now() + PATIENCE;
+    let processes = processes();
+    let folders = UNITS.iter().map(PathBuf::from).chain(autostart_folders(cx));
+    let files = folders.flat_map(|folder| {
+        let names = cx.listing(&folder);
+        names.iter().filter(|entry| !entry.is_dir).map(|entry| folder.join(&entry.name)).collect::<Vec<_>>()
+    });
+    let programs = processes.iter().filter_map(|process| process.path.clone());
+    let makers = &Makers::of_files(files.chain(programs).collect::<HashSet<_>>().into_iter(), until);
     thread::scope(|scope| {
         scope.spawn(|| cron(found));
-        let system = scope.spawn(|| units(false, found));
-        let user = scope.spawn(|| units(true, found));
-        let processes = processes();
+        let system = scope.spawn(|| units(false, makers, found));
+        let user = scope.spawn(|| units(true, makers, found));
         let mut taken = HashSet::new();
-        autostart(cx, &processes, &mut taken, found);
+        autostart(cx, &processes, makers, &mut taken, found);
         openrc(cx, &processes, &mut taken, found);
         runit(cx, &processes, &mut taken, found);
         let groups: Vec<String> =
@@ -41,7 +59,10 @@ pub(super) fn list(cx: &Context, found: &(dyn Fn(Item) + Sync)) {
             let first = group[0];
             let name = first.path.as_deref().and_then(Path::file_name).map(|name| name.to_string_lossy());
             let name = name.as_deref().unwrap_or(&first.name);
-            let mut item = Item::new(Kind::Process, &key, Text::same(name)).known(rules::find(Kind::Process, &[name]));
+            let sure = || first.path.as_deref().is_some_and(is_of_system);
+            let mut item = Item::new(Kind::Process, &key, Text::same(name));
+            item = item.known(rules::find(Kind::Process, &[name]), sure);
+            item.publisher = first.path.as_deref().and_then(|path| makers.of(path));
             item.path = first.path.clone();
             item.program = Some(name.to_lowercase());
             item.running = true;
@@ -53,6 +74,15 @@ pub(super) fn list(cx: &Context, found: &(dyn Fn(Item) + Sync)) {
             found(item);
         }
     });
+}
+
+/// Is this in a folder where only the system and its packages write? What a user can put anywhere proves nothing by its
+/// name.
+fn is_of_system(path: &Path) -> bool {
+    let folders = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/run/systemd"];
+    folders.iter().any(|folder| path.starts_with(folder))
+        && !path.starts_with("/usr/local")
+        && !path.components().any(|part| part == Component::ParentDir)
 }
 
 /// The change behind an ID, without looking whether it is allowed.
@@ -86,10 +116,42 @@ fn systemctl(user: bool, args: &[&str]) -> Option<String> {
 type Shown<'a> = HashMap<&'a str, &'a str>;
 
 const PROPERTIES: &str = "--property=Id,Names,Description,LoadState,ActiveState,SubState,UnitFileState,ControlGroup,\
-                          RequiredBy,RequisiteOf,BoundBy,ExecStart";
+                          RequiredBy,RequisiteOf,BoundBy,ExecStart,Before,WantedBy,FragmentPath,DropInPaths";
+
+/// What starts before one of these brings up drives, the network or the start itself.
+const FOUNDATION: &[&str] = &[
+    "sysinit.target",
+    "local-fs-pre.target",
+    "local-fs.target",
+    "remote-fs-pre.target",
+    "remote-fs.target",
+    "cryptsetup-pre.target",
+    "cryptsetup.target",
+    "zfs-import.target",
+    "zfs-volumes.target",
+    "zfs.target",
+    "network-pre.target",
+    "network.target",
+    "network-online.target",
+    "nss-lookup.target",
+    "nss-user-lookup.target",
+];
+
+/// Needed, but off: switching these on only helps. Anything else may be off for a reason. An SSH server lets others in,
+/// a second program for the network fights with the first.
+const ONLY_HELPS: &[&str] = &[
+    "fstrim.timer",
+    "apt-daily.timer",
+    "apt-daily-upgrade.timer",
+    "unattended-upgrades.service",
+    "dnf-makecache.timer",
+    "dnf5-makecache.timer",
+    "fwupd-refresh.timer",
+    "logrotate.timer",
+];
 
 /// Reports the units of one manager and gives back the cgroups of those that run.
-fn units(user: bool, found: &(dyn Fn(Item) + Sync)) -> Vec<String> {
+fn units(user: bool, makers: &Makers, found: &(dyn Fn(Item) + Sync)) -> Vec<String> {
     #[derive(Deserialize)]
     struct File {
         unit_file: String,
@@ -103,7 +165,8 @@ fn units(user: bool, found: &(dyn Fn(Item) + Sync)) -> Vec<String> {
     args.extend(switchable.map(|file| file.unit_file.as_str()).filter(|name| !name.contains("@.")));
     let Some(text) = systemctl(user, &args) else { return Vec::new() };
     let mut groups = Vec::new();
-    for (item, group) in items_of(&text, user) {
+    for (mut item, file, group) in items_of(&text, user) {
+        item.publisher = makers.of(&file);
         let Some(group) = group else {
             found(item);
             continue;
@@ -114,8 +177,8 @@ fn units(user: bool, found: &(dyn Fn(Item) + Sync)) -> Vec<String> {
     groups
 }
 
-/// Reads the answer of `systemctl show`: the entries worth showing, with the cgroup of those that run.
-fn items_of(text: &str, user: bool) -> Vec<(Item, Option<String>)> {
+/// Reads the answer of `systemctl show`: the entries worth showing, each with its file and the cgroup when it runs.
+fn items_of(text: &str, user: bool) -> Vec<(Item, PathBuf, Option<String>)> {
     // Blocks of `Key=value`, an empty line between them. Units named twice come twice.
     let shown = text.split("\n\n").map(|block| block.lines().filter_map(|l| l.split_once('=')).collect::<Shown>());
     let units: BTreeMap<&str, Shown> = shown.filter_map(|unit| Some((*unit.get("Id")?, unit))).collect();
@@ -140,21 +203,49 @@ fn items_of(text: &str, user: bool) -> Vec<(Item, Option<String>)> {
         let names: Vec<&str> = [*id].into_iter().chain(names.split_whitespace()).collect();
         let kind = if id.ends_with(".timer") { Kind::Task } else { Kind::Service };
         let scope = if user { "user" } else { "system" };
-        let mut item = Item::new(kind, &format!("{scope}:{id}"), Text::same(*id)).known(rules::find(kind, &names));
-        let description = field(unit, "Description");
-        if item.what.is_none() && !description.is_empty() && description != *id {
-            item.what = Some(Text::same(description));
-        }
         // ExecStart={ path=/usr/sbin/cron ; argv[]=/usr/sbin/cron -f ; … }
         let start = field(unit, "ExecStart");
-        item.path = start.split_once("path=").and_then(|(_, rest)| rest.split_once(" ;")).map(|(path, _)| path.into());
+        let program = start.split_once("path=").and_then(|(_, rest)| rest.split_once(" ;")).map(|(path, _)| path);
+        let file = field(unit, "FragmentPath");
+        // Only administrators change units of the system. Those of a user may come from anywhere, also in parts.
+        let drop_ins = field(unit, "DropInPaths");
+        let sure = || {
+            let mut parts = drop_ins.split_whitespace().chain(program).chain([file.as_str()]);
+            !user || parts.all(|part| is_of_system(Path::new(part)))
+        };
+        let description = Some(field(unit, "Description")).filter(|text| !text.is_empty());
+        let title = Text::same(description.as_deref().unwrap_or(id));
+        let rule = rules::find(kind, &names);
+        let mut item = Item::new(kind, &format!("{scope}:{id}"), title).known(rule, sure);
+        // The description is for people, the name is what one finds with other tools.
+        let named = |what: &str| if what.is_empty() { format!("systemd: {id}") } else { format!("{what} ({id})") };
+        let what = item.what.take().unwrap_or_default();
+        item.what = Some(t(&named(&what.de), &named(&what.en)));
+        item.path = program.map(PathBuf::from);
         item.program = id.split(['.', '@']).next().map(str::to_lowercase);
         item.on = !matches!(state.as_str(), "disabled" | "transient" | "");
         item.running = runs(unit);
         item.admin = !user;
         if item.advice == Advice::Keep && state == "disabled" {
-            // Switching on what protects or maintains the computer is always fine.
             item.locked = None;
+            if !ONLY_HELPS.contains(id) {
+                (item.advice, item.why) = (Advice::Unknown, None);
+                item.locked = Some(t(
+                    "Ist auf diesem Computer aus, vielleicht mit Absicht. Deshalb schaltet The Cleaner es nicht ein.",
+                    "Is off on this computer, maybe on purpose. So The Cleaner does not switch it on.",
+                ));
+            }
+        }
+        let early = ["Before", "WantedBy", "RequiredBy"]
+            .iter()
+            .any(|when| field(unit, when).split_whitespace().any(|target| FOUNDATION.contains(&target)));
+        if rule.is_none() && !user && early {
+            item.advice = Advice::Keep;
+            item.locked = Some(t(
+                "Startet vor dem Netz oder den Laufwerken. Ohne ihn ist der Computer nach dem Neustart vielleicht \
+                 nicht mehr erreichbar.",
+                "Starts before the network or the drives. Without it the computer may be out of reach after the restart.",
+            ));
         }
         let needed: Vec<String> =
             ["RequiredBy", "RequisiteOf", "BoundBy"].iter().map(|name| field(unit, name)).collect();
@@ -168,7 +259,7 @@ fn items_of(text: &str, user: bool) -> Vec<(Item, Option<String>)> {
             item.locked = lock(&state, item.on, &needed_by);
         }
         let group = Some(field(unit, "ControlGroup")).filter(|group| item.running && group.len() > 1);
-        out.push((item, group));
+        out.push((item, PathBuf::from(file), group));
     }
     out
 }
@@ -292,27 +383,44 @@ fn autostart_folders(cx: &Context) -> Vec<PathBuf> {
     folders.filter(|folder| folder.starts_with('/')).map(|folder| Path::new(folder).join("autostart")).collect()
 }
 
-fn autostart(cx: &Context, processes: &[Process], taken: &mut HashSet<u32>, found: &dyn Fn(Item)) {
-    let desktop = cx.var("XDG_CURRENT_DESKTOP");
+/// A file that says what to start. `None` when it is no plain file, so nothing waits for a pipe, or far too large.
+fn read_entry(file: &Path) -> Option<Vec<u8>> {
+    const MOST: u64 = 1 << 20;
+    fs::metadata(file).ok().filter(|meta| meta.is_file() && meta.len() <= MOST)?;
+    let mut data = Vec::new();
+    fs::File::open(file).ok()?.take(MOST).read_to_end(&mut data).ok()?;
+    Some(data)
+}
+
+/// The file of the same name in the folders of the system
+fn system_entry(cx: &Context, name: &str) -> Option<String> {
+    let mut folders = autostart_folders(cx).into_iter().skip(1);
+    folders.find_map(|folder| String::from_utf8(read_entry(&folder.join(name))?).ok())
+}
+
+fn autostart(cx: &Context, processes: &[Process], makers: &Makers, taken: &mut HashSet<u32>, found: &dyn Fn(Item)) {
     let mut seen = HashSet::new();
     for folder in autostart_folders(cx) {
         for entry in cx.listing(&folder).iter() {
             let Some(name) = entry.name.to_str().filter(|name| name.ends_with(".desktop")) else { continue };
+            let file = folder.join(name);
+            let Some(data) = read_entry(&file) else { continue };
             if !seen.insert(name.to_owned()) {
                 continue;
             }
-            let file = folder.join(name);
-            let Ok(text) = fs::read_to_string(&file) else { continue };
-            let Some(mut item) = autostart_item(cx, name, &text, desktop.as_deref()) else { continue };
+            let Some(mut item) = autostart_file(cx, &folder, name, &data) else { continue };
             // The desktops name the cgroup after the file: app-NAME@autostart.service, app-gnome-NAME-123.scope
             let stem = name.trim_end_matches(".desktop").replace('-', r"\x2d");
             let marks = [format!("/app-{stem}@autostart."), format!("/app-gnome-{stem}-")];
             let real = item.path.as_deref().and_then(|path| fs::canonicalize(path).ok());
+            // Many programs run in a shell or in Python, so that file tells nothing.
+            let real = real.filter(|path| !is_host(path));
             let own = processes.iter().filter(|process| {
                 marks.iter().any(|mark| process.cgroup.contains(mark.as_str()))
                     || (real.is_some() && process.path == real)
             });
             claim(&mut item, own, taken);
+            item.publisher = makers.of(&file);
             if fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_symlink()) && item.locked.is_none() {
                 item.locked = Some(t(
                     "Ist nur eine Verknüpfung auf eine andere Datei, die bleibt unberührt.",
@@ -324,15 +432,50 @@ fn autostart(cx: &Context, processes: &[Process], taken: &mut HashSet<u32>, foun
     }
 }
 
+fn is_host(program: &Path) -> bool {
+    let hosts = [
+        "bash", "bwrap", "dash", "env", "flatpak", "gjs", "java", "node", "perl", "python", "ruby", "sh", "snap", "zsh",
+    ];
+    let name = program.file_name().unwrap_or_default().to_string_lossy();
+    // python3.12, perl5.38
+    hosts.contains(&name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.'))
+}
+
+/// The entry for one file. A file of the user may only say that the one of the system is off, then that one tells the
+/// rest.
+fn autostart_file(cx: &Context, folder: &Path, name: &str, data: &[u8]) -> Option<Item> {
+    let desktop = cx.var("XDG_CURRENT_DESKTOP");
+    let text = String::from_utf8_lossy(data);
+    let of_system = is_of_system(folder);
+    let exec = |text: &str| field(&main_group(text), "Exec").map(str::to_owned);
+    let below = if of_system { None } else { system_entry(cx, name) };
+    let mask = exec(&text).is_none();
+    let text = if mask { below.clone()? } else { text.into_owned() };
+    let sure = of_system || below.is_some_and(|below| exec(&below) == exec(&text));
+    let mut item = autostart_item(cx, name, &text, desktop.as_deref(), sure)?;
+    item.on &= !mask;
+    if item.advice == Advice::Keep && !item.on {
+        item.locked = None;
+    }
+    if str::from_utf8(data).is_err() {
+        item.locked = Some(t(
+            "Die Datei enthält ungültige Zeichen, die beim Umschalten verloren gingen.",
+            "The file has invalid characters, which would be lost by switching it.",
+        ));
+    }
+    Some(item)
+}
+
+/// A value from the lines of [`main_group`]
+fn field<'a>(entry: &[&'a str], key: &str) -> Option<&'a str> {
+    let pair = entry.iter().find_map(|line| line.split_once('=').filter(|(k, _)| k.trim() == key));
+    pair.map(|(_, value)| value.trim())
+}
+
 /// `None` for a file that says nothing, is for another desktop, or whose program is not installed.
-fn autostart_item(cx: &Context, name: &str, text: &str, desktop: Option<&str>) -> Option<Item> {
+fn autostart_item(cx: &Context, name: &str, text: &str, desktop: Option<&str>, sure: bool) -> Option<Item> {
     let entry = main_group(text);
-    let field = |key: &str| {
-        entry
-            .iter()
-            .find_map(|line| line.split_once('=').filter(|(k, _)| k.trim() == key))
-            .map(|(_, value)| value.trim())
-    };
+    let field = |key: &str| field(&entry, key);
     let is = |key: &str, word: &str| field(key).is_some_and(|value| value.eq_ignore_ascii_case(word));
     let lists = |key: &str| {
         let here = desktop?;
@@ -354,7 +497,8 @@ fn autostart_item(cx: &Context, name: &str, text: &str, desktop: Option<&str>) -
     let title = field("Name").unwrap_or(stem);
     let title = t(field("Name[de]").unwrap_or(title), title);
     let file_name = program.rsplit('/').next().unwrap_or(program);
-    let mut item = Item::new(Kind::Autostart, name, title).known(rules::find(Kind::Autostart, &[name, file_name]));
+    let rule = rules::find(Kind::Autostart, &[name, file_name]);
+    let mut item = Item::new(Kind::Autostart, name, title).known(rule, || sure);
     if item.what.is_none()
         && let Some(comment) = field("Comment").filter(|comment| !comment.is_empty())
     {
@@ -394,7 +538,9 @@ fn autostart_change(cx: &Context, name: &str, on: bool) -> Option<Change> {
         Err(e) if e.kind() == ErrorKind::NotFound => None,
         Err(_) => return None,
     };
-    let text = before.clone().or_else(|| folders.iter().find_map(|f| fs::read_to_string(f.join(name)).ok()))?;
+    // A file that only says "off" is no template for switching on.
+    let own = before.clone().filter(|text| field(&main_group(text), "Exec").is_some());
+    let text = own.or_else(|| system_entry(cx, name))?;
     let after = with_state(&text, on)?;
     Some(Change::WriteText { path, before, after })
 }
@@ -496,7 +642,7 @@ fn jobs(text: &str, times: usize, skip: usize) -> Vec<(String, String)> {
 /// A service of OpenRC or runit. It is shown with what is known about the unit of the same name.
 fn plain_service(system: &str, name: &str, tool: &str) -> Item {
     let rule = rules::find(Kind::Service, &[&format!("{name}.service")]);
-    let mut item = Item::new(Kind::Service, &format!("{system}:{name}"), Text::same(name)).known(rule);
+    let mut item = Item::new(Kind::Service, &format!("{system}:{name}"), Text::same(name)).known(rule, || true);
     item.program = Some(name.to_lowercase());
     item.admin = true;
     item.locked.get_or_insert_with(|| {
@@ -569,14 +715,19 @@ mod tests {
     #[test]
     fn units_are_read_and_locked_with_a_reason() {
         let items = items_of(SHOWN, false);
-        let names: Vec<&str> = items.iter().map(|(item, _)| item.title.en.as_str()).collect();
+        let names: Vec<&str> = items.iter().filter_map(|(item, ..)| item.id.rsplit(':').next()).collect();
         assert_eq!(names, ["base.service", "cups.service", "fstrim.timer", "helper.service", "quiet.service"]);
-        let one = |name: &str| items.iter().find(|(item, _)| item.title.en == name).unwrap();
+        let one = |name: &str| {
+            let (item, _, group) = items.iter().find(|(item, ..)| item.id.ends_with(&format!(":{name}"))).unwrap();
+            (item, group)
+        };
 
         let (cups, group) = one("cups.service");
         assert_eq!(cups.id, "background:service:system:cups.service");
         assert!(cups.on && cups.running && cups.admin && cups.locked.is_none());
         assert_eq!(cups.path.as_deref(), Some(Path::new("/usr/sbin/cupsd")));
+        assert_eq!(cups.title.en, "CUPS Scheduler");
+        assert!(cups.what.as_ref().unwrap().en.ends_with("(cups.service)"));
         assert_eq!(group.as_deref(), Some("/system.slice/cups.service"));
         let (base, group) = one("base.service");
         assert!(base.on && !base.running && group.is_none(), "it did its work and is gone");
@@ -587,6 +738,63 @@ mod tests {
         let (timer, _) = one("fstrim.timer");
         assert!(timer.kind == Kind::Task && !timer.running && timer.locked.is_some());
         assert_eq!(change(&cups.id, false), Some(Change::Unit { name: "cups.service".into(), user: false, on: false }));
+    }
+
+    fn unit(id: &str, more: &str) -> String {
+        format!("Id={id}\nLoadState=loaded\nActiveState=inactive\nSubState=dead\n{more}\n\n")
+    }
+
+    #[test]
+    fn what_brings_up_the_computer_is_not_offered() {
+        let on = |id: &str, more: &str| unit(id, &format!("UnitFileState=enabled\n{more}"));
+        let text = [
+            on("netz-x.service", "Before=network.target shutdown.target"),
+            on("daten-x.service", "WantedBy=zfs.target"),
+            on("app-x.service", "Before=shutdown.target\nWantedBy=multi-user.target"),
+            on("wicked.service", ""),
+            on("zfs-mount.service", ""),
+            unit("ssh.service", "UnitFileState=disabled"),
+            unit("fstrim.timer", "UnitFileState=disabled"),
+        ]
+        .concat();
+        let items = items_of(&text, false);
+        let one = |id: &str| &items.iter().find(|(item, ..)| item.id.ends_with(&format!(":{id}"))).unwrap().0;
+        for id in ["netz-x.service", "daten-x.service", "wicked.service", "zfs-mount.service"] {
+            assert!(one(id).advice == Advice::Keep && one(id).locked.is_some(), "{id}");
+        }
+        assert!(one("app-x.service").advice == Advice::Unknown && one("app-x.service").locked.is_none());
+        assert!(one("ssh.service").locked.is_some(), "one click must not let others in");
+        assert!(one("fstrim.timer").locked.is_none());
+    }
+
+    #[test]
+    fn a_unit_of_the_user_is_not_protected_by_its_name() {
+        let on = |id: &str, file: &str, program: &str, more: &str| {
+            unit(id, &format!("UnitFileState=enabled\nFragmentPath={file}\nExecStart={{ path={program} ; x }}\n{more}"))
+        };
+        let home = "/home/x/.config/systemd/user";
+        let text = [
+            on("pipewire.service", "/usr/lib/systemd/user/pipewire.service", "/usr/bin/pipewire", ""),
+            on("pipewire-x.service", &format!("{home}/pipewire-x.service"), "/usr/bin/x", ""),
+            on("pipewire-y.service", "/usr/lib/systemd/user/pipewire-y.service", "/tmp/y", ""),
+            on("pipewire-z.service", "/usr/lib/systemd/user/z", "/usr/bin/z", &format!("DropInPaths={home}/z.conf")),
+        ]
+        .concat();
+        let kept = items_of(&text, true).into_iter().filter(|(item, ..)| item.locked.is_some());
+        let kept: Vec<String> = kept.map(|(item, ..)| item.id).collect();
+        assert_eq!(kept, ["background:service:user:pipewire.service"]);
+        assert!(!is_of_system(Path::new("/usr/../home/x")) && !is_of_system(Path::new("/usrx")));
+    }
+
+    #[test]
+    fn a_pipe_does_not_stop_the_list() {
+        let folder = tempfile::tempdir().unwrap();
+        let pipe = folder.path().join("x.desktop");
+        let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        // SAFETY: `name` ends with zero and lives during the call.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert_eq!(read_entry(&pipe), None);
+        assert_eq!(read_entry(Path::new("/dev/zero")), None);
     }
 
     #[test]
@@ -607,18 +815,33 @@ mod tests {
             &[("XDG_CONFIG_HOME", home.to_str().unwrap()), ("XDG_CONFIG_DIRS", system.to_str().unwrap())],
             &[],
         );
-        let item = autostart_item(&cx, "tool.desktop", text, Some("ubuntu:GNOME")).unwrap();
+        let item = autostart_item(&cx, "tool.desktop", text, Some("ubuntu:GNOME"), true).unwrap();
         assert!(item.on && item.title.de == "Werkzeug" && item.path.as_deref() == Some(Path::new("/bin/sh")));
-        assert!(autostart_item(&cx, "tool.desktop", text, Some("KDE")).is_none(), "for another desktop");
+        assert!(autostart_item(&cx, "tool.desktop", text, Some("KDE"), true).is_none(), "for another desktop");
 
         let Some(Change::WriteText { path, before: None, after }) = autostart_change(&cx, "tool.desktop", false) else {
             panic!("no change");
         };
         assert_eq!(path, home.join("autostart/tool.desktop"));
         assert!(after.starts_with("[Desktop Entry]\nHidden=true\nName=Tool\n") && after.ends_with("Hidden=other\n"));
-        assert!(!autostart_item(&cx, "tool.desktop", &after, None).unwrap().on);
+        assert!(!autostart_item(&cx, "tool.desktop", &after, None, true).unwrap().on);
         let again = with_state(&after, true).unwrap();
-        assert!(!again.contains("Hidden=true") && autostart_item(&cx, "tool.desktop", &again, None).unwrap().on);
+        assert!(!again.contains("Hidden=true") && autostart_item(&cx, "tool.desktop", &again, None, true).unwrap().on);
+
+        // Only a mask: shown as off with what the system says, and switching on starts from there.
+        let own = home.join("autostart");
+        let mut mask = name.tempfile_in(&own).unwrap();
+        mask.write_all(b"[Desktop Entry]\nHidden=true\n").unwrap();
+        let shown = autostart_file(&cx, &own, "tool.desktop", b"[Desktop Entry]\nHidden=true\n").unwrap();
+        assert!(!shown.on && shown.locked.is_none() && shown.title.de == "Werkzeug");
+        let Some(Change::WriteText { before: Some(_), after, .. }) = autostart_change(&cx, "tool.desktop", true) else {
+            panic!("no change");
+        };
+        assert!(after.contains("Exec=/bin/sh") && !after.contains("Hidden=true"));
+        // Latin-1
+        let odd =
+            autostart_file(&cx, &own, "odd.desktop", b"[Desktop Entry]\nName=Gr\xF6\xDFe\nExec=/bin/sh\n").unwrap();
+        assert!(odd.on && odd.locked.is_some());
         assert_eq!(autostart_change(&cx, "../tool.desktop", false), None);
         assert_eq!(with_state("nothing", false), None);
     }

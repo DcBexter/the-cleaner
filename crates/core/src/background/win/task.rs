@@ -2,10 +2,12 @@
 
 use super::super::rules;
 use super::autostart::is_host;
-use super::key::{resolved, wide};
+use super::key::wide;
+use super::owner::Owner;
 use super::process::Usage;
-use super::{Com, Parts, program_of};
+use super::{Com, Parts, program_of, unsure};
 use crate::background::{Advice, Item, Kind, of_the_system};
+use crate::context::is_elevated;
 use crate::text::Text;
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -125,44 +127,55 @@ fn item(
 ) -> Result<Item> {
     // SAFETY: `task` is a task of the scheduler, valid during the calls.
     let (path, on, state) = unsafe { (task.Path()?.to_string(), task.Enabled()?.as_bool(), task.State()?) };
+    // SAFETY: as above.
+    let rights = unsafe { task.GetSecurityDescriptor(RIGHTS) }.map(|rights| rights.to_string()).unwrap_or_default();
+    let admin = !token.is_some_and(|token| token.may_write(&rights));
+    let closed = is_closed(&rights, admin || is_elevated());
+    let in_windows = path.get(..OF_WINDOWS.len()).is_some_and(|start| start.eq_ignore_ascii_case(OF_WINDOWS));
     let name = path.rsplit('\\').next().unwrap_or(&path);
     let rule = rules::find(Kind::Task, &[&path, name]);
-    let mut item = Item::new(Kind::Task, &path, Text::same(tidy(name))).known(rule);
-    item.on = on;
+
+    // What a part of Windows runs is of no use to anybody here, and asking for it takes the longest.
+    let plain = in_windows && closed && rule.is_some();
+    let read = if plain { None } else { about(task).ok() };
+    // Without a program it calls a part of Windows directly.
+    let direct = matches!(read, Some((_, None)));
+    let (description, program) = read.unwrap_or_default();
+    let file = program.and_then(|line| program_of(&line, parts));
+    let about = file.as_deref().map(|file| parts.files.about(file)).unwrap_or_default();
+    let host = file.as_deref().is_some_and(is_host);
+    let windows = file.as_deref().map_or(Some(direct), |file| parts.of_windows(file, &about));
+    // Windows leaves some of its own tasks open to changes. Then what it runs has to be from Windows as well.
+    let sure = closed || (is_closed(&rights, true) && windows == Some(true) && !host);
+
+    let mut item = Item::new(Kind::Task, &path, Text::same(title(&path))).known(rule, || sure);
+    (item.on, item.admin) = (on, admin);
     item.running = state == TASK_STATE_RUNNING;
     if item.running {
         let usage = usage.wait().get(&path).copied().unwrap_or_default();
         (item.cpu, item.memory) = (usage.cpu, usage.memory);
     }
-    if rule.is_none() && path.starts_with(OF_WINDOWS) {
-        item.publisher = Some("Microsoft Corporation".to_owned());
-        item.advice = Advice::Keep;
-        item.locked = Some(of_the_system());
-        item.admin = true;
-        // What it runs is of no use to anybody here, and asking for it takes the longest.
-        return Ok(item);
-    }
-    let (description, program) = about(task).unwrap_or_default();
-    item.path = program.and_then(|line| program_of(&line, parts));
-    let company = item.path.as_deref().and_then(|file| parts.files.about(file).company);
     // Windows keeps some tasks beside its own folder.
-    let windows = path.starts_with(r"\Microsoft\")
-        && item.path.as_deref().is_some_and(|file| parts.of_windows(file, company.as_deref()));
-    if rule.is_none() && windows {
+    if rule.is_none() && sure && path.starts_with(r"\Microsoft\") && windows != Some(false) {
         item.advice = Advice::Keep;
-        item.locked = Some(of_the_system());
+        item.locked = Some(if windows.is_none() { unsure() } else { of_the_system() });
     }
-    item.publisher = company.filter(|_| !item.path.as_deref().is_some_and(is_host));
+    item.publisher = if plain { Some("Microsoft Corporation".to_owned()) } else { about.company.filter(|_| !host) };
+    item.path = file;
     if item.what.is_none() {
         // Some descriptions are kept in a file of Windows: $(@%SystemRoot%\x.dll,-100)
         let text = description.trim();
         let kept = text.strip_prefix("$(").and_then(|text| text.strip_suffix(')'));
-        item.what = kept.map_or(Some(text.to_owned()), resolved).filter(|text| !text.is_empty()).map(Text::same);
+        let text = kept.map_or(Some(text.to_owned()), |kept| parts.resolved(kept));
+        item.what = text.filter(|text| !text.is_empty()).map(Text::same);
     }
-    // SAFETY: as above.
-    let rights = unsafe { task.GetSecurityDescriptor(RIGHTS) };
-    item.admin = !rights.is_ok_and(|rights| token.is_some_and(|token| token.may_write(&rights.to_string())));
     Ok(item)
+}
+
+/// Some folders of Windows are open to everybody, and a name says nothing. Who made the task does, and whether others may
+/// change it. `locked`: this user may not.
+fn is_closed(rights: &str, locked: bool) -> bool {
+    locked && Owner::of_rights(rights) != Owner::Other
 }
 
 /// Description, and the first program it starts.
@@ -187,6 +200,17 @@ fn about(task: &IRegisteredTask) -> Result<(String, Option<String>)> {
             }
         }
         Ok((description.to_string(), None))
+    }
+}
+
+/// The name of the task. Those of Windows are often called `Backup` or `Device`, so their folder stands in front.
+fn title(path: &str) -> String {
+    let mut parts = path.rsplit('\\');
+    let name = tidy(parts.next().unwrap_or(path));
+    let folder = parts.next().filter(|_| path.starts_with(OF_WINDOWS));
+    match folder {
+        Some(folder) if !name.to_lowercase().contains(&folder.to_lowercase()) => format!("{folder}: {name}"),
+        _ => name.to_owned(),
     }
 }
 
@@ -267,6 +291,9 @@ mod tests {
         assert_eq!(tidy("App Reporting Task-S-1-5-21-1-2-3-1001"), "App Reporting Task");
         assert_eq!(tidy("{0A1B2C3D-0000}"), "{0A1B2C3D-0000}");
         assert_eq!(tidy("Backup"), "Backup");
+        assert_eq!(title(r"\Maker\Update{0A1B2C3D-0000}"), "Update");
+        assert_eq!(title(r"\Microsoft\Windows\CloudRestore\Backup"), "CloudRestore: Backup");
+        assert_eq!(title(r"\Microsoft\Windows\BitLocker\BitLocker Encrypt All Drives"), "BitLocker Encrypt All Drives");
     }
 
     #[test]
@@ -275,5 +302,10 @@ mod tests {
         assert!(token.may_write("O:SYG:SYD:(A;;FA;;;WD)"), "everyone");
         assert!(!token.may_write("O:SYG:SYD:(A;;FA;;;SY)(A;;FR;;;WD)"), "only the system");
         assert!(!token.may_write("nonsense"));
+
+        let made_by_a_user = "O:S-1-5-21-1-2-3-1001G:BAD:(A;;FA;;;BA)";
+        assert!(!is_closed(made_by_a_user, true), "whatever it is called and wherever it lies");
+        assert!(is_closed("O:BAG:SYD:(A;;FR;;;WD)", true) && !is_closed("O:BAG:SYD:(A;;FA;;;WD)", false));
+        assert!(!is_closed("", true), "nothing known");
     }
 }

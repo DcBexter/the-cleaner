@@ -2,7 +2,7 @@
 //! manager keeps it. Asking the manager for every single one would take ten times as long.
 
 use super::super::rules::{self, Rule};
-use super::key::{Key, resolved};
+use super::key::Key;
 use super::{Parts, program_of};
 use crate::background::{Advice, Item, Kind, of_the_system, plain_list};
 use crate::text::{Text, t};
@@ -20,6 +20,8 @@ pub(super) const SERVICES: &str = r"HKLM\SYSTEM\CurrentControlSet\Services";
 /// the template it is made from can be switched for good.
 const COPY: u32 = 0x80;
 const AUTO: u32 = 2;
+/// Starts when somebody asks for it
+const MANUAL: u32 = 3;
 const DISABLED: u32 = 4;
 
 pub(super) struct Service {
@@ -147,17 +149,18 @@ pub(super) fn needed_by<'a>(service: &Service, all: &'a [Service]) -> Vec<&'a st
         .collect()
 }
 
-/// `neighbours`: how many other services share its process.
+/// `neighbours`: how many other services share its process. `resolved` reads a text that Windows keeps elsewhere.
 pub(super) fn item(
     service: &Service,
     company: Option<String>,
     needed_by: &[&str],
     neighbours: usize,
     windows: bool,
+    resolved: impl Fn(&str) -> Option<String>,
 ) -> Item {
     let rule = rules::find(Kind::Service, &[&service.name]);
     let title = if service.title.is_empty() { &service.name } else { &service.title };
-    let mut item = Item::new(Kind::Service, &service.name, Text::same(title)).known(rule);
+    let mut item = Item::new(Kind::Service, &service.name, Text::same(title)).known(rule, || true);
     item.publisher = company;
     item.path = service.file.clone();
     item.on = service.on();
@@ -166,16 +169,23 @@ pub(super) fn item(
     if item.what.is_none() {
         item.what = service.description.as_deref().and_then(resolved).map(Text::same);
     }
+    if service.start == MANUAL {
+        add(
+            &mut item,
+            "Startet nur, wenn Windows oder ein Programm ihn braucht.",
+            "Starts only when Windows or a program needs it.",
+        );
+    }
     if neighbours > 0 {
-        let what = item.what.get_or_insert_default();
         let (de, en) = if neighbours == 1 {
             ("einem anderen Dienst".to_owned(), "one other service".to_owned())
         } else {
             (format!("{neighbours} anderen Diensten"), format!("{neighbours} other services"))
         };
-        *what = t(
-            &format!("{} Teilt sich einen Prozess mit {de}, der Verbrauch gilt für alle zusammen.", sentence(&what.de)),
-            &format!("{} Shares a process with {en}, the use counts for all of them.", sentence(&what.en)),
+        add(
+            &mut item,
+            &format!("Teilt sich einen Prozess mit {de}, der Verbrauch gilt für alle zusammen."),
+            &format!("Shares a process with {en}, the use counts for all of them."),
         );
     }
     if item.locked.is_none() {
@@ -187,9 +197,15 @@ pub(super) fn item(
     item
 }
 
-fn sentence(text: &str) -> String {
-    let text = text.trim();
-    if text.is_empty() || text.ends_with(['.', '!', '?']) { text.to_owned() } else { format!("{text}.") }
+/// Puts another sentence behind what the entry is.
+fn add(item: &mut Item, de: &str, en: &str) {
+    let what = item.what.get_or_insert_default();
+    let both = |text: &str, more: &str| {
+        let text = text.trim();
+        let dot = if text.is_empty() || text.ends_with(['.', '!', '?']) { "" } else { "." };
+        format!("{text}{dot} {more}").trim_start().to_owned()
+    };
+    *what = t(&both(&what.de, de), &both(&what.en, en));
 }
 
 /// Why it cannot be switched, beyond what the list knows.
@@ -207,6 +223,13 @@ fn lock(service: &Service, rule: Option<&Rule>, needed_by: &[&str], windows: boo
         return Some(t(
             "Ist in Windows ganz abgeschaltet. The Cleaner schaltet nicht ein, was jemand anderes gesperrt hat.",
             "Is disabled in Windows. The Cleaner does not switch on what somebody else has blocked.",
+        ));
+    }
+    // Switching it on would only make it start always.
+    if service.start == MANUAL && rule.is_some_and(|rule| rule.advice == Advice::Off) {
+        return Some(t(
+            "Startet schon nicht mehr von selbst, mehr ist nicht nötig.",
+            "Does not start by itself any more, there is nothing left to do.",
         ));
     }
     if service.on() && !needed_by.is_empty() {
@@ -239,12 +262,37 @@ mod tests {
         }
     }
 
+    fn same(text: &str) -> Option<String> {
+        Some(text.to_owned())
+    }
+
+    #[test]
+    fn a_service_that_starts_on_demand_says_so() {
+        let mut service = service("X", MANUAL, &[]);
+        service.description = Some("Does things".into());
+        let shown = item(&service, None, &[], 0, false, same);
+        assert!(!shown.on && shown.locked.is_none());
+        assert_eq!(shown.what.unwrap().en, "Does things. Starts only when Windows or a program needs it.");
+        assert!(
+            crate::background::switch(&item(&service, None, &[], 0, false, same), true)
+                .unwrap()
+                .what
+                .en
+                .contains("every start")
+        );
+        // Nobody needs it, so nobody is offered to let it start always.
+        service.name = "RpcLocator".into();
+        assert!(item(&service, None, &[], 0, false, same).locked.is_some());
+        service.start = AUTO;
+        assert!(item(&service, None, &[], 0, false, same).locked.is_none());
+    }
+
     #[test]
     fn what_something_running_needs_stays() {
         let all = [service("Base", AUTO, &[]), service("Top", AUTO, &["BASE"]), service("Idle", 3, &["Base", "Top"])];
         assert_eq!(needed_by(&all[0], &all), ["Top title"], "Idle neither runs nor starts by itself");
         assert!(needed_by(&all[1], &all).is_empty());
-        let locked = |service: &Service| item(service, None, &needed_by(service, &all), 0, false).locked;
+        let locked = |service: &Service| item(service, None, &needed_by(service, &all), 0, false, same).locked;
         assert!(locked(&all[0]).unwrap().en.contains("Top title"));
         assert_eq!(locked(&all[1]), None);
     }
@@ -252,17 +300,19 @@ mod tests {
     #[test]
     fn protected_disabled_and_unknown_services_of_windows_are_locked() {
         let plain = service("SomethingNew", AUTO, &[]);
-        assert_eq!(item(&plain, None, &[], 0, false).locked, None);
-        let ours = item(&plain, None, &[], 0, true);
+        assert_eq!(item(&plain, None, &[], 0, false, same).locked, None);
+        let ours = item(&plain, None, &[], 0, true, same);
         assert!(ours.locked.is_some() && ours.advice == Advice::Keep);
-        assert!(item(&Service { protected: true, ..service("X", AUTO, &[]) }, None, &[], 0, false).locked.is_some());
-        assert!(item(&service("X", DISABLED, &[]), None, &[], 0, false).locked.is_some());
-        assert!(item(&service("Dhcp", AUTO, &[]), None, &[], 0, true).locked.is_some());
+        assert!(
+            item(&Service { protected: true, ..service("X", AUTO, &[]) }, None, &[], 0, false, same).locked.is_some()
+        );
+        assert!(item(&service("X", DISABLED, &[]), None, &[], 0, false, same).locked.is_some());
+        assert!(item(&service("Dhcp", AUTO, &[]), None, &[], 0, true, same).locked.is_some());
     }
 
     #[test]
     fn a_shared_process_says_so() {
-        let what = item(&service("X", AUTO, &[]), None, &[], 2, false).what.unwrap();
+        let what = item(&service("X", AUTO, &[]), None, &[], 2, false, same).what.unwrap();
         assert!(what.de.contains("2 anderen Diensten") && what.en.contains("2 other services"));
     }
 }

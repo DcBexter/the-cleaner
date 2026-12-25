@@ -93,9 +93,19 @@ impl Item {
         }
     }
 
-    /// Takes over what the list says. What it wants to keep is locked.
-    fn known(mut self, rule: Option<&Rule>) -> Self {
+    /// Takes over what the list says. What it wants to keep is locked, but only when `is_sure` that this is really what
+    /// it is called: otherwise malware would only need the right name to stay.
+    fn known(mut self, rule: Option<&Rule>, is_sure: impl FnOnce() -> bool) -> Self {
         let Some(rule) = rule else { return self };
+        if rule.advice == Advice::Keep && !is_sure() {
+            self.why = Some(t(
+                "Heißt wie ein bekanntes Programm, das besser an bleibt. Hier könnte sich aber jedes Programm so \
+                 nennen, deshalb lässt sich nicht sagen, ob es echt ist.",
+                "Is called like a known program that should stay on. But here any program could take this name, so it \
+                 cannot be told whether it is the real one.",
+            ));
+            return self;
+        }
         self.advice = rule.advice;
         self.what = Some(rule.what.clone());
         self.why = rule.why.clone();
@@ -149,7 +159,9 @@ pub fn switch(item: &Item, on: bool) -> Option<Finding> {
     }
     let changes = if item.id.starts_with(DEMO) { Vec::new() } else { vec![system::change(&item.id, on)?] };
     let what = match (item.kind, on) {
-        (_, true) => t("Startet wieder von selbst", "Starts by itself again"),
+        (Kind::Autostart, true) => t("Startet dann bei jedem Anmelden", "Then starts at every sign-in"),
+        (Kind::Task, true) => t("Startet dann nach Zeitplan", "Then starts on schedule"),
+        (_, true) => t("Startet dann bei jedem Hochfahren", "Then starts with every start of the computer"),
         (Kind::Autostart, _) => t("Startet nicht mehr beim Anmelden", "No longer starts at sign-in"),
         (Kind::Task, _) => t("Startet nicht mehr nach Zeitplan", "No longer starts on schedule"),
         _ => t("Startet nicht mehr mit dem Computer", "No longer starts with the computer"),
@@ -203,6 +215,9 @@ mod tests {
             assert!(switch(item, item.on).is_none(), "{id} is already so");
             assert_eq!(switch(item, !item.on).is_some(), item.locked.is_none(), "{id}: offered or not");
         }
+        let of_windows = |item: &&Item| item.id.starts_with(r"background:task:\Microsoft\Windows\");
+        let explained = items.iter().filter(of_windows).filter(|item| item.what.is_some()).count();
+        assert!(explained * 10 >= items.iter().filter(of_windows).count() * 8, "tasks of Windows without a word");
         // This test itself uses memory. On Linux it may run inside of a service, then it counts there.
         let own = std::env::current_exe().unwrap();
         let own =

@@ -2,24 +2,22 @@
 //! them (`StartupApproved`, `State`), the entries themselves are never touched.
 
 use super::super::rules;
-use super::key::{Key, resolved, wide};
-use super::process::{Processes, is_below};
-use super::{Parts, program_of};
+use super::key::{Key, Value, packaged, wide};
+use super::process::{Helpers, Processes, is_below};
+use super::{Parts, known_folder, program_of};
 use crate::background::{Item, Kind};
 use crate::finding::{Change, RegData};
 use crate::sweep::registry;
 use crate::text::{Text, t};
 use std::path::{Path, PathBuf};
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile, STGM_READ};
-use windows::Win32::UI::Shell::{
-    FOLDERID_CommonStartup, FOLDERID_Startup, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink,
-};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ};
+use windows::Win32::UI::Shell::{FOLDERID_CommonStartup, FOLDERID_Startup, IShellLinkW, ShellLink};
 use windows::core::{GUID, Interface, PCWSTR};
 
 const CURRENT: &str = r"Microsoft\Windows\CurrentVersion";
 const APPS: &str = r"HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel";
 
-/// Programs that only run something else. Which of them belongs to an entry cannot be told from the file.
+/// Programs that only run something else. Which of them belongs to an entry, only its arguments tell.
 const HOSTS: &[&str] = &[
     "cmd.exe",
     "conhost.exe",
@@ -49,6 +47,8 @@ pub(super) struct Entry {
     folder: Option<PathBuf>,
     /// Update.exe of Squirrel starts another program from a folder next to it.
     starts: Option<String>,
+    /// What stands behind the program
+    arguments: String,
     on: bool,
     locked: Option<Text>,
 }
@@ -61,16 +61,22 @@ pub(super) fn all(parts: &Parts) -> Vec<Entry> {
         let approved = Key::open(&approved_key(hive, place));
         let values = |name: &str| {
             let key = Key::open(&format!(r"{hive}\{view}\{CURRENT}\{name}"));
-            key.into_iter().flat_map(|key| {
-                let names = key.value_names();
-                names.into_iter().filter_map(move |name| key.text(&name).map(|line| (name, line)))
-            })
+            key.into_iter().flat_map(|key| key.values())
         };
-        for (name, line) in values("Run") {
+        for Value { name, exact, text: line } in values("Run") {
             let on = is_approved(approved.as_ref(), &name);
-            out.push(Entry::of_line(format!("{}:{place}:{name}", hive.to_lowercase()), name, &line, on, parts));
+            let mut entry = Entry::of_line(format!("{}:{place}:{name}", hive.to_lowercase()), name, &line, on, parts);
+            entry.locked = (!exact).then(|| {
+                t(
+                    "Der Name ist kein gültiger Text, so verstecken sich manchmal Schadprogramme. Umschalten geht deshalb \
+                     nicht, prüfen Sie das Programm mit einem Virenscanner.",
+                    "The name is no valid text, malware sometimes hides like this. So it cannot be switched, check the program \
+                     with a virus scanner.",
+                )
+            });
+            out.push(entry);
         }
-        for (name, line) in values("RunOnce") {
+        for Value { name, text: line, .. } in values("RunOnce") {
             // `!` in front only says when Windows deletes the entry.
             let title = name.trim_start_matches(['!', '*']).to_owned();
             let key = format!("once:{}:{place}:{name}", hive.to_lowercase());
@@ -92,9 +98,28 @@ pub(super) fn all(parts: &Parts) -> Vec<Entry> {
 
 impl Entry {
     fn of_line(key: String, name: String, line: &str, on: bool, parts: &Parts) -> Self {
+        let line = &parts.expand(line);
+        let file = program_of(line, parts);
+        let arguments = file.as_deref().map(|file| arguments(line, file).to_owned()).unwrap_or_default();
         let mut words = line.split_whitespace().skip_while(|word| !word.eq_ignore_ascii_case("--processStart"));
         let starts = words.nth(1).map(|name| name.trim_matches('"').to_owned());
-        Self { key, name, title: None, file: program_of(line, parts), folder: None, starts, on, locked: None }
+        Self { key, name, title: None, file, folder: None, starts, arguments, on, locked: None }
+    }
+
+    /// A tool such as `cmd.exe` is there for what it starts, wherever that lies.
+    pub(super) fn helpers(&self) -> Helpers {
+        if self.file.as_deref().is_some_and(is_host) { Helpers::All } else { Helpers::SameFolder }
+    }
+
+    /// Anybody can name an entry or a file after a program that has to stay. Only what lies in a folder for programs
+    /// and was put there by an administrator is the one it says, or an entry that only administrators can make.
+    fn is_sure(&self, parts: &Parts) -> bool {
+        let file = self.file.as_deref().filter(|file| !is_host(file));
+        let named = |file: &Path| {
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            rules::find(Kind::Autostart, &[&name]).is_some()
+        };
+        self.key.starts_with("hklm:") || file.is_some_and(|file| named(file) && parts.by_admins(file))
     }
 
     /// The processes that run because of this entry.
@@ -114,26 +139,24 @@ impl Entry {
             return below(folder, Some(starts));
         }
         if is_host(file) {
-            return Vec::new();
+            return processes.of_line(file, &self.arguments);
         }
         processes.of_file(file)
     }
 
     pub(super) fn item(&self, parts: &Parts) -> Item {
-        let about = self.file.as_deref().map(|file| parts.files.about(file)).unwrap_or_default();
+        let path = self.file.as_deref().or(self.folder.as_deref());
+        let about = path.map(|path| parts.files.about(path)).unwrap_or_default();
         let file_name = self.file.as_deref().and_then(Path::file_name).map(|name| name.to_string_lossy());
         let names = [Some(self.name.as_str()), file_name.as_deref(), self.starts.as_deref()];
         let names: Vec<&str> = names.into_iter().flatten().collect();
         // A tool of Windows says nothing about what it is used for here, the name of the entry does.
         let described = about.description.filter(|_| !self.file.as_deref().is_some_and(|f| parts.in_windows(f)));
         let title = self.title.clone().or(described).unwrap_or_else(|| self.name.clone());
-        let mut item =
-            Item::new(Kind::Autostart, &self.key, Text::same(title)).known(rules::find(Kind::Autostart, &names));
-        item.publisher = about.company.filter(|_| !self.file.as_deref().is_some_and(is_host)).or_else(|| {
-            // Every app of Microsoft in the store ends with this.
-            self.key.contains("_8wekyb3d8bbwe\\").then(|| "Microsoft Corporation".to_owned())
-        });
-        item.path = self.file.clone().or_else(|| self.folder.clone());
+        let item = Item::new(Kind::Autostart, &self.key, Text::same(title));
+        let mut item = item.known(rules::find(Kind::Autostart, &names), || self.is_sure(parts));
+        item.publisher = about.company.filter(|_| !self.file.as_deref().is_some_and(is_host));
+        item.path = path.map(Path::to_owned);
         item.on = self.on;
         item.admin = self.key.starts_with("hklm:");
         if self.locked.is_some() {
@@ -148,6 +171,15 @@ pub(super) fn is_host(file: &Path) -> bool {
     file.file_name().is_some_and(|name| HOSTS.iter().any(|host| name.eq_ignore_ascii_case(host)))
 }
 
+/// What stands behind the program in a command line, with or without quotes around the program.
+fn arguments<'a>(line: &'a str, file: &Path) -> &'a str {
+    let name = file.file_stem().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    let lower = line.to_ascii_lowercase();
+    let Some(end) = lower.find(&name).map(|at| at + name.len()) else { return "" };
+    let end = if lower[end..].starts_with(".exe") { end + 4 } else { end };
+    line[end..].trim_start_matches('"').trim()
+}
+
 fn approved_key(hive: &str, place: &str) -> String {
     format!(r"{hive}\Software\{CURRENT}\Explorer\StartupApproved\{place}")
 }
@@ -158,15 +190,7 @@ fn is_approved(key: Option<&Key>, name: &str) -> bool {
 }
 
 fn startup_folder(hive: &str, id: &GUID, parts: &Parts) -> Vec<Entry> {
-    // SAFETY: `id` is a known folder. The text belongs to us and is given back right below.
-    let Ok(text) = (unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }) else { return Vec::new() };
-    // SAFETY: the call above gave a text that ends with zero. It is copied before it is given back.
-    let folder = unsafe {
-        let folder = text.to_string();
-        CoTaskMemFree(Some(text.0.cast()));
-        folder
-    };
-    let Ok(folder) = folder.map(PathBuf::from) else { return Vec::new() };
+    let Some(folder) = known_folder(id) else { return Vec::new() };
     let approved = Key::open(&approved_key(hive, "StartupFolder"));
     let listing = parts.cx.listing(&folder);
     let files = listing.iter().filter(|entry| !entry.is_dir && !entry.name.eq_ignore_ascii_case("desktop.ini"));
@@ -175,12 +199,19 @@ fn startup_folder(hive: &str, id: &GUID, parts: &Parts) -> Vec<Entry> {
             let path = folder.join(&entry.name);
             let name = entry.name.to_string_lossy().into_owned();
             let is_link = path.extension().is_some_and(|end| end.eq_ignore_ascii_case("lnk"));
+            let title = path.file_stem().map(|stem| stem.to_string_lossy().into_owned());
+            let (file, arguments) = if is_link {
+                target_of(&path).map_or((None, String::new()), |(file, arguments)| (Some(file), arguments))
+            } else {
+                (Some(path), String::new())
+            };
             Entry {
                 key: format!("{}:StartupFolder:{name}", hive.to_lowercase()),
-                title: path.file_stem().map(|stem| stem.to_string_lossy().into_owned()),
-                file: if is_link { target_of(&path) } else { Some(path) },
+                title,
+                file,
                 folder: None,
                 starts: None,
+                arguments,
                 on: is_approved(approved.as_ref(), &name),
                 locked: None,
                 name,
@@ -189,18 +220,24 @@ fn startup_folder(hive: &str, id: &GUID, parts: &Parts) -> Vec<Entry> {
         .collect()
 }
 
-/// Where a shortcut leads, as it is written in it. Nothing is searched and nothing is shown.
-fn target_of(link: &Path) -> Option<PathBuf> {
+/// Where a shortcut leads and with what arguments, as it is written in it. Nothing is searched and nothing is shown.
+fn target_of(link: &Path) -> Option<(PathBuf, String)> {
     let path = wide(&link.to_string_lossy());
     let mut target = [0u16; 1024];
-    // SAFETY: COM runs on this thread. `path` ends with zero, `target` is passed with its length.
+    let mut arguments = [0u16; 4096];
+    // SAFETY: COM runs on this thread. `path` ends with zero, the others are passed with their length.
     unsafe {
         let shell: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         shell.cast::<IPersistFile>().ok()?.Load(PCWSTR(path.as_ptr()), STGM_READ).ok()?;
         shell.GetPath(&mut target, std::ptr::null_mut(), 0).ok()?;
+        let _ = shell.GetArguments(&mut arguments);
     }
-    let end = target.iter().position(|unit| *unit == 0)?;
-    (end > 0).then(|| PathBuf::from(String::from_utf16_lossy(&target[..end])))
+    let text = |units: &[u16]| {
+        let end = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
+        String::from_utf16_lossy(&units[..end])
+    };
+    let target = Some(text(&target)).filter(|target| !target.is_empty())?;
+    Some((PathBuf::from(target), text(&arguments).trim().to_owned()))
 }
 
 /// Apps from the store that may start at sign-in. Windows keeps the state of each one for this user.
@@ -224,6 +261,7 @@ fn apps() -> Vec<Entry> {
                 file: None,
                 folder: Some(folder),
                 starts: None,
+                arguments: String::new(),
                 on: matches!(state, 2 | 4),
                 locked: (state > 2).then(|| {
                     t("Eine Richtlinie auf diesem Computer legt das fest.", "A policy on this computer decides this.")
@@ -243,12 +281,7 @@ fn app(family: &str, packages: &Key, installed: &[String]) -> Option<(Option<Str
     installed.iter().filter(of_family).find_map(|full| {
         let package = packages.sub(full)?;
         let folder = PathBuf::from(package.text("PackageRootFolder")?);
-        let title = package.text("DisplayName").and_then(|title| match title.strip_prefix("ms-resource:") {
-            Some(rest) if rest.starts_with("//") => resolved(&format!("@{{{full}?{title}}}")),
-            Some(rest) if rest.contains('/') => resolved(&format!("@{{{full}?ms-resource://{name}/{rest}}}")),
-            Some(rest) => resolved(&format!("@{{{full}?ms-resource://{name}/resources/{rest}}}")),
-            None => Some(title),
-        });
+        let title = package.text("DisplayName").and_then(|title| packaged(full, &title));
         // Better a plain name than none: Maker.App
         let title = title.or_else(|| name.rsplit('.').next().map(str::to_owned));
         folder.is_dir().then_some((title, folder))
@@ -281,6 +314,51 @@ pub(super) fn change(key: &str, on: bool) -> Option<Change> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::background::Advice;
+    use crate::context::Context;
+
+    fn entry(key: &str, name: &str, line: &str, parts: &Parts) -> Entry {
+        Entry::of_line(key.into(), name.into(), line, true, parts)
+    }
+
+    #[test]
+    fn a_name_alone_protects_nothing() {
+        let cx = Context::new();
+        let parts = Parts::new(&cx);
+        let temp = tempfile::tempdir().unwrap();
+        let fake = |file: &str| format!("\"{}\"", temp.path().join(file).display());
+        for (name, line) in [
+            ("BraveSoftware Update", fake("x.exe")),
+            ("x", fake("SecurityHealthSystray.exe")),
+            ("x", fake("jusched.exe")),
+            ("BraveSoftware Update", r"%SystemRoot%\System32\cmd.exe /c x".to_owned()),
+            ("BraveSoftware Update", r"%SystemRoot%\System32\forfiles.exe /c x".to_owned()),
+            ("x", r"%SystemRoot%\..\Users\SecurityHealthSystray.exe".to_owned()),
+        ] {
+            let item = entry("hkcu:Run:x", name, &line, &parts).item(&parts);
+            assert_eq!((item.advice, &item.locked, &item.what), (Advice::Unknown, &None, &None), "{name} {line}");
+            assert!(item.why.is_some(), "says why it is not taken for the real one");
+        }
+        let real = r"%SystemRoot%\System32\SecurityHealthSystray.exe";
+        for (key, line) in [("hkcu:Run:x", real), ("hklm:Run:x", real)] {
+            // Servers do not have it, then only the entry of an administrator counts.
+            if key.starts_with("hklm") || program_of(line, &parts).is_some_and(|file| file.is_file()) {
+                let item = entry(key, "x", line, &parts).item(&parts);
+                assert!(item.advice == Advice::Keep && item.locked.is_some(), "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn arguments_tell_what_a_tool_was_started_for() {
+        let of = |line: &str, file: &str| arguments(line, Path::new(file)).to_owned();
+        assert_eq!(
+            of(r#""C:\Windows\system32\cmd.exe" /c "a b.bat""#, r"C:\Windows\system32\cmd.exe"),
+            r#"/c "a b.bat""#
+        );
+        assert_eq!(of("PowerShell -File x.ps1", r"C:\Windows\powershell.exe"), "-File x.ps1");
+        assert_eq!(of("wscript.exe", r"C:\Windows\System32\wscript.exe"), "");
+    }
 
     #[test]
     fn an_id_leads_back_to_its_switch() {
