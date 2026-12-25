@@ -13,10 +13,14 @@ fn main() {
     // have put something there.
     if std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc") {
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
-        // These bring along others, which Windows would still look for beside the program before `main`.
-        for library in ["opengl32", "dxgi"] {
-            println!("cargo:rustc-link-arg-bin=the-cleaner=/DELAYLOAD:{library}.dll");
+        // Some of these bring along others, which Windows would still look for beside the program before `main`. So all
+        // that do not belong to its core (KnownDLLs) come when they are needed. Not every program needs each of them.
+        let later = "crypt32 dwmapi dwrite dxgi msi opengl32 powrprof propsys psapi uiautomationcore userenv uxtheme version \
+                     virtdisk";
+        for library in later.split(' ') {
+            println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{library}.dll");
         }
-        println!("cargo:rustc-link-arg-bin=the-cleaner=delayimp.lib");
+        println!("cargo:rustc-link-arg-bins=/IGNORE:4199");
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
     }
 }
