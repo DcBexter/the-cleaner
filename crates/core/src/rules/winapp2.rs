@@ -389,19 +389,22 @@ fn folder_places(path: &str) -> Vec<String> {
 
 /// Deleting this key, or this value of it, when it is there and `sweep` may do it.
 pub(super) fn change(registry: &Registry, key: &str, name: Option<&str>) -> Option<Change> {
+    there(registry, key, name).filter(|change| sweep::registry::allowed(change).is_ok())
+}
+
+fn there(registry: &Registry, key: &str, name: Option<&str>) -> Option<Change> {
     let (hive, rest) = split_key(key)?;
     if !registry.exists(hive, rest) {
         return None;
     }
     let key = format!("{hive}\\{rest}");
-    let change = match name {
+    Some(match name {
         Some(name) => {
             sweep::registry::value(&key, name).ok().flatten()?;
             Change::RegValue { key, name: name.to_owned() }
         }
         None => Change::RegKey { key },
-    };
-    sweep::registry::allowed(&change).ok().map(|()| change)
+    })
 }
 
 /// The list that counts right now, handed to `use_list`.
@@ -808,36 +811,32 @@ mod tests {
         assert!(meet("HKCU\\Software\\X", "hkcu\\software\\x\\Y") && !meet("HKCU\\Software\\X", "HKCU\\Software\\XY"));
     }
 
-    /// Works in a branch of its own that carries a run number, so nothing real is touched.
+    /// Reads keys that every Windows has and changes nothing.
     #[cfg(windows)]
     #[test]
     fn only_registry_entries_that_are_there_and_may_go_are_offered() {
-        use crate::finding::RegData;
-        use crate::sweep::registry::{allowed, set_value};
-        let branch = format!("HKCU\\Software\\The Cleaner Test\\{}-rules", crate::journal::new_run());
-        for key in ["Recent", "Recent\\Sub", "Other"] {
-            set_value(&format!("{branch}\\{key}"), "File1", &RegData { kind: 1, data: vec![b'x', 0, 0, 0] }).unwrap();
+        let registry = Registry::default();
+        let windows = "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion";
+        assert!(there(&registry, windows, Some("ProductName")).is_some() && there(&registry, windows, None).is_some());
+        assert!(there(&registry, windows, Some("No such value")).is_none());
+        assert!(there(&registry, "HKCU\\Software\\No such vendor\\X", None).is_none());
+        assert!(change(&registry, windows, Some("ProductName")).is_none(), "`sweep` would refuse it");
+        assert!(change(&registry, windows, None).is_none());
+
+        let key = "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\cmmgr32.exe";
+        let offered = |rest: &str| {
+            let text = format!("[App *]\nRegKey1={key}\nRegKey2={}\n{rest}", key.to_uppercase());
+            let entry = parse_list(&text).entries[0];
+            let drafts = plan(&Context::new(), &registry, rules().unwrap(), entry, false);
+            let found: Vec<_> = drafts.iter().flat_map(Draft::findings).collect();
+            found.iter().map(|f| (f.id.ends_with("@registry-admin") && f.admin, f.count)).collect::<Vec<_>>()
+        };
+        if registry.exists("HKLM", &key[5..]) {
+            // Once as named and once for 32 bit, although the list has it twice.
+            let views = 1 + u64::from(registry.exists("HKLM", &narrow("HKLM", &key[5..]).unwrap()));
+            assert_eq!(offered(""), [(true, views)]);
+            assert_eq!(offered(&format!("ExcludeKey1=REG|{key}")), [], "kept, in both views");
         }
-        let text = format!(
-            "[App *]\nRegKey1={branch}\\Recent|File1;File2\nRegKey2={branch}\\Recent\\Sub\n\
-            RegKey3={branch}\\Missing\nRegKey4={branch}\\Other\nExcludeKey1=REG|{branch}\\Other"
-        );
-        let list = parse_list(&text);
-        let cx = Context::new();
-        let drafts = plan(&cx, &Registry::default(), rules().unwrap(), list.entries[0], false);
-        let found: Vec<Change> = drafts.into_iter().flat_map(|draft| draft.changes).collect();
-        let expected = [
-            Change::RegValue { key: format!("{branch}\\Recent"), name: "File1".into() },
-            Change::RegKey { key: format!("{branch}\\Recent\\Sub") },
-        ];
-        // What `sweep` would refuse is not offered in the first place.
-        let expected: Vec<Change> = expected.into_iter().filter(|change| allowed(change).is_ok()).collect();
-        assert!(expected.iter().all(|change| found.contains(change)) && found.len() == expected.len(), "{found:?}");
-        for key in ["Recent\\Sub", "Recent", "Other", ""] {
-            let _ = crate::sweep::registry::delete_key(format!("{branch}\\{key}").trim_end_matches('\\'));
-        }
-        // Fails while another test still has a branch here, and that is fine.
-        let _ = crate::sweep::registry::delete_key("HKCU\\Software\\The Cleaner Test");
     }
 
     #[cfg(windows)]
