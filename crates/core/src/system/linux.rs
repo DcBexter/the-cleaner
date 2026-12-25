@@ -323,11 +323,12 @@ fn unneeded(manager: Manager) -> Vec<Finding> {
         }
     };
     parts.retain(|part| is_name(&part.name));
-    let kernels: Vec<Part> = parts.extract_if(.., |part| is_kernel(&part.name)).collect();
     let mut all = Vec::new();
-    // The others know their kernels by version, see `old_kernels`.
     if manager == Manager::Apt {
-        all.extend(kernels_of_apt(kernels));
+        all.extend(kernels_of_apt(&mut parts));
+    } else {
+        // The others know their kernels by version, see `old_kernels`.
+        parts.retain(|part| !is_kernel(&part.name));
     }
     if !parts.is_empty() {
         let names: Vec<String> = parts.iter().map(|part| part.name.clone()).collect();
@@ -407,19 +408,7 @@ fn human(text: &str) -> Option<u64> {
 // --- old kernels ---
 
 fn is_kernel(name: &str) -> bool {
-    [
-        "linux-image-",
-        "linux-headers-",
-        "linux-modules-",
-        "linux-tools-",
-        "linux-cloud-tools-",
-        "linux-objects-",
-        "linux-signatures-",
-        "kernel",
-    ]
-    .iter()
-    .any(|start| name.starts_with(start))
-        || ["sys-kernel/", "=sys-kernel/"].iter().any(|start| name.starts_with(start))
+    ["kernel", "sys-kernel/", "=sys-kernel/"].iter().any(|start| name.starts_with(start))
 }
 
 fn running_kernel() -> String {
@@ -499,8 +488,9 @@ fn version_in(name: &str) -> Option<&str> {
 }
 
 /// apt keeps the running and the newest kernel itself. They are checked once more here, a mistake would leave a
-/// computer that does not start.
-fn kernels_of_apt(mut parts: Vec<Part>) -> Option<Finding> {
+/// computer that does not start. Takes everything of a kernel out of `parts`.
+fn kernels_of_apt(parts: &mut Vec<Part>) -> Option<Finding> {
+    let ours = split_kernels(parts);
     let list = ask_with(
         &[0, 1],
         PATIENCE,
@@ -508,20 +498,35 @@ fn kernels_of_apt(mut parts: Vec<Part>) -> Option<Finding> {
         &["-W", "-f=${db:Status-Abbrev}${Package}\\n", "linux-image-*"],
     )?;
     let installed = list.lines().filter_map(|line| version_in(line.strip_prefix("ii ")?)).map(str::to_owned);
+    let installed: Vec<String> = installed.collect();
     let running = running_kernel();
-    let old = old_versions(installed.collect(), |version| version_in(&format!("-{running}")) == Some(version));
-    parts.retain(|part| version_in(&part.name).is_some_and(|version| old.iter().any(|one| one == version)));
-    if parts.is_empty() {
-        return None;
-    }
-    let names: Vec<String> = parts.iter().map(|part| part.name.clone()).collect();
+    let old = old_versions(installed.clone(), |version| version_in(&format!("-{running}")) == Some(version));
+    let ours = with_old_kernels(ours, &installed, &old, parts);
+    let names: Vec<String> = ours.iter().map(|part| part.name.clone()).collect();
     // With their settings, otherwise they stay in the list of packages for ever.
     let remove = Manager::Apt.remove(&names, true);
-    let mut versions: Vec<&str> = parts.iter().filter_map(|part| version_in(&part.name)).collect();
-    versions.sort_unstable();
-    versions.dedup();
-    let count = versions.len();
-    Some(kernel_finding(Manager::Apt, count, parts, remove))
+    let is_there = |version: &&String| names.iter().any(|name| version_in(name) == Some(version));
+    let count = old.iter().filter(is_there).count();
+    (count > 0).then(|| kernel_finding(Manager::Apt, count, ours, remove))
+}
+
+/// `linux-image-6.8.0-45-generic`, and whatever else carries the version of a kernel. The list of kinds grows with
+/// every Ubuntu (`linux-main-modules-zfs-7.0.0-43-generic`).
+fn split_kernels(parts: &mut Vec<Part>) -> Vec<Part> {
+    parts.extract_if(.., |part| part.name.starts_with("linux-") && version_in(&part.name).is_some()).collect()
+}
+
+/// What goes together with the old kernels. The parts of a kernel depend on each other, so they are never offered apart.
+/// Parts of a kernel that stays are not offered at all. The rest, such as `linux-kbuild-6.1`, serves several kernels:
+/// it goes with the old ones, or back to `others` when there are none.
+fn with_old_kernels(ours: Vec<Part>, installed: &[String], old: &[String], others: &mut Vec<Part>) -> Vec<Part> {
+    let has = |list: &[String], part: &Part| list.iter().any(|one| version_in(&part.name) == Some(one));
+    let goes = ours.iter().any(|part| has(old, part));
+    let (kernels, rest): (Vec<Part>, Vec<Part>) = ours.into_iter().partition(|part| has(installed, part));
+    let mut with = Vec::new();
+    if goes { &mut with } else { others }.extend(rest);
+    with.extend(kernels.into_iter().filter(|part| has(old, part)));
+    with
 }
 
 fn old_kernels(manager: Manager) -> Option<Finding> {
@@ -811,11 +816,25 @@ mod tests {
         assert_eq!(version_in("linux-image-6.1.0-28-amd64"), Some("6.1.0-28"));
         assert_eq!(version_in("linux-image-6.12.57+deb13-amd64"), Some("6.12.57"));
         assert_eq!(version_in("linux-image-amd64"), None);
-        assert!(
-            is_kernel("linux-modules-extra-6.8.0-45-generic")
-                && !is_kernel("linux-base")
-                && !is_kernel("linux-libc-dev")
-        );
+    }
+
+    #[test]
+    fn the_parts_of_a_kernel_are_never_offered_apart() {
+        let of = |names: &[&str]| names.iter().map(|n| Part { name: (*n).to_owned(), bytes: 1 }).collect::<Vec<_>>();
+        let names = |parts: &[Part]| parts.iter().map(|part| part.name.clone()).collect::<Vec<_>>();
+        let have = |list: &[&str]| list.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+        let all = ["jq", "linux-base", "linux-image-7.0.0-43-generic", "linux-main-modules-zfs-7.0.0-43-generic"];
+        let mut parts = of(&all);
+        parts.extend(of(&["linux-main-modules-zfs-7.0.0-56-generic", "linux-kbuild-7.0"]));
+        let ours = split_kernels(&mut parts);
+        assert_eq!(names(&parts), ["jq", "linux-base"]);
+        let (installed, old) = (have(&["7.0.0-43", "7.0.0-56"]), have(&["7.0.0-43"]));
+        let gone = with_old_kernels(ours.clone(), &installed, &old, &mut parts);
+        assert_eq!(names(&gone), ["linux-kbuild-7.0", all[2], all[3]]);
+        assert_eq!(names(&parts), ["jq", "linux-base"]);
+        // Nobody knows which one runs: no kernel goes.
+        assert!(with_old_kernels(ours, &installed, &[], &mut parts).is_empty());
+        assert_eq!(names(&parts), ["jq", "linux-base", "linux-kbuild-7.0"]);
     }
 
     #[test]
