@@ -26,6 +26,7 @@ pub struct Progress {
     findings: AtomicU64,
     current: Mutex<Option<String>>,
     hint: Mutex<Option<Text>>,
+    late: AtomicBool,
 }
 
 impl Progress {
@@ -60,6 +61,16 @@ impl Progress {
         self.stop.load(Relaxed)
     }
 
+    /// The search has everything except what others are still counting, such as Docker. That may take minutes, and what
+    /// is there can be cleaned meanwhile. The rest still comes in.
+    pub fn late(&self) -> bool {
+        self.late.load(Relaxed)
+    }
+
+    pub fn set_late(&self) {
+        self.late.store(true, Relaxed);
+    }
+
     /// The same flag for calls that want an `&AtomicBool`, such as `run::run`.
     pub fn flag(&self) -> &AtomicBool {
         &self.stop
@@ -86,10 +97,15 @@ impl Progress {
 
     /// One more file is about to go. Whether it really went is known at the end of the finding.
     pub(crate) fn file(&self, bytes: u64) {
+        self.files_gone(bytes, 1);
+    }
+
+    /// The same for a folder that went in one piece.
+    pub(crate) fn files_gone(&self, bytes: u64, files: u64) {
         self.live_bytes.fetch_add(bytes, Relaxed);
-        self.live_files.fetch_add(1, Relaxed);
+        self.live_files.fetch_add(files, Relaxed);
         self.bytes.fetch_add(bytes, Relaxed);
-        self.files.fetch_add(1, Relaxed);
+        self.files.fetch_add(files, Relaxed);
     }
 
     /// `sweep` finished one finding. What it really freed takes the place of what was counted on the way.

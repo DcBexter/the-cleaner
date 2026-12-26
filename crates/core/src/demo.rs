@@ -538,6 +538,8 @@ pub fn runs() -> Vec<Run> {
                 bytes: if open.is_some() { 0 } else { finding.bytes },
                 in_bin: if open.is_some() { 0 } else { in_bin(finding) },
                 count: if open.is_some() { 0 } else { finding.count },
+                what: finding.what.clone(),
+                source: finding.source.clone().filter(|_| finding.area != Area::Traces),
                 open,
                 back: finding.way_back(),
                 backup: changed.then_some(1),

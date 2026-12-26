@@ -11,6 +11,8 @@ mod store;
 mod windows;
 
 pub(crate) use leftovers::holds_program;
+#[cfg(unix)]
+pub(crate) use linux::snapd;
 #[cfg(windows)]
 pub(crate) use windows::library;
 

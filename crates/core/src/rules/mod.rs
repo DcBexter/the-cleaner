@@ -8,6 +8,7 @@
 #[cfg(windows)]
 mod ask;
 mod generic;
+pub mod mine;
 mod own;
 mod paths;
 mod programs;
@@ -30,6 +31,10 @@ mod ask {
         Vec::new()
     }
 
+    pub fn subkeys(_key: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     pub fn app_title(_family: &str) -> Option<String> {
         None
     }
@@ -41,15 +46,15 @@ use crate::finding::{Area, Change, FileSet, Finding, Fixed, Part, Plan, Risk};
 use crate::places;
 use crate::sweep;
 use crate::text::{Text, t};
+use rust_bausteine::files;
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 /// Everything the rules find. With administrator rights only the winapp2 list in the program counts: any program of the
 /// user can write to the folder of the downloaded one.
 pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
-    if !cx.wants(|id| ["own:", "generic:", "winapp2:"].iter().any(|name| id.starts_with(name))) {
+    if !cx.wants(|id| ["own:", "generic:", "winapp2:", mine::ID].iter().any(|name| id.starts_with(name))) {
         return;
     }
     let mut claims = Claims::default();
@@ -81,6 +86,8 @@ pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
                 });
             });
         };
+        // Before all others: their sets are cut around the folders somebody named himself.
+        finish(mine::drafts(cx));
         let own = own::drafts(cx);
         programs.learn(&own);
         finish(own);
@@ -281,35 +288,11 @@ impl Title {
     }
 }
 
-/// More threads do not make file access faster.
-const MAX_THREADS: usize = 8;
-
-/// Calls `f` for every item on all cores. The results come back in the order of the items. A crash costs one item, the
-/// others go on.
+/// Calls `f` for every item on the threads everything here shares. The results come back in the order of the items. A
+/// crash costs one item, the others go on.
 pub(crate) fn par_map<'a, T: Sync, R: Send>(items: &'a [T], f: impl Fn(&'a T) -> Option<R> + Sync) -> Vec<R> {
-    let threads = thread::available_parallelism().map_or(1, |n| n.get()).min(MAX_THREADS).min(items.len());
-    let next = AtomicUsize::new(0);
-    let mut done: Vec<(usize, R)> = thread::scope(|scope| {
-        let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut mine = Vec::new();
-                    while let index = next.fetch_add(1, Ordering::Relaxed)
-                        && let Some(item) = items.get(index)
-                    {
-                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(item)));
-                        if let Ok(Some(value)) = result {
-                            mine.push((index, value));
-                        }
-                    }
-                    mine
-                })
-            })
-            .collect();
-        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
-    });
-    done.sort_by_key(|(index, _)| *index);
-    done.into_iter().map(|(_, value)| value).collect()
+    let one = |item| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(item))).ok().flatten();
+    files::map(items, &one).into_iter().flatten().collect()
 }
 
 #[cfg(test)]

@@ -6,10 +6,12 @@ use crate::claims::Claims;
 use crate::context::Context;
 use crate::finding::{Area, Finding};
 use crate::progress::Progress;
+use crate::settings::Folder;
 use crate::{browsers, dev, orphans, programs, rules, system};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::thread;
 
@@ -20,7 +22,7 @@ pub type Source = fn(&Context, &(dyn Fn(Finding) + Sync));
 /// the browsers: they say at once which folders are theirs. They need the list of kept sites, so they are not here.
 const SOURCES: &[Entry] = &[
     Entry {
-        names: &["own:", "generic:", "winapp2:"],
+        names: &["own:", "generic:", "winapp2:", "folder:"],
         areas: &[Area::Programs, Area::System, Area::Developer, Area::Traces],
         find: rules::find,
     },
@@ -28,7 +30,11 @@ const SOURCES: &[Entry] = &[
     Entry { names: &["orphan:"], areas: &[Area::Orphans], find: orphans::find },
     Entry { names: &[], areas: &[Area::Developer], find: dev::find },
     Entry { names: &["leftover:"], areas: &[Area::Orphans], find: programs::find_leftovers },
+    Entry { names: &["image:"], areas: &[Area::Developer], find: dev::containers::find },
 ];
+/// So many at the end of the list have to ask somebody who may take minutes. When only they are left, the search counts as
+/// done, see [`Progress::late`]. Their findings have no files, so nobody waits for them.
+const LATE: usize = 1;
 const BROWSER: &str = "browser:";
 const BROWSERS: &[Area] = &[Area::Programs, Area::Traces];
 
@@ -60,6 +66,10 @@ pub struct Wanted {
     pub keep: browsers::Keep,
     /// "Do not suggest again": findings and parts of findings with these IDs are never reported.
     pub ignored: BTreeSet<String>,
+    /// Folders of the user that are emptied too. They are never sent to the helper with administrator rights: every
+    /// program can write to the settings, and that one only takes what it finds itself.
+    #[serde(skip)]
+    pub folders: Vec<Folder>,
 }
 
 impl Wanted {
@@ -107,12 +117,23 @@ impl Queue {
 /// Searches for everything that is wanted. Returns when all sources are done; when cancelled they stop reading and
 /// measuring and have nothing more to report. A source that crashes keeps what it has reported, and the others go on.
 pub fn scan(cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(Finding) + Sync)) {
-    let asked = SOURCES.iter().filter(|source| wanted.any(source.areas) && cx.wants(|id| source.has(id)));
-    scan_with(&asked.map(|source| source.find).collect::<Vec<_>>(), cx, wanted, progress, found);
+    let is_asked = |source: &&Entry| wanted.any(source.areas) && cx.wants(|id| source.has(id));
+    let find = |sources: &[Entry]| sources.iter().filter(is_asked).map(|source| source.find).collect::<Vec<_>>();
+    let (first, late) = SOURCES.split_at(SOURCES.len() - LATE);
+    scan_with(&find(first), &find(late), cx, wanted, progress, found);
 }
 
-fn scan_with(sources: &[Source], cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(Finding) + Sync)) {
+fn scan_with(
+    first: &[Source],
+    late: &[Source],
+    cx: &Context,
+    wanted: &Wanted,
+    progress: &Progress,
+    found: &(dyn Fn(Finding) + Sync),
+) {
+    let sources = [first, late].concat();
     cx.watch(progress);
+    cx.set_folders(&wanted.folders);
     if progress.cancelled() {
         return;
     }
@@ -139,12 +160,22 @@ fn scan_with(sources: &[Source], cx: &Context, wanted: &Wanted, progress: &Progr
     };
     let queue = Mutex::new(Queue { done: vec![false; sources.len()], waiting: Vec::new() });
     let lock = || queue.lock().unwrap_or_else(PoisonError::into_inner);
-    let (emit, lock, browsers) = (&emit, &lock, &browsers);
-    thread::scope(|scope| {
-        if wanted.any(BROWSERS) && cx.wants(|id| id.starts_with(BROWSER)) {
-            scope.spawn(move || catch_unwind(AssertUnwindSafe(|| browsers.find(cx, &wanted.keep, emit))));
+    let with_browsers = wanted.any(BROWSERS) && cx.wants(|id| id.starts_with(BROWSER));
+    let open = AtomicUsize::new(first.len() + usize::from(with_browsers));
+    let one_less = |counts: bool| {
+        if counts && open.fetch_sub(1, Ordering::AcqRel) == 1 {
+            progress.set_late();
         }
-        for (index, source) in sources.iter().enumerate() {
+    };
+    let (emit, lock, browsers, one_less) = (&emit, &lock, &browsers, &one_less);
+    thread::scope(|scope| {
+        if with_browsers {
+            scope.spawn(move || {
+                let _ = catch_unwind(AssertUnwindSafe(|| browsers.find(cx, &wanted.keep, emit)));
+                one_less(true);
+            });
+        }
+        for (index, source) in sources.into_iter().enumerate() {
             scope.spawn(move || {
                 // Handed on while the queue is locked, otherwise a later source could overtake what was just let go
                 let report = |finding| {
@@ -154,6 +185,8 @@ fn scan_with(sources: &[Source], cx: &Context, wanted: &Wanted, progress: &Progr
                 let _ = catch_unwind(AssertUnwindSafe(|| source(cx, &report)));
                 let mut queue = lock();
                 queue.finish(index).into_iter().for_each(emit);
+                drop(queue);
+                one_less(index < first.len());
             });
         }
     });
@@ -219,12 +252,43 @@ mod tests {
         assert_eq!(ids(&[first, second], &Wanted::all()), ["second:command", "first", "second:other"]);
     }
 
+    /// Docker may count for minutes. Nobody shall wait for it, and what it says still comes in.
+    #[test]
+    fn a_source_that_takes_minutes_does_not_hold_up_the_end() {
+        static GO_ON: AtomicUsize = AtomicUsize::new(0);
+        fn quick(_: &Context, found: &(dyn Fn(Finding) + Sync)) {
+            found(files_at("own:x", "/x"));
+        }
+        fn slow(_: &Context, found: &(dyn Fn(Finding) + Sync)) {
+            while GO_ON.load(Ordering::Relaxed) == 0 {
+                thread::yield_now();
+            }
+            found(Finding { plan: crate::finding::Plan::Command(Vec::new()), ..files_at("image:x", "/y") });
+        }
+        let (cx, progress, found) = (Context::fake(&[], &[]), Progress::new(), Mutex::new(Vec::new()));
+        let wanted = Wanted { areas: vec![Area::Orphans], ..Wanted::all() };
+        assert!(!progress.late());
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                scan_with(&[quick], &[slow], &cx, &wanted, &progress, &|finding| {
+                    found.lock().unwrap().push(finding.id)
+                });
+            });
+            while !progress.late() {
+                thread::yield_now();
+            }
+            GO_ON.store(1, Ordering::Relaxed);
+        });
+        assert!(progress.late() && found.into_inner().unwrap().is_empty(), "another area");
+        assert!(SOURCES[SOURCES.len() - LATE..].iter().all(|source| source.names == ["image:"]));
+    }
+
     /// The IDs these sources report on a computer without anything else.
     fn ids(sources: &[Source], wanted: &Wanted) -> Vec<String> {
         let cx =
             Context::fake(&["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "SYSTEMDRIVE"].map(|n| (n, "")), &[]);
         let found = Mutex::new(Vec::new());
-        scan_with(sources, &cx, wanted, &Progress::new(), &|finding| found.lock().unwrap().push(finding.id));
+        scan_with(sources, &[], &cx, wanted, &Progress::new(), &|finding| found.lock().unwrap().push(finding.id));
         found.into_inner().unwrap()
     }
 
@@ -279,7 +343,7 @@ mod tests {
         vars.extend(["CHROME_CONFIG_HOME", "CHROME_USER_DATA_DIR", "XDG_CACHE_HOME", "XDG_DATA_HOME"].map(|n| (n, "")));
         let found = Mutex::new(Vec::new());
         let report = |finding: Finding| found.lock().unwrap().push(finding.id);
-        scan_with(&[rules], &Context::fake(&vars, &[]), &Wanted::all(), &Progress::new(), &report);
+        scan_with(&[rules], &[], &Context::fake(&vars, &[]), &Wanted::all(), &Progress::new(), &report);
         let mut found = found.into_inner().unwrap();
         found.sort();
         let tag = if cfg!(windows) { "windows" } else { "config" };

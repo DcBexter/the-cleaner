@@ -24,7 +24,7 @@ use cleaner_core::settings::Settings;
 use cleaner_core::speed::{Help, Level};
 use cleaner_core::{Area, Progress, Risk, Wanted, context, elevate, stop};
 use rust_bausteine::update::{self, Program, TEXTS};
-use say::{Clock, amount, bytes, get, many, number, t};
+use say::{Clock, amount, bytes, changes, get, many, number, t};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::cmp::Reverse;
@@ -254,12 +254,17 @@ impl Cli {
         if named.is_empty() && !self.args.only.is_empty() {
             return Vec::new();
         }
-        let so_far = Mutex::new((0, 0));
+        let so_far = Mutex::new((0, 0, false));
         let lock = || so_far.lock().unwrap_or_else(|e| e.into_inner());
         let shown = || {
-            let (count, size) = *lock();
+            let (count, size, late) = *lock();
             let found = many(count, t("Fund", "finding"), t("Funde", "findings"));
-            Some(format!("{} {found}, {}", t("Suche …", "Searching …"), bytes(size)))
+            let what = if late {
+                t("Docker zählt noch …", "Docker is still counting …")
+            } else {
+                t("Suche …", "Searching …")
+            };
+            Some(format!("{what} {found}, {}", bytes(size)))
         };
         let (world, wanted) = (self.world, self.wanted());
         if wanted.keep.lost && !self.args.scheduled {
@@ -270,9 +275,10 @@ impl Cli {
             let (mut all, mut missing) = (Vec::new(), named.len());
             loop {
                 let (new, over) = search.take();
+                lock().2 = search.progress.late();
                 for one in new {
                     let mut now = lock();
-                    *now = (now.0 + 1, now.1 + one.finding.bytes);
+                    *now = (now.0 + 1, now.1 + one.finding.bytes, now.2);
                     missing -= usize::from(named.contains(&one.finding.id));
                     all.push(one);
                 }
@@ -642,6 +648,11 @@ impl Cli {
                 let open = entry.open.as_ref().map_or(String::new(), |why| format!("  ({})", get(why)));
                 let line = format!("{:>16}  {}{open}", amount(entry.bytes, entry.count), get(&entry.title));
                 out += &format!("{:15}{}\n", "", self.paint.dim(&harmless(&line)));
+                for why in [&entry.path, get(&entry.what), entry.source.as_deref().unwrap_or_default()] {
+                    if !why.is_empty() {
+                        out += &format!("{:33}{}\n", "", self.paint.dim(&harmless(why)));
+                    }
+                }
             }
         }
         print(if out.is_empty() { t("Noch keine Läufe.", "No runs yet.") } else { &out })?;
@@ -657,7 +668,7 @@ impl Cli {
         let mut open = world::merged(self.carry_out(&Task::undo(self.world, run), run.undoable));
         if !self.args.json && !open.done.is_empty() {
             let count: u64 = open.done.iter().map(|done| done.count).sum();
-            print(&format!("{} {}", t("Zurückgeholt:", "Undone:"), number_of_changes(count)))?;
+            print(&format!("{} {}", t("Zurückgeholt:", "Undone:"), changes(count)))?;
             if open.open.is_empty() {
                 return Ok(DONE);
             }
@@ -954,10 +965,6 @@ fn warn_of(findings: &[Finding]) {
         );
         eprintln!("{text}");
     }
-}
-
-fn number_of_changes(count: u64) -> String {
-    many(count, t("Änderung", "change"), t("Änderungen", "changes"))
 }
 
 /// The command that shows the same as a tab of the program.

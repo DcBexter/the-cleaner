@@ -158,6 +158,9 @@ pub fn history(all: &[Run]) -> Value {
                 "path": entry.path,
                 "bytes": entry.bytes,
                 "count": entry.count,
+                // Lines of older versions do not know it.
+                "what": Some(&entry.what).filter(|what| !what.de.is_empty()),
+                "source": entry.source,
                 "open": entry.open,
             })
         };

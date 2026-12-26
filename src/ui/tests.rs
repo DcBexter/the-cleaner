@@ -399,7 +399,7 @@ fn a_program_is_removed_after_a_question_and_its_leftovers_after_another() {
 
 #[test]
 fn hidden_suggestions_can_be_brought_back() {
-    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    let mut rig = rig(Tab::Clean, [1060.0, 1000.0]);
     let id = app(&mut rig).clean.current().unwrap().finding.id.clone();
     let count = app(&mut rig).clean.lines.len();
     click(&mut rig, Role::Button, "Nicht mehr vorschlagen");
@@ -410,6 +410,35 @@ fn hidden_suggestions_can_be_brought_back() {
     assert!(app(&mut rig).set.ignored.is_empty() && app(&mut rig).look.hidden.is_empty());
 }
 
+/// Docker may count for minutes. Until then everything else is sorted and can be cleaned, and its findings still come.
+#[test]
+fn nobody_waits_for_docker() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    let ctx = rig.ctx.clone();
+    let mut all = cleaner_core::demo::findings();
+    let (last, first) = (all.pop().unwrap(), all);
+    let (count, (go_on, wait)) = (first.len(), std::sync::mpsc::channel::<()>());
+    let scan = Stream::start(&ctx, move |progress, found| {
+        first.into_iter().for_each(|finding| found(crate::world::Found { finding, running: None }));
+        progress.set_late();
+        let _ = wait.recv();
+        found(crate::world::Found { finding: last, running: None });
+    });
+    app(&mut rig).clean.begin(scan, false);
+    settle(&mut rig);
+    rig.get_by_label("Docker zählt noch …");
+    rig.get_by_role_and_label(Role::Button, "Neu suchen (F5)");
+    assert!(app(&mut rig).clean.lines.len() == count && !app(&mut rig).clean.searching());
+    go_on.send(()).unwrap();
+    let since = Instant::now();
+    while app(&mut rig).clean.lines.len() == count {
+        assert!(since.elapsed() < Duration::from_secs(10));
+        settle(&mut rig);
+    }
+    settle(&mut rig);
+    assert!(rig.query_by_label("Docker zählt noch …").is_none());
+}
+
 /// What was found before knows nothing of the new site and would delete its cookies.
 #[test]
 fn a_new_site_starts_the_search_again() {
@@ -418,6 +447,24 @@ fn a_new_site_starts_the_search_again() {
     let ctx = rig.ctx.clone();
     app(&mut rig).act(&ctx, Act::Sites(Box::new(|settings| settings.keep_sites.push("example.com".into()))));
     assert!(app(&mut rig).clean.lines.is_empty() && app(&mut rig).clean.searching());
+}
+
+/// Where CCleaner has "Include": what somebody named himself is emptied too.
+#[test]
+fn a_folder_of_ones_own_can_be_entered_and_taken_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = rig(Tab::Settings, [1060.0, 1400.0]);
+    rig.get_by_role_and_label(Role::Button, "Ordner hinzufügen …");
+    let ctx = rig.ctx.clone();
+    let path = dir.path().to_path_buf();
+    app(&mut rig).act(&ctx, Act::Sites(Box::new(move |settings| settings.add_folder(path.clone()))));
+    settle(&mut rig);
+    click(&mut rig, Role::Button, "alles darin");
+    click(&mut rig, Role::MenuItemRadio, "was älter als 30 Tage ist");
+    let folders = &app(&mut rig).set.wanted().folders;
+    assert!(folders.len() == 1 && folders[0].path == dir.path() && folders[0].days == 30);
+    click(&mut rig, Role::Button, &format!("Entfernen: {}", dir.path().display()));
+    assert!(app(&mut rig).set.folders.is_empty());
 }
 
 #[test]
@@ -565,11 +612,15 @@ fn the_keyboard_stays_with_its_row_when_others_move() {
     let mut safe = safe;
     safe.sort_by_key(|finding| finding.bytes);
     let costs = others.into_iter().find(|finding| finding.risk == Risk::Costs).unwrap();
-    let (first, more) = (vec![costs.clone()], safe);
+    let all = 1 + safe.len();
+    let rest = safe.split_off(10);
+    let parts = [vec![costs.clone()], safe, rest];
     let (go_on, wait) = std::sync::mpsc::channel::<()>();
+    let (tell, there) = std::sync::mpsc::channel::<()>();
     let stream = Stream::start(&ctx, move |_, found| {
-        for part in [first, more] {
+        for part in parts {
             part.into_iter().for_each(|finding| found(crate::world::Found { finding, running: None }));
+            let _ = tell.send(());
             let _ = wait.recv();
         }
     });
@@ -588,9 +639,15 @@ fn the_keyboard_stays_with_its_row_when_others_move() {
     rig.run_steps(3);
     assert!(focused_row(&rig).is_some_and(|row| row.starts_with(&name)));
 
-    // a whole group comes in above it, more than the window can show
-    go_on.send(()).unwrap();
-    lines(&mut rig, 10);
+    // A whole group comes in above it, more than the window can show, and then again as many at once. After that nothing
+    // comes any more that would scroll to the row once again.
+    there.recv().unwrap();
+    for count in [11, all] {
+        go_on.send(()).unwrap();
+        there.recv().unwrap();
+        lines(&mut rig, count);
+    }
+    rig.run_steps(20);
     assert!(focused_row(&rig).is_some_and(|row| row.starts_with(&name)), "{:?}", focused_row(&rig));
     // up to the group above: these rows change places at the end
     for _ in 0..2 {
@@ -909,7 +966,7 @@ fn the_entries_of_a_run_can_be_read_with_the_keyboard() {
 /// After an undoing that only worked for some, and with entries that have lost their name.
 #[test]
 fn every_entry_says_what_became_of_it_and_never_an_id() {
-    let mut rig = rig(Tab::History, [1060.0, 700.0]);
+    let mut rig = rig(Tab::History, [1060.0, 820.0]);
     let mut run = cleaner_core::demo::runs().remove(0);
     let sample = run.entries.iter().find(|entry| entry.undoable > 0).unwrap().clone();
     let entry = |finding: &str, title: &str, undoable| Entry {
@@ -944,6 +1001,9 @@ fn every_entry_says_what_became_of_it_and_never_an_id() {
         rig.get_by_role_and_label(Role::Row, says);
     }
     assert!(rig.query_by_label_contains("orphan:").is_none());
+
+    // why it is gone, for the entry that is chosen
+    rig.get_by_label("Warum");
 
     // the same for what is hidden: the finding may still be in the list
     let ids = ["orphan:links", "own:nobody-knows"];

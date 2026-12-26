@@ -183,7 +183,7 @@ dependencies = [
 [[package]]
 name = "app-settings"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.14#98cc50a1ec372cfca84e29cbed22a79dc3c432da"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.15#61fbc0928094a9fe193cd4692d352de335c3ebe1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1114,7 +1114,7 @@ dependencies = [
 [[package]]
 name = "egui-app-update"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.14#98cc50a1ec372cfca84e29cbed22a79dc3c432da"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.15#61fbc0928094a9fe193cd4692d352de335c3ebe1"
 dependencies = [
  "egui",
  "egui-look",
@@ -1129,7 +1129,7 @@ dependencies = [
 [[package]]
 name = "egui-look"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.14#98cc50a1ec372cfca84e29cbed22a79dc3c432da"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.15#61fbc0928094a9fe193cd4692d352de335c3ebe1"
 dependencies = [
  "egui",
  "egui-phosphor",
@@ -1167,7 +1167,7 @@ dependencies = [
 [[package]]
 name = "egui-window"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.14#98cc50a1ec372cfca84e29cbed22a79dc3c432da"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.15#61fbc0928094a9fe193cd4692d352de335c3ebe1"
 dependencies = [
  "eframe",
  "wgpu",
@@ -1420,7 +1420,7 @@ dependencies = [
 [[package]]
 name = "files"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.14#98cc50a1ec372cfca84e29cbed22a79dc3c432da"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.15#61fbc0928094a9fe193cd4692d352de335c3ebe1"
 dependencies = [
  "libc",
  "windows",
@@ -3448,7 +3448,7 @@ dependencies = [
 [[package]]
 name = "rust-bausteine"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.14#98cc50a1ec372cfca84e29cbed22a79dc3c432da"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.15#61fbc0928094a9fe193cd4692d352de335c3ebe1"
 dependencies = [
  "app-settings",
  "egui-app-update",
@@ -3919,7 +3919,7 @@ checksum = "199905e6153d6405f9728fe44daace35f8f837bbf830bb6e85fbd5828709a886"
 [[package]]
 name = "space"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.14#98cc50a1ec372cfca84e29cbed22a79dc3c432da"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.15#61fbc0928094a9fe193cd4692d352de335c3ebe1"
 dependencies = [
  "blake3",
  "files",
@@ -3932,7 +3932,7 @@ dependencies = [
 [[package]]
 name = "space-terminal"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.14#98cc50a1ec372cfca84e29cbed22a79dc3c432da"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.15#61fbc0928094a9fe193cd4692d352de335c3ebe1"
 dependencies = [
  "ratatui",
  "space",
@@ -3941,7 +3941,7 @@ dependencies = [
 [[package]]
 name = "space-window"
 version = "0.0.0"
-source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.14#98cc50a1ec372cfca84e29cbed22a79dc3c432da"
+source = "git+https://github.com/DcBexter/rust-bausteine?tag=v0.4.15#61fbc0928094a9fe193cd4692d352de335c3ebe1"
 dependencies = [
  "egui",
  "egui-look",
@@ -4082,6 +4082,7 @@ dependencies = [
  "serde_json",
  "sys-locale",
  "tempfile",
+ "windows",
  "winresource",
 ]
 

@@ -139,14 +139,14 @@ impl Tui {
     pub(super) fn chosen_deleted(&mut self, paths: &[PathBuf], report: Option<&cleaner_core::Report>) {
         self.space.view.session.deleted(world::outcomes(paths, report));
         // what the search has found there is not true any more
-        if self.search.is_none() && self.world.touches(self.findings(), paths) {
+        if !self.searching() && self.world.touches(self.findings(), paths) {
             self.load(Tab::Clean);
         }
     }
 
     pub(super) fn draw_space(&mut self, frame: &mut Frame, inner: Rect) {
         let findings = self.found.iter().map(|one| &one.finding);
-        if self.search.is_none() {
+        if !self.searching() {
             self.space.marked.refresh(self.world, findings, &mut self.space.view.session);
         }
         let own = matches!(self.job.as_ref().map(|job| &job.then), None | Some(Then::Chosen(..)));

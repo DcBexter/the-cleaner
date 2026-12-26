@@ -113,6 +113,8 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
                 bytes,
                 in_bin,
                 count,
+                what: finding.what.clone(),
+                source: finding.source.clone().filter(|_| finding.area != Area::Traces),
                 back: finding.way_back(),
                 backup,
                 undoable: 0,
@@ -298,6 +300,30 @@ mod tests {
         assert!(in_use(&busy, &HashSet::new()).is_some());
         assert!(in_use(&busy, &HashSet::from(["chrome".to_owned()])).is_some());
         assert_eq!(in_use(&busy, &HashSet::from(["other".to_owned()])), None);
+    }
+
+    /// A week later somebody wants to know why a folder is gone.
+    #[test]
+    fn the_history_says_why() {
+        let dir = rights::test_dir();
+        let finding = |area| {
+            let folder = dir.path().join(format!("{area:?}"));
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("x"), "1").unwrap();
+            let sets = vec![crate::finding::FileSet::all(folder, crate::finding::Way::ForGood)];
+            let what = t("Seiten, die der Browser aufhebt", "Pages the browser keeps");
+            let (risk, title) = (crate::finding::Risk::Safe, Text::same("X"));
+            let mut finding =
+                Finding::new(&format!("own:{area:?}"), area, risk, title, what, t("", ""), Plan::Files(sets));
+            finding.source = Some("https://example.com".into());
+            finding
+        };
+        let journal = Journal::at(dir.path().join("history"), true);
+        sweep(&[finding(Area::Programs), finding(Area::Traces)], &journal, &Progress::new());
+        let runs = journal.runs();
+        let told: Vec<_> = runs[0].entries.iter().map(|one| (one.what.en.as_str(), one.source.as_deref())).collect();
+        let why = "Pages the browser keeps";
+        assert_eq!(told, [(why, Some("https://example.com")), (why, None)], "of traces only the fixed sentence");
     }
 
     /// Nothing is offered that is refused later. When this fails, `background.toml` is wrong.

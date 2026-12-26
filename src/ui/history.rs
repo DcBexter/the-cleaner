@@ -1,7 +1,7 @@
 //! What was cleaned when, what stayed open and why, and undoing it.
 
 use super::parts;
-use super::say::{a_change, amount, bytes, get, many, number, t};
+use super::say::{a_change, amount, back, bytes, changes, get, many, number, t};
 use super::work::{Freed, Stream};
 use super::{Act, Env, clean};
 use cleaner_core::finding::WayBack;
@@ -50,7 +50,7 @@ impl View {
                 // what the button brings back comes first
                 run.entries.sort_by_key(|entry| entry.undoable == 0);
             }
-            self.entry = None;
+            self.entry = Some(0);
             if !self.runs.iter().any(|run| Some(run.run) == self.current) {
                 self.current = self.runs.first().map(|run| run.run);
             }
@@ -118,7 +118,7 @@ impl View {
                 row(ui, rect, r, p, &self.runs[at], env);
             });
             if let Some(run) = did.moved.and_then(|at| self.runs.get(at)) {
-                (self.current, self.entry) = (Some(run.run), None);
+                (self.current, self.entry) = (Some(run.run), Some(0));
             }
         });
     }
@@ -129,7 +129,7 @@ impl View {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if run.undoable > 0 {
                     ui.add_enabled_ui(!env.working, |ui| {
-                        let text = t("{} zurückholen", "Undo {}").replace("{}", &changes(run.undoable));
+                        let text = t("{} zurückholen", "Undo {}").replace("{}", &changes(run.undoable as u64));
                         if parts::main_button(ui, &text, run.admin).clicked() {
                             acts.push(Act::Undo(run.run));
                         }
@@ -150,15 +150,32 @@ impl View {
             ui.label(parts::weak(ui, text));
             return;
         }
+        if let Some(entry) = self.entry.and_then(|at| run.entries.get(at)) {
+            egui::Panel::bottom("history why").resizable(false).frame(egui::Frame::new()).show(ui, |ui| {
+                ui.add_space(step::XS);
+                let what = get(&entry.what);
+                if !what.is_empty() {
+                    parts::fact_with(ui, t("Warum", "Why"), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(what);
+                            if let Some(source) = &entry.source {
+                                parts::source(ui, source);
+                            }
+                        });
+                    });
+                }
+                // The row has the reason in its place then.
+                if entry.open.is_some() && !entry.path.is_empty() {
+                    let color = pal(ui).text;
+                    parts::fact_with(ui, t("Ort", "Place"), |ui| parts::path(ui, &entry.path, color));
+                }
+            });
+        }
         let did = parts::list(ui, "entries", run.entries.len(), self.entry, false, |ui, at, rect, r, p| {
             entry(ui, rect, r, p, &run.entries[at], &name(&run.entries[at], found));
         });
         self.entry = did.moved.or(self.entry);
     }
-}
-
-pub fn changes(count: usize) -> String {
-    many(count as u64, t("Änderung", "change"), t("Änderungen", "changes"))
 }
 
 /// What an entry is called. Without a title in the log the finding may still be there and know it.
@@ -189,29 +206,6 @@ fn state(entry: &Entry) -> Option<(&'static str, String)> {
         WayBack::None => (icon::X, t("endgültig weg", "gone for good")),
     };
     Some((sign, word.to_owned()))
-}
-
-/// What can still be brought back of a run.
-fn back(run: &Run) -> String {
-    if run.undoable > 0 {
-        format!("{} {}", changes(run.undoable), t("zurückholbar", "can be undone"))
-    } else if run.undone {
-        t("Zurückgeholt", "Undone").to_owned()
-    } else {
-        let done = || run.entries.iter().filter(|entry| entry.count > 0);
-        let some_in_bin = done().any(|entry| entry.back == WayBack::Bin || entry.in_bin > 0);
-        let some_gone = done().any(|entry| match entry.back {
-            WayBack::History => false,
-            WayBack::Bin => entry.in_bin < entry.bytes,
-            WayBack::None => true,
-        });
-        match (some_in_bin, some_gone) {
-            (true, true) => t("Teils im Papierkorb", "Partly in the recycle bin"),
-            (true, false) => t("Im Papierkorb", "In the recycle bin"),
-            _ => t("Endgültig gelöscht", "Deleted for good"),
-        }
-        .to_owned()
-    }
 }
 
 fn row(ui: &Ui, rect: Rect, r: &Response, p: &Pal, run: &Run, env: &Env) {

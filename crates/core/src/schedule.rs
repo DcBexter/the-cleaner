@@ -95,6 +95,8 @@ fn settings(file: &Path, history: &Journal) -> Result<Settings, Text> {
             bytes: 0,
             in_bin: 0,
             count: 0,
+            what: Text::default(),
+            source: None,
             open: Some(why.clone()),
             back: WayBack::None,
             backup: None,

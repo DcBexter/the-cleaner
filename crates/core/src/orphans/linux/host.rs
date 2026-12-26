@@ -93,8 +93,9 @@ pub(super) struct Host<'a> {
 
 impl<'a> Host<'a> {
     /// `None` where "missing" means nothing: in a container the programs of the home folder are outside, and on an
-    /// immutable system the programs come and go with the image or lie in another place.
-    pub fn open(cx: &'a Context, root: &Path, call: Call<'a>) -> Option<Self> {
+    /// immutable system the programs come and go with the image or lie in another place. The error is the file that is
+    /// there but cannot be read, and without it nobody can say what is missing.
+    pub fn open(cx: &'a Context, root: &Path, call: Call<'a>) -> Result<Option<Self>, String> {
         let mut host = Self {
             cx,
             root: root.to_path_buf(),
@@ -116,28 +117,33 @@ impl<'a> Host<'a> {
             "/gnu/store",
         ];
         // LXC and nspawn say it here. For systemd WSL is one too, but there the programs are its own.
-        let container = host.read_any("/run/systemd/container").ok()?;
+        let container = host.need("/run/systemd/container")?;
         if cx.var("container").is_some()
             || !matches!(container.trim(), "" | "wsl")
             || marks.iter().any(|mark| host.is_there(mark))
         {
-            return None;
+            return Ok(None);
         }
         let home = cx.var("HOME").map(|home| home.trim_end_matches('/').to_owned()).filter(|h| h.starts_with('/'));
         if !host.read_mounts(home.as_deref())? {
-            return None;
+            return Ok(None);
         }
         // Whoever has administrator rights must not write into the profile of somebody else.
         host.home = home.filter(|home| !context::is_elevated() || belongs_to_root(&host.at(home)));
         host.session_bin = host.session_bin();
-        Some(host)
+        Ok(Some(host))
+    }
+
+    /// [`Host::read_any`] for a file we cannot do without. The error is its path.
+    fn need(&self, path: &str) -> Result<String, String> {
+        self.read_any(path).map_err(|_| path.to_owned())
     }
 
     /// Fills `mounts`. `false`: the system itself is read-only or lies in layers, so nothing can be changed for good.
-    /// `None` when a list of drives is there but cannot be read: then nobody knows what is only not connected.
-    fn read_mounts(&mut self, home: Option<&str>) -> Option<bool> {
+    /// An error when a list of drives is there but cannot be read: then nobody knows what is only not connected.
+    fn read_mounts(&mut self, home: Option<&str>) -> Result<bool, String> {
         let mut mounted = Vec::new();
-        for line in self.read_any("/proc/self/mountinfo").ok()?.lines() {
+        for line in self.need("/proc/self/mountinfo")?.lines() {
             // 36 35 98:0 /root /mount/point rw,noatime master:1 - ext4 /dev/sda1 rw
             let Some((front, back)) = line.split_once(" - ") else { continue };
             let front: Vec<_> = front.split(' ').collect();
@@ -147,7 +153,7 @@ impl<'a> Host<'a> {
             let read_only =
                 options.split(',').chain(back.next_back().unwrap_or_default().split(',')).any(|o| o == "ro");
             if matches!(*point, "/" | "/usr") && (read_only || kind == "overlay") {
-                return Some(false);
+                return Ok(false);
             }
             // Nobody knows how long the network takes, and an empty folder of autofs says nothing.
             let far = matches!(
@@ -159,12 +165,18 @@ impl<'a> Host<'a> {
             mounted.push((point, near));
         }
         // Drives that belong here but are not connected right now
-        let table = self.read_any("/etc/fstab").ok()?;
+        let table = self.need("/etc/fstab")?;
         let table = table.lines().filter(|line| !line.trim_start().starts_with('#'));
         let mut known: Vec<_> = table.filter_map(|line| line.split_whitespace().nth(1)).map(unescape).collect();
-        for unit in self.list("/etc/systemd/system")? {
+        const UNITS: &str = "/etc/systemd/system";
+        for unit in self.list(UNITS).ok_or(UNITS)? {
             if unit.name.ends_with(".mount") || unit.name.ends_with(".automount") {
-                let text = self.read_any(&format!("/etc/systemd/system/{}", unit.name)).ok()?;
+                let path = format!("{UNITS}/{}", unit.name);
+                // Switched off for good with `systemctl mask`. So it names no drive.
+                if unit.is_link && self.link(&path).is_some_and(|to| to.ends_with("/dev/null")) {
+                    continue;
+                }
+                let text = self.need(&path)?;
                 known
                     .extend(text.lines().filter_map(|l| l.strip_prefix("Where=")).map(|point| point.trim().to_owned()));
             }
@@ -172,7 +184,7 @@ impl<'a> Host<'a> {
         known.retain(|point| point.len() > 1 && point.starts_with('/') && !mounted.iter().any(|(m, _)| m == point));
         self.mounts.extend(known.into_iter().map(|point| (point, false)));
         self.mounts.extend(mounted);
-        Some(true)
+        Ok(true)
     }
 
     /// Where programs of the session may be. We may run with a shorter PATH than the desktop, so the usual folders

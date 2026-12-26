@@ -424,6 +424,11 @@ impl Places {
         self.temp.iter().any(|temp| is_in(&key, temp))
     }
 
+    /// Is this a temp folder itself?
+    pub(crate) fn temp_top(&self, folder: &Path) -> bool {
+        self.temp.contains(&norm(folder))
+    }
+
     /// Lies the folder of this set in a temp folder, or one in it?
     pub(crate) fn meets_temp(&self, set: &FileSet) -> bool {
         let key = norm(&set.folder);
@@ -437,6 +442,7 @@ impl Places {
             !set.only.is_empty() && set.only.iter().all(|p| p.chars().any(|c| !matches!(c, '*' | '?' | '.')));
         let flat = !set.deep && !set.whole;
         match self.level(&set.folder) {
+            _ if set.chosen => self.may_choose(&set.folder).ok()?,
             Level::Free => {}
             Level::Shared if real_pattern && flat => {}
             // Many people keep their projects in Documents. What a tool has built there may go.

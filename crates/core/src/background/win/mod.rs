@@ -18,9 +18,9 @@ use crate::sweep;
 use crate::text::{Text, t};
 use owner::Owner;
 use process::{About, Files, Helpers, PATIENCE, Process, Processes, Usage, is_below, is_file, same};
+use rust_bausteine::files;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{OnceLock, mpsc};
 use std::thread;
 use std::time::Instant;
@@ -303,16 +303,8 @@ pub(super) fn list(cx: &Context, found: &(dyn Fn(Item) + Sync)) {
 
 /// Does `work` for every number below `count`, on several threads: reading what a program file says takes a while.
 fn spread(count: usize, work: impl Fn(usize) + Sync) {
-    let next = AtomicUsize::new(0);
-    thread::scope(|scope| {
-        for _ in 0..count.min(8) {
-            scope.spawn(|| {
-                while let Some(index) = Some(next.fetch_add(1, Ordering::Relaxed)).filter(|index| *index < count) {
-                    work(index);
-                }
-            });
-        }
-    });
+    let all: Vec<usize> = (0..count).collect();
+    files::map(&all, &|index| work(*index));
 }
 
 fn process_item(key: &str, group: &[&Process], parts: &Parts) -> Item {

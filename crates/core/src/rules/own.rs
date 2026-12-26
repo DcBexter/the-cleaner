@@ -96,7 +96,7 @@ fn draft(cx: &Context, rule: &Rule) -> Result<Draft, Why> {
     if places.is_empty() && rule.env.is_empty() && registry.is_empty() {
         return Err(Why::OtherSystem);
     }
-    let changes: Vec<Change> = registry.iter().filter_map(|key| change(key)).collect();
+    let changes: Vec<Change> = registry.iter().flat_map(|key| keys(key)).filter_map(|key| change(&key)).collect();
     let mut sets = Vec::new();
     // Every program of this user can set a variable. So none of them decides what goes with administrator rights:
     // neither here nor in the part of a finding that asks for them.
@@ -184,6 +184,13 @@ fn take(cx: &Context, rule: &Rule, find: impl Fn(&str) -> Vec<PathBuf>, raw: &st
         }
     }
     out
+}
+
+/// `HKCU/Software/X/*/Y`: the keys with a `Y` in every key below `X`. All others are what they say.
+fn keys(raw: &str) -> Vec<String> {
+    let Some((above, below)) = raw.split_once("/*/") else { return vec![raw.to_owned()] };
+    let names = super::ask::subkeys(&above.replace('/', "\\"));
+    names.into_iter().map(|name| format!("{above}/{name}/{below}")).collect()
 }
 
 /// `HKCU/Software/X` is a key with everything below it, `HKCU/Software/X:Name` one value. Only what is there.
@@ -407,6 +414,33 @@ mod tests {
             }
         }
         assert!(met > 0, "at least the pinned folders of Explorer");
+    }
+
+    /// The folders pinned in Explorer lie among the jump lists. What programs have pinned goes, so nobody may get rid of
+    /// it without a question.
+    #[test]
+    fn what_somebody_pinned_stays_in_explorer_and_is_asked_about_elsewhere() {
+        let rule = rules().iter().find(|rule| rule.id == "trace-jump-lists").unwrap();
+        assert!(rule.keep.iter().any(|name| name == "f01b4d95cf55d32a.automaticDestinations-ms"));
+        assert_eq!(risk(&rule.risk), Some(crate::Risk::Costs));
+    }
+
+    /// What CCleaner clears from the start, and `sweep` lets each of them go.
+    #[test]
+    fn the_traces_of_windows_are_complete_and_may_go() {
+        let all: Vec<&String> = rules().iter().flat_map(|rule| &rule.registry).collect();
+        let explorer = "HKCU/Software/Microsoft/Windows/CurrentVersion/Explorer";
+        for name in ["RecentDocs", "RunMRU", "TypedPaths", "Map Network Drive MRU", "UserAssist/*/Count"] {
+            assert!(all.contains(&&format!("{explorer}/{name}")), "{name}");
+        }
+        for key in all {
+            let change = Change::RegKey { key: key.replace('*', "{x}").replace('/', "\\") };
+            assert!(crate::sweep::registry::allowed(&change).is_ok(), "{key}");
+        }
+        let found = keys("HKCU/Software/Microsoft/Windows/*/Explorer");
+        let expected = "HKCU/Software/Microsoft/Windows/CurrentVersion/Explorer".to_owned();
+        assert_eq!(found.contains(&expected), cfg!(windows), "{found:?}");
+        assert_eq!(keys("HKCU/Software/X"), ["HKCU/Software/X"]);
     }
 
     #[test]

@@ -16,14 +16,14 @@ Für alle, die Platz und Ordnung wollen, ohne etwas kaputt zu machen: The Cleane
 
 ## Was es kann
 
-- **Aufräumen:** Zwischenspeicher, Protokolle und Reste, sortiert nach Risiko. Für Windows sind rund 4.000 Regeln schon dabei.
+- **Aufräumen:** Zwischenspeicher, Protokolle und Reste, sortiert nach Risiko. Für Windows sind rund 4.000 Regeln schon dabei. In den Einstellungen lassen sich eigene Ordner dazu eintragen, ihr Inhalt kommt in den Papierkorb.
 - **Speicherplatz:** Laufwerke und Ordner einlesen und sehen, was sie belegt: nach Größe, als Kachelkarte, die größten Dateien und Duplikate. Was dort gefahrlos weg kann, ist gekennzeichnet.
 - **Verwaistes:** Einträge in Registry, Autostart, Diensten und PATH, deren Programm es nicht mehr gibt.
 - **Hintergrund:** Was läuft, was es verbraucht und ob man es braucht. Abschalten lässt sich zurücknehmen.
 - **Programme:** Entfernen samt Resten, auch mitgelieferte Apps.
 - **Für Entwickler:** Alte Build-Ordner, liegen gebliebene Git-Worktrees, Paket-Caches, doppelte Werkzeug-Fassungen und Docker- und WSL-Abbilder, die nach dem Löschen groß bleiben.
 - **Tempo-Check:** Nennt nur, was den Computer wirklich bremst. Einen Wunderknopf für mehr Arbeitsspeicher gibt es nicht.
-- **Protokoll:** Was wurde wann gelöscht? Auf Wunsch abschaltbar.
+- **Protokoll:** Was wurde wann und warum gelöscht? Auf Wunsch abschaltbar.
 - **Terminal:** Alles geht auch ohne Fenster, etwa auf einem Server über SSH: [Befehle und JSON](docs/terminal.md).
 
 ## Herunterladen

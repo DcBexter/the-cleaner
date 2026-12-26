@@ -360,9 +360,14 @@ Mit `--json` antwortet jeder Befehl mit einem JSON-Dokument auf der Standardausg
           "id": "own:temp",
           "open": null,
           "path": "C:\\Users\\Alex\\AppData\\Local\\Temp\\data_1",
+          "source": "https://github.com/DcBexter/the-cleaner",
           "title": {
             "de": "Temporäre Dateien",
             "en": "Temporary files"
+          },
+          "what": {
+            "de": "Reste von Installationen und Updates",
+            "en": "Leftovers of installations and updates"
           }
         }
       ],
@@ -374,6 +379,8 @@ Mit `--json` antwortet jeder Befehl mit einem JSON-Dokument auf der Standardausg
   ]
 }
 ```
+
+`what` und `source` sagen, warum es weg ist: der Satz des Fundes und die Regel oder Adresse dahinter. `source` fehlt bei Spuren, beides bei Einträgen älterer Versionen.
 
 `the-cleaner-cli schedule --json`
 

@@ -2,6 +2,7 @@
 //! system at most once, so thousands of rules that look at the same folders run through in milliseconds.
 
 use crate::progress::Progress;
+use crate::settings::Folder;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -28,6 +29,7 @@ pub struct Context {
     running: OnceLock<HashSet<String>>,
     stop: Mutex<Arc<AtomicBool>>,
     asked: OnceLock<Vec<String>>,
+    folders: OnceLock<Vec<Folder>>,
 }
 
 impl Context {
@@ -52,6 +54,7 @@ impl Context {
             running: OnceLock::from(running.iter().map(|name| plain_name(name)).collect::<HashSet<_>>()),
             stop: Mutex::default(),
             asked: OnceLock::new(),
+            folders: OnceLock::new(),
         }
     }
 
@@ -68,6 +71,15 @@ impl Context {
     /// `scan` says here who may cancel this run.
     pub(crate) fn watch(&self, progress: &Progress) {
         *self.stop.lock().unwrap_or_else(PoisonError::into_inner) = progress.shared_flag();
+    }
+
+    /// The folders from the settings that are emptied along with the rest. `scan` says which.
+    pub(crate) fn folders(&self) -> &[Folder] {
+        self.folders.get().map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn set_folders(&self, folders: &[Folder]) {
+        let _ = self.folders.set(folders.to_vec());
     }
 
     /// Set as soon as the user cancels the search. For everything that takes long, such as `files::measure`: nobody
