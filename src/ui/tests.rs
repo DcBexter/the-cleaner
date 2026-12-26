@@ -612,11 +612,15 @@ fn the_keyboard_stays_with_its_row_when_others_move() {
     let mut safe = safe;
     safe.sort_by_key(|finding| finding.bytes);
     let costs = others.into_iter().find(|finding| finding.risk == Risk::Costs).unwrap();
-    let (first, more) = (vec![costs.clone()], safe);
+    let all = 1 + safe.len();
+    let rest = safe.split_off(10);
+    let parts = [vec![costs.clone()], safe, rest];
     let (go_on, wait) = std::sync::mpsc::channel::<()>();
+    let (tell, there) = std::sync::mpsc::channel::<()>();
     let stream = Stream::start(&ctx, move |_, found| {
-        for part in [first, more] {
+        for part in parts {
             part.into_iter().for_each(|finding| found(crate::world::Found { finding, running: None }));
+            let _ = tell.send(());
             let _ = wait.recv();
         }
     });
@@ -635,9 +639,15 @@ fn the_keyboard_stays_with_its_row_when_others_move() {
     rig.run_steps(3);
     assert!(focused_row(&rig).is_some_and(|row| row.starts_with(&name)));
 
-    // a whole group comes in above it, more than the window can show
-    go_on.send(()).unwrap();
-    lines(&mut rig, 10);
+    // A whole group comes in above it, more than the window can show, and then again as many at once. After that nothing
+    // comes any more that would scroll to the row once again.
+    there.recv().unwrap();
+    for count in [11, all] {
+        go_on.send(()).unwrap();
+        there.recv().unwrap();
+        lines(&mut rig, count);
+    }
+    rig.run_steps(20);
     assert!(focused_row(&rig).is_some_and(|row| row.starts_with(&name)), "{:?}", focused_row(&rig));
     // up to the group above: these rows change places at the end
     for _ in 0..2 {

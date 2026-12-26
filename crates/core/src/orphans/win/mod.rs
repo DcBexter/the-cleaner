@@ -17,10 +17,12 @@ use crate::finding::{Area, Change, Finding, Part, Plan, RegData, Risk};
 use crate::key::{self, Key};
 use crate::sweep::{self, rights};
 use crate::text::{Text, t};
+use rust_bausteine::files;
 use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::mem::offset_of;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread;
@@ -300,20 +302,21 @@ impl<'a> Computer<'a> {
     }
 }
 
-/// Shares the items among a few threads. Opening keys and files is mostly waiting. A thread that crashes only loses its
-/// own part, so entries may be missing but never wrong.
-fn share<T: Send, R: Send>(mut items: Vec<T>, threads: usize, work: impl Fn(Vec<T>) -> Vec<R> + Sync) -> Vec<R> {
-    let size = items.len().div_ceil(threads.max(1)).max(1);
+/// Shares the items in parts among the threads everything here uses. Opening keys and files is mostly waiting. A crash
+/// only costs its own part, so entries may be missing but never wrong.
+fn share<T: Send, R: Send>(mut items: Vec<T>, parts: usize, work: impl Fn(Vec<T>) -> Vec<R> + Sync) -> Vec<R> {
+    let size = items.len().div_ceil(parts.max(1)).max(1);
     let mut parts = Vec::new();
     while items.len() > size {
         parts.push(items.split_off(items.len() - size));
     }
     parts.push(items);
-    let work = &work;
-    thread::scope(|scope| {
-        let threads: Vec<_> = parts.into_iter().rev().map(|part| scope.spawn(move || work(part))).collect();
-        threads.into_iter().flat_map(|thread| thread.join().unwrap_or_default()).collect()
-    })
+    let parts: Vec<_> = parts.into_iter().rev().map(|part| Mutex::new(Some(part))).collect();
+    let one = |part: &Mutex<Option<Vec<T>>>| {
+        let part = part.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+        catch_unwind(AssertUnwindSafe(|| work(part))).unwrap_or_default()
+    };
+    files::map(&parts, &one).into_iter().flatten().collect()
 }
 
 /// Variables every process gets from Windows, and where the registry says what is in them. Straight from there: any
