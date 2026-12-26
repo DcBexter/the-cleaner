@@ -23,7 +23,8 @@ use crate::sweep;
 use crate::sweep::files::{Linked, all_goes};
 use crate::text::{Text, t};
 use rust_bausteine::files::{Entry, Place};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -49,6 +50,14 @@ const COMPARED: u64 = 64 << 20;
 const NAMES: usize = 5;
 /// So many files are in one question to Git. Windows takes 32,767 characters.
 const ASKED: usize = 64;
+/// Endings of what people write and hardly any build makes. `own` knows better, but only looks where programs are started.
+/// In the rest of a build folder nothing but these counts: tools put texts, pictures and archives there too.
+const DOCUMENTS: &[&str] = &[
+    "doc", "docm", "docx", "dot", "dotx", "odp", "ods", "odt", "pages", "pdf", "potx", "ppt", "pptm", "pptx", "psd",
+    "rtf", "vsdx", "xcf", "xls", "xlsb", "xlsm", "xlsx",
+];
+/// A folder with one of these is a package somebody published. Its documents came along with it.
+const PACKAGED: &[&str] = &["package.json", "composer.json", "Cargo.toml", "mix.exs"];
 
 /// In the entry while something is not finished yet
 const HALFWAY: &[&str] = &[
@@ -753,7 +762,8 @@ struct Status {
     /// All it keeps track of: the [`comparable`] name, and the ID of the content
     tracked: HashMap<String, String>,
     untracked: Vec<String>,
-    ignored: Vec<String>,
+    /// And whether it is a folder with everything in it. A link is none.
+    ignored: Vec<(String, bool)>,
     changed: Vec<String>,
     missing: Vec<String>,
     head: Option<Head>,
@@ -797,7 +807,7 @@ fn status(repo: &Repo, top: &Path) -> Result<Status, No> {
             },
             "1" if rest.starts_with(".D ") => status.missing.push(name_behind(rest, 7)),
             "?" => status.untracked.push(rest.trim_end_matches('/').to_owned()),
-            "!" => status.ignored.push(rest.trim_end_matches('/').to_owned()),
+            "!" => status.ignored.push((rest.trim_end_matches('/').to_owned(), rest.ends_with('/'))),
             "1" => status.changed.push(name_behind(rest, 7)),
             _ => status.changed.push(name_behind(rest, 9)),
         }
@@ -837,6 +847,8 @@ fn really_changed(repo: &Repo, tracked: &HashMap<String, String>, names: &[Strin
 struct Seen {
     /// Files that are neither tracked nor built, and keys in build folders, with their size
     unknown: Mutex<Vec<(PathBuf, u64)>>,
+    /// [`DOCUMENTS`] in build folders, with their size
+    documents: Mutex<Vec<(PathBuf, u64)>>,
     /// Files Git has that somebody touched after the last change they tell of
     touched: Mutex<Vec<PathBuf>>,
     /// The same for links
@@ -906,8 +918,15 @@ impl Round<'_> {
             return Err(No::recent());
         }
 
-        let ignored: Vec<PathBuf> = ignored.iter().map(|name| top.join(name)).collect();
-        let parts = projects::built_in(self.cx, top, &ignored);
+        let ignored: Vec<(PathBuf, bool)> =
+            ignored.iter().map(|(name, is_folder)| (top.join(name), *is_folder)).collect();
+        // Thousands of files may lie in the same folder.
+        let folders: BTreeSet<&Path> = ignored
+            .iter()
+            .filter_map(|(path, is_folder)| if *is_folder { Some(path.as_path()) } else { path.parent() })
+            .collect();
+        let folders: Vec<PathBuf> = folders.into_iter().map(Path::to_path_buf).collect();
+        let parts = projects::built_in(self.cx, top, &folders);
         let project = Project { root: top.to_path_buf(), title: String::new(), parts, changed: 0 };
         let offered: HashSet<String> = self.offered.iter().map(|folder| key(folder)).collect();
         let watches: Vec<(Watch, bool)> = project
@@ -968,10 +987,17 @@ impl Round<'_> {
         let mut unknown = into_inner(seen.unknown);
         unknown.sort();
         let mut left = COMPARED;
+        // Folders in the main copy can be links that lead right back.
+        let mut back: HashMap<PathBuf, bool> = HashMap::new();
         let mut is_copy = |(path, bytes): &(PathBuf, u64)| {
             let Some(other) = main.and_then(|main| Some(main.join(path.strip_prefix(top).ok()?))) else { return false };
             left = left.saturating_sub(*bytes);
-            left > 0 && has_copy(path, &other, top)
+            let Some(folder) = other.parent() else { return false };
+            let leads_back = match back.get(folder) {
+                Some(known) => *known,
+                None => *back.entry(folder.to_path_buf()).or_insert(leads_into(folder, top)),
+            };
+            left > 0 && !leads_back && has_copy(path, &other, *bytes)
         };
         unknown.retain(|file| !is_copy(file));
         if let Some((path, _)) = unknown.iter().find(|(path, _)| is_key(path)) {
@@ -981,8 +1007,9 @@ impl Round<'_> {
                 &format!("“{name}” with keys or passwords is only here"),
             ));
         }
+        let newest = seen.newest.into_inner();
         let mut own: Vec<String> = unknown.iter().map(|(path, _)| inside(path)).collect();
-        let bin = into_the_bin(&unknown, &ignored).ok_or_else(No::unclear)?;
+        let bin = into_the_bin(&unknown, &ignored, newest).ok_or_else(No::unclear)?;
         // The bin takes no links, so the name says how to make it again.
         let mut links = into_inner(seen.links);
         // One to another place in the same worktree is nothing without it.
@@ -991,7 +1018,6 @@ impl Round<'_> {
         let to = |link: &Path| fs::read_link(link).unwrap_or_default().display().to_string().replace(r"\\?\", "");
         own.extend(links.iter().map(|link| format!("{} → {}", inside(link), to(link))));
 
-        let newest = seen.newest.into_inner();
         let (mut built, mut notes) = (Vec::new(), Vec::new());
         for (watch, _) in watches {
             let part = watch.part;
@@ -1007,13 +1033,22 @@ impl Round<'_> {
             let proof = part.rule.proof.iter().filter_map(|proof| proof.rsplit('/').next()).map(str::to_owned);
             let keep: Vec<String> = proof.collect();
             if mixed.contains(&part.folder) {
-                let names = ignored.iter().filter(|path| path.starts_with(&part.folder));
-                let sets = names.filter_map(|path| one_or_all(path, newest));
-                built.extend(sets.map(|set| FileSet { keep: keep.clone(), ..set }));
+                let sets = by_folder(ignored.iter().filter(|(path, _)| path.starts_with(&part.folder)), newest);
+                built.extend(sets.into_iter().map(|set| FileSet { keep: keep.clone(), ..set }));
             } else {
                 built.push(FileSet { keep, ..proven(&part.folder, newest) });
             }
         }
+        // One at the same place in the main copy does not help: that build folder may go in the same run.
+        let mut documents = into_inner(seen.documents);
+        let origins = Origins::new(self.cx, top, &tracked, &documents);
+        documents.retain(|(path, bytes)| {
+            let folder = project.parts.iter().map(|part| &part.folder).find(|folder| path.starts_with(folder));
+            !folder.is_some_and(|folder| origins.has(folder, path, *bytes))
+        });
+        documents.sort();
+        let told: HashSet<String> = own.iter().cloned().collect();
+        own.extend(documents.iter().map(|(path, _)| inside(path)).filter(|name| !told.contains(name)));
         let all_in_bin = !unknown.is_empty() && own.len() == unknown.len();
         notes.sort_by(|a, b| a.de.cmp(&b.de));
         notes.dedup();
@@ -1021,11 +1056,7 @@ impl Round<'_> {
             notes.insert(0, builds::leads_to(top));
         }
         let all = proven(top, newest);
-        let steps = vec![
-            bin.into_iter().map(|set| FileSet { built: all.built.clone(), ..set }).collect(),
-            built,
-            ignored.iter().filter_map(|path| one_or_all(path, newest)).collect(),
-        ];
+        let steps = vec![bin, built, by_folder(&ignored, newest)];
         let sources = vec![FileSet { keep: vec![".git".to_owned()], ..all.clone() }, all];
         let days = (self.now - step) / DAY;
         let missing = missing.len();
@@ -1049,13 +1080,76 @@ impl Round<'_> {
     }
 }
 
-/// What Git ignores under this name: a file, a link, or a folder with everything in it. `None` when it is gone.
-fn one_or_all(path: &Path, newest: i64) -> Option<FileSet> {
-    if fs::symlink_metadata(path).ok()?.is_dir() {
-        return Some(proven(path, newest));
+/// What Git ignores under these names: folders with everything in them, files and links.
+fn by_folder<'a>(ignored: impl IntoIterator<Item = &'a (PathBuf, bool)>, newest: i64) -> Vec<FileSet> {
+    let (folders, files): (Vec<_>, Vec<_>) = ignored.into_iter().partition(|(_, is_folder)| *is_folder);
+    let mut sets: Vec<FileSet> = folders.into_iter().map(|(path, _)| proven(path, newest)).collect();
+    sets.extend(files_of(files.into_iter().map(|(path, _)| path.as_path()), newest));
+    sets
+}
+
+/// One set for all files in the same folder, because each one reads the whole folder.
+fn files_of<'a>(files: impl Iterator<Item = &'a Path>, newest: i64) -> Vec<FileSet> {
+    let mut names: BTreeMap<&Path, BTreeSet<String>> = BTreeMap::new();
+    for file in files {
+        // Others go with the rest of the folder.
+        if let Some((folder, name)) = file.parent().zip(file.file_name().and_then(|name| name.to_str())) {
+            names.entry(folder).or_default().insert(name.to_owned());
+        }
     }
-    let only = vec![path.file_name()?.to_str()?.to_owned()];
-    Some(FileSet { only, deep: false, ..proven(path.parent()?, newest) })
+    let set = |(folder, names): (&Path, BTreeSet<String>)| FileSet {
+        only: names.into_iter().collect(),
+        deep: false,
+        ..proven(folder, newest)
+    };
+    names.into_iter().map(set).collect()
+}
+
+fn is_document(name: &OsStr) -> bool {
+    let ending = Path::new(name).extension();
+    ending.is_some_and(|ending| DOCUMENTS.iter().any(|one| ending.eq_ignore_ascii_case(one)))
+}
+
+/// Where the documents in build folders may come from, if not from the user.
+struct Origins<'a> {
+    cx: &'a Context,
+    top: &'a Path,
+    /// Files Git has, by the names of the documents
+    tracked: HashMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> Origins<'a> {
+    fn new(cx: &'a Context, top: &'a Path, tracked: &'a HashMap<String, String>, documents: &[(PathBuf, u64)]) -> Self {
+        let names = documents.iter().filter_map(|(path, _)| path.file_name()?.to_str().map(comparable));
+        let names: HashSet<String> = names.collect();
+        let mut all: HashMap<&str, Vec<&str>> = HashMap::new();
+        for file in tracked.keys().filter(|_| !names.is_empty()) {
+            let name = file.rsplit('/').next().unwrap_or(file);
+            if names.contains(name) {
+                all.entry(name).or_default().push(file);
+            }
+        }
+        Self { cx, top, tracked: all }
+    }
+
+    /// Did a build copy it from the project, or did it come with a package? `folder` is the build folder.
+    fn has(&self, folder: &Path, path: &Path, bytes: u64) -> bool {
+        let between = path.ancestors().skip(1).take_while(|above| *above != folder);
+        let is_packaged = |above: &Path| {
+            let is_mark = |name: &OsStr| {
+                let lower = name.to_string_lossy().to_lowercase();
+                PACKAGED.iter().any(|mark| name == *mark)
+                    || lower.starts_with("license")
+                    || lower.starts_with("copying")
+            };
+            above.file_name().is_some_and(|name| name == "site-packages")
+                || self.cx.listing(above).iter().any(|entry| !entry.is_dir && is_mark(&entry.name))
+        };
+        let name = path.file_name().and_then(OsStr::to_str).map(comparable).unwrap_or_default();
+        let mut same = self.tracked.get(name.as_str()).into_iter().flatten().map(|file| self.top.join(file));
+        between.into_iter().any(is_packaged)
+            || same.any(|file| fs::metadata(&file).is_ok_and(|meta| meta.len() == bytes) && is_same(path, &file, bytes))
+    }
 }
 
 fn is_key(path: &Path) -> bool {
@@ -1135,6 +1229,8 @@ impl Look<'_> {
         };
         if !is_known {
             lock(&seen.unknown).push((path(), entry.bytes));
+        } else if built.is_some() && is_document(entry.name) {
+            lock(&seen.documents).push((path(), entry.bytes));
         }
     }
 }
@@ -1144,9 +1240,8 @@ fn leads_into(path: &Path, top: &Path) -> bool {
     fs::canonicalize(path).is_ok_and(|to| fs::canonicalize(top).is_ok_and(|top| to.starts_with(top)))
 }
 
-/// Would `other` still be there, with the same content, when everything in `top` is gone? Folders in the main copy can be
-/// links that lead right back.
-fn has_copy(path: &Path, other: &Path, top: &Path) -> bool {
+/// Is `other` a second file with the same content? `path` has this size.
+fn has_copy(path: &Path, other: &Path, bytes: u64) -> bool {
     // On Linux a folder can also be mounted in a second place, and that is no link.
     #[cfg(unix)]
     let is_one_file = {
@@ -1156,11 +1251,9 @@ fn has_copy(path: &Path, other: &Path, top: &Path) -> bool {
     };
     #[cfg(windows)]
     let is_one_file = false;
-    let size = |path: &Path| fs::symlink_metadata(path).ok().filter(|meta| meta.is_file()).map(|meta| meta.len());
-    // A link to a file is no copy of it. What costs most is asked last.
-    size(path).is_some_and(|bytes| {
-        !is_one_file && size(other) == Some(bytes) && !leads_into(other, top) && is_same(path, other, bytes)
-    })
+    // A link to a file is no copy of it.
+    let is_as_large = fs::symlink_metadata(other).is_ok_and(|meta| meta.is_file() && meta.len() == bytes);
+    is_as_large && !is_one_file && is_same(path, other, bytes)
 }
 
 /// Tools link `node_modules` and the like to the main copy, and Git often calls that an unknown file. Is it only such a link,
@@ -1176,7 +1269,8 @@ fn is_shared_link(top: &Path, main: Option<&Path>, name: &str) -> bool {
 /// The same, byte for byte? Both have this size.
 fn is_same(one: &Path, two: &Path, bytes: u64) -> bool {
     let (Ok(mut one), Ok(mut two)) = (fs::File::open(one), fs::File::open(two)) else { return false };
-    let (mut a, mut b) = (vec![0; 64 << 10], vec![0; 64 << 10]);
+    let size = bytes.min(64 << 10) as usize;
+    let (mut a, mut b) = (vec![0; size], vec![0; size]);
     let mut left = bytes;
     while left > 0 {
         let part = left.min(a.len() as u64) as usize;
@@ -1190,20 +1284,21 @@ fn is_same(one: &Path, two: &Path, bytes: u64) -> bool {
 }
 
 /// Each file, or the folder Git ignores as a whole. `None` when Git did not name one of them.
-fn into_the_bin(files: &[(PathBuf, u64)], ignored: &[PathBuf]) -> Option<Vec<FileSet>> {
-    let mut sets = Vec::new();
+fn into_the_bin(files: &[(PathBuf, u64)], ignored: &[(PathBuf, bool)], newest: i64) -> Option<Vec<FileSet>> {
+    let ignored: HashSet<&Path> = ignored.iter().map(|(path, _)| path.as_path()).collect();
+    let (mut single, mut folders) = (Vec::new(), BTreeSet::new());
     for (path, _) in files {
-        let around = ignored.iter().find(|around| path.starts_with(around))?;
-        let set = if around == path {
-            FileSet::file(path.parent()?.to_path_buf(), path.file_name()?.to_str()?, Way::Bin)
+        let around = path.ancestors().find(|around| ignored.contains(around))?;
+        if around == path {
+            path.file_name()?.to_str()?;
+            single.push(around);
         } else {
-            FileSet::all(around.clone(), Way::Bin)
-        };
-        if !sets.contains(&set) {
-            sets.push(set);
+            folders.insert(around);
         }
     }
-    Some(sets)
+    let mut sets = files_of(single.into_iter(), newest);
+    sets.extend(folders.into_iter().map(|folder| proven(folder, newest)));
+    Some(sets.into_iter().map(|set| FileSet { way: Way::Bin, whole: false, ..set }).collect())
 }
 
 /// Asked by `sweep` right before deleting. An answer is only good when the user was told all of it.
