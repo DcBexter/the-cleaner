@@ -391,6 +391,130 @@ mod tests {
         assert!(report.done[0].bytes > 0 && report.done[0].in_bin == 0);
     }
 
+    /// Nothing out of a build folder comes back, so a document is named wherever it lies in there.
+    #[test]
+    fn documents_anywhere_in_a_build_folder_are_named() {
+        let bed = Bed::new();
+        plant(&bed.shop, ".gitignore", "target/\nnode_modules/\n");
+        plant(&bed.shop, "package-lock.json", "{}");
+        plant(&bed.shop, "templates/letter.docx", "a template");
+        git(&bed.shop, &["add", "."]);
+        git(&bed.shop, &["commit", "-q", "-m", "node"]);
+        let tree = bed.tree("fix-7");
+        build(&tree, 5);
+        for (file, text) in [
+            // What Cargo, npm and packages leave behind
+            ("target/doc/static.files/license.txt", "x"),
+            ("target/doc/logo.svg", "x"),
+            ("target/tmp/seen.txt", "x"),
+            ("target/debug/build/zlib-1/out/zlib/LICENSE", "x"),
+            ("target/debug/build/zlib-1/out/zlib/doc/algorithm.pdf", "x"),
+            ("target/package/shop-1.0.0/Cargo.toml", "x"),
+            ("target/package/shop-1.0.0/docs/manual.pdf", "x"),
+            ("node_modules/.package-lock.json", "{}"),
+            ("node_modules/@some/tables/package.json", "{}"),
+            ("node_modules/@some/tables/test/sample.xlsx", "x"),
+            // Copied by the build
+            ("target/classes/letter.docx", "a template"),
+            // Called like a licence, but none
+            ("target/sub/License agreement.txt", "x"),
+            ("target/sub/license-check.js", "x"),
+        ] {
+            plant(&tree, file, text);
+        }
+        let plain = bed.offer();
+        assert_eq!(plain.risk, Risk::Costs, "{}", plain.what.en);
+
+        for file in [
+            "target/sub/thesis.docx",
+            "target/sub/License agreement.docx",
+            "target/sub/licensed.pdf",
+            "target/sub/copying.pdf",
+            "target/Budget.XLSX",
+            "target/debug/deps/thesis.pdf",
+            "target/classes/letter.docx",
+            "node_modules/thesis.odt",
+            "node_modules/mine/thesis.docx",
+        ] {
+            let before = fs::read(tree.join(file)).ok();
+            plant(&tree, file, "mine");
+            let one = bed.offer();
+            assert!(one.what.en.contains(&format!("Only here are: {file}.")), "{file}");
+            assert!(one.after.en.contains("They are gone afterwards."));
+            assert_eq!((one.risk, one.way_back()), (Risk::Touchy, WayBack::None));
+            // Whoever was not told about it keeps the whole worktree.
+            let report = bed.clean(&plain);
+            assert!(report.done.is_empty() && report.open[0].why.en.contains("has changed since"));
+            assert!(tree.join(file).exists() && tree.join("target/debug/deps/libshop.rlib").exists());
+            // The build folder of the main copy may go in the same run, so one in there is no copy.
+            plant(&bed.shop, file, "mine");
+            assert_eq!(bed.offer().risk, Risk::Touchy);
+            fs::remove_file(bed.shop.join(file)).unwrap();
+            match before {
+                Some(before) => fs::write(tree.join(file), before).unwrap(),
+                None => fs::remove_file(tree.join(file)).unwrap(),
+            }
+        }
+        // One document is no reason to keep quiet about another one.
+        let both = ["target/sub/License agreement.docx", "target/sub/thesis.docx"].map(|file| {
+            plant(&tree, file, "mine");
+            tree.join(file)
+        });
+        let names = "Only here are: target/sub/License agreement.docx, target/sub/thesis.docx.";
+        let one = bed.offer();
+        assert!(one.risk == Risk::Touchy && one.what.en.contains(names), "{}", one.what.en);
+        both.iter().for_each(|file| fs::remove_file(file).unwrap());
+        bed.is_clean(&bed.offer());
+        assert!(!tree.exists());
+    }
+
+    /// Each set reads its whole folder, so a set for each file would take a minute for ten thousand of them.
+    #[test]
+    fn ignored_files_in_one_folder_are_one_set() {
+        const MANY: usize = 300;
+        let bed = Bed::new();
+        plant(&bed.shop, ".gitignore", "target/\n*.o\n");
+        plant(&bed.shop, "target/debug/deps/a.txt", "kept\n");
+        git(&bed.shop, &["add", "."]);
+        git(&bed.shop, &["add", "-f", "target/debug/deps/a.txt"]);
+        git(&bed.shop, &["commit", "-q", "-m", "kept"]);
+        let tree = bed.tree("fix-7");
+        build(&tree, 5);
+        for number in 0..MANY {
+            plant(&tree, &format!("target/debug/deps/{number}.rlib"), "x");
+            plant(&tree, &format!("src/Part {number}.o"), "x");
+        }
+        let checked = || {
+            let Plan::Worktrees(list) = bed.offer().plan else { panic!() };
+            still(&list[0], &Progress::new()).ok().unwrap()
+        };
+        let names = |sets: &[FileSet], folder: &str| {
+            let mine: Vec<_> = sets.iter().filter(|set| set.folder == tree.join(folder)).collect();
+            assert_eq!(mine.len(), 1);
+            mine[0].only.len()
+        };
+        let one = checked();
+        assert_eq!(one.steps[0].len(), 1);
+        assert_eq!(one.steps[0][0].way, crate::finding::Way::Bin);
+        assert_eq!(names(&one.steps[0], "src"), MANY);
+        assert_eq!(names(&one.steps[1], "target/debug/deps"), MANY + 1);
+
+        // The same in the main copy, so nothing goes into the bin of whoever runs the tests.
+        (0..MANY).for_each(|number| plant(&bed.shop, &format!("src/Part {number}.o"), "x"));
+        let one = checked();
+        assert!(one.steps[0].is_empty());
+        assert_eq!(names(&one.steps[2], "src"), MANY);
+        for (step, folder, ending) in [(1, "target/debug/deps", "rlib"), (2, "src", "o")] {
+            let gone = files::clean_proven(&one.steps[step], &one.linked, false, &Progress::new());
+            assert!(gone.open.is_none() && gone.count >= MANY as u64);
+            let left = all_in(&tree.join(folder));
+            assert!(!left.is_empty() && left.iter().all(|path| path.extension().unwrap() != ending));
+        }
+        assert_eq!(git(&tree, &["status", "--porcelain"]), "");
+        bed.is_clean(&bed.offer());
+        assert!(!tree.exists());
+    }
+
     /// On the runners of GitHub only: it fills the recycle bin there.
     #[test]
     fn system_own_files_of_a_worktree_go_into_the_bin() {

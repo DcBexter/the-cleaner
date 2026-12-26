@@ -103,7 +103,8 @@ pub struct Built {
     /// Where in it the tool itself puts Git repositories. One in any other place belongs to somebody.
     pub repos: &'static [String],
     /// Of a worktree: everything in it was just found in the repository or in the main copy as well, so files with keys
-    /// go too. Only what is not newer than `newest` goes.
+    /// go too. Only what is not newer than `newest` goes. There can be thousands of names in `only`, so there they are no
+    /// patterns but exactly the names, in order.
     pub proven: bool,
 }
 
@@ -205,7 +206,11 @@ impl FileSet {
     /// The part of [`FileSet::accepts`] about one file: name and age. `touched` is the latest time there is, not only
     /// that of the content: what is unpacked or copied brings an old one along.
     pub(crate) fn takes(&self, name: &str, touched: i64, now: i64) -> bool {
-        (self.only.is_empty() || self.only.iter().any(|pattern| wildcard(pattern, name)))
+        let is_named = || match &self.built {
+            Some(built) if built.proven => self.only.binary_search_by(|one| one.as_str().cmp(name)).is_ok(),
+            _ => self.only.iter().any(|pattern| wildcard(pattern, name)),
+        };
+        (self.only.is_empty() || is_named())
             && !self.keep.iter().any(|pattern| wildcard(pattern, name))
             && self.rested(touched, now)
             && match &self.built {
