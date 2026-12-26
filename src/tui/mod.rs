@@ -377,6 +377,11 @@ impl Tui {
         }
     }
 
+    /// Docker may go on counting for minutes after everything else is there. Nobody waits for that.
+    fn searching(&self) -> bool {
+        self.search.as_ref().is_some_and(|search| !search.progress.late())
+    }
+
     fn is_busy(&self) -> bool {
         self.search.is_some()
             || self.programs_in.is_some()

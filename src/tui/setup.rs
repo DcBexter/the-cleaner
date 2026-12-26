@@ -7,14 +7,17 @@ use super::{Tui, World};
 use crate::say::{self, t};
 use crate::{PROGRAM, fetch, harmless};
 use cleaner_core::context;
+use cleaner_core::rules::mine::problem;
 use cleaner_core::rules::store;
 use cleaner_core::schedule::{self, Every};
+use cleaner_core::settings::Folder;
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use std::path::PathBuf;
 
 /// What the settings show and the system has to be asked for.
 pub(super) struct Facts {
@@ -30,6 +33,8 @@ pub(super) struct Setup {
     pub(super) facts: Option<Facts>,
     /// a site is being typed
     pub(super) site: Option<String>,
+    /// the same with a folder
+    pub(super) folder: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +48,8 @@ enum Setting {
     /// There was a list and it is lost
     NoSites,
     Site(String),
+    AddFolder,
+    Folder(Folder),
     Hidden(String),
 }
 
@@ -73,6 +80,8 @@ impl Tui {
         let mut all = vec![Log, Rules, Updates, Schedule, Language, AddSite];
         all.extend(self.set.keep_sites_lost.then_some(NoSites));
         all.extend(self.set.keep_sites.iter().cloned().map(Site));
+        all.push(AddFolder);
+        all.extend(self.set.folders.iter().cloned().map(Setting::Folder));
         all.extend(self.set.ignored.iter().cloned().map(Hidden));
         all
     }
@@ -80,15 +89,16 @@ impl Tui {
     pub(super) fn key_setup(&mut self, code: KeyCode) {
         let all = self.settings();
         let Some(setup) = &mut self.setup else { return };
-        if let Some(site) = &mut setup.site {
+        if let Some(typed) = setup.site.as_mut().or(setup.folder.as_mut()) {
             match code {
-                KeyCode::Char(c) => site.push(c),
-                KeyCode::Backspace => _ = site.pop(),
-                KeyCode::Esc => setup.site = None,
-                KeyCode::Enter => {
-                    let typed = setup.site.take().unwrap_or_default();
-                    self.keep_site(&typed);
-                }
+                KeyCode::Char(c) => typed.push(c),
+                KeyCode::Backspace => _ = typed.pop(),
+                KeyCode::Esc => (setup.site, setup.folder) = (None, None),
+                KeyCode::Enter => match (setup.site.take(), setup.folder.take()) {
+                    (Some(site), _) => self.keep_site(&site),
+                    (_, Some(folder)) => self.add_folder(&folder),
+                    _ => {}
+                },
                 _ => {}
             }
             return;
@@ -116,6 +126,9 @@ impl Tui {
             }
             KeyCode::Delete | KeyCode::Char('x') => {
                 let chosen = all[setup.at.min(last)].clone();
+                if let Setting::Folder(gone) = &chosen {
+                    self.store(|set| set.folders.retain(|one| one.path != gone.path));
+                }
                 if matches!(chosen, Setting::Site(_) | Setting::Hidden(_)) {
                     self.change(chosen);
                 }
@@ -158,6 +171,17 @@ impl Tui {
                     setup.site = Some(String::new());
                 }
             }
+            Setting::AddFolder => {
+                if let Some(setup) = &mut self.setup {
+                    setup.folder = Some(String::new());
+                }
+            }
+            Setting::Folder(folder) => {
+                let next = Folder::AGES.into_iter().find(|days| *days > folder.days).unwrap_or(0);
+                self.store(|set| {
+                    set.folders.iter_mut().filter(|one| one.path == folder.path).for_each(|one| one.days = next);
+                });
+            }
             Setting::NoSites => self.store(|set| set.keep_sites_lost = false),
             Setting::Site(site) => self.store(|set| set.keep_sites.retain(|one| *one != site)),
             Setting::Hidden(id) => {
@@ -191,6 +215,19 @@ impl Tui {
         }
     }
 
+    /// Terminals put quotes around a path that is dropped on them.
+    fn add_folder(&mut self, typed: &str) {
+        let typed = typed.trim().trim_matches(['"', '\'']);
+        if typed.is_empty() {
+            return;
+        }
+        let path = PathBuf::from(typed);
+        match problem(&path) {
+            Some(why) => self.warn(say::get(&why)),
+            None => self.store(|set| set.add_folder(path.clone())),
+        }
+    }
+
     pub(super) fn draw_setup(&mut self, frame: &mut Frame, inner: Rect) {
         let all = self.settings();
         let [head, _, body] =
@@ -210,6 +247,9 @@ impl Tui {
         for (i, one) in all.iter().enumerate() {
             let heading = match one {
                 Setting::AddSite => Some(t("Cookies dieser Seiten bleiben", "Cookies of these sites stay")),
+                Setting::AddFolder => {
+                    Some(t("Eigene Ordner, beim Aufräumen geleert", "Your own folders, emptied when cleaning"))
+                }
                 Setting::Hidden(_) if !matches!(all[i - 1], Setting::Hidden(_)) => {
                     Some(t("Wird nicht mehr vorgeschlagen", "No longer suggested"))
                 }
@@ -275,6 +315,16 @@ impl Tui {
                 Some(site) => vec![format!("{}_", harmless(site)).cyan().bold()],
                 None => vec![t("+ eine Seite hinzufügen", "+ add a site").into()],
             },
+            Setting::AddFolder => match &setup.folder {
+                Some(folder) => vec![format!("{}_", harmless(folder)).cyan().bold()],
+                None => vec![t("+ einen Ordner hinzufügen", "+ add a folder").into()],
+            },
+            Setting::Folder(folder) => {
+                let help =
+                    t("  Leertaste ändert das Alter, x nimmt ihn heraus", "  Space changes the age, x takes it out");
+                let age = say::get(&Folder::age(folder.days)).to_owned();
+                vec![harmless(&folder.path.display().to_string()).into(), format!("  {age}").cyan(), help.dim()]
+            }
             Setting::NoSites => vec![
                 t("Die Liste ging verloren.", "The list was lost.").yellow(),
                 t("  Leertaste: Es gibt keine", "  Space: there is none").dim(),

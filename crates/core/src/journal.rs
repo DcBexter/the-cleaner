@@ -41,6 +41,12 @@ pub struct Entry {
     pub bytes: u64,
     #[serde(default)]
     pub count: u64,
+    /// Why it was there to delete: the sentence of the finding. Empty in lines of older versions.
+    #[serde(default)]
+    pub what: Text,
+    /// The rule or address behind it. Not for traces, see `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// Why something stayed, `None` when everything worked
     #[serde(default)]
     pub open: Option<Text>,
@@ -329,6 +335,8 @@ impl Journal {
                                 path,
                                 bytes: 0,
                                 count,
+                                what: Text::default(),
+                                source: None,
                                 open: None,
                                 back: WayBack::History,
                                 backup: Some(n),
@@ -641,6 +649,8 @@ mod tests {
             path: "p".into(),
             bytes: 3,
             count: 2,
+            what: Text::default(),
+            source: None,
             open: None,
             back: WayBack::None,
             backup: None,

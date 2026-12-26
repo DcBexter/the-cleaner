@@ -198,7 +198,9 @@ area = "system"
 risk = "safe"
 what = ["Zwischengespeicherte Seiten aus dem alten Internet Explorer und von Windows-Komponenten", "Cached pages from old Internet Explorer and Windows components"]
 after = ["Windows legt sie bei Bedarf neu an.", "Windows creates them again when needed."]
-windows = ["%LOCALAPPDATA%/Microsoft/Windows/INetCache"]
+# Never the folder above: in Content.Outlook, Content.Word and Content.MSO beside them lie attachments that were opened
+# from a mail, together with the changes somebody saved in them.
+windows = ["%LOCALAPPDATA%/Microsoft/Windows/INetCache/IE", "%LOCALAPPDATA%/Microsoft/Windows/INetCache/Low/IE"]
 source = "Winapp2: Universal Windows Platform *"
 
 [[rule]]
@@ -327,7 +329,7 @@ id = "trace-recent-files"
 title = ["Zuletzt geöffnete Dateien im Explorer", "Recently opened files in Explorer"]
 area = "traces"
 risk = "safe"
-what = ["Liste der zuletzt geöffneten Dateien", "List of recently opened files"]
+what = ["Verknüpfungen zu zuletzt geöffneten Dateien. Ihre Namen merkt sich Windows noch einmal, siehe „Namen zuletzt geöffneter Dateien“", "Links to recently opened files. Windows remembers their names once more, see “Names of recently opened files”"]
 after = ["Die Liste füllt sich wieder mit neuen Dateien.", "The list fills again with new files."]
 windows = ["%APPDATA%/Microsoft/Windows/Recent"]
 only = ["*.lnk"]
@@ -339,11 +341,51 @@ title = ["Sprunglisten der Programme", "Jump lists of programs"]
 area = "traces"
 risk = "safe"
 what = ["Zuletzt geöffnete Dateien, die Programme in der Taskleiste zeigen", "Recent files that programs show in the taskbar"]
-after = ["Die Listen füllen sich wieder mit neuen Dateien.", "The lists fill again with new files."]
+after = ["Die Listen füllen sich wieder mit neuen Dateien. Was Sie in Sprunglisten angeheftet haben, verschwindet auch. Im Explorer Angeheftetes bleibt.", "The lists fill again with new files. What you have pinned in jump lists goes as well. What is pinned in Explorer stays."]
 windows = ["%APPDATA%/Microsoft/Windows/Recent/AutomaticDestinations", "%APPDATA%/Microsoft/Windows/Recent/CustomDestinations"]
+# The quick access of Explorer: folders somebody pinned
+keep = ["f01b4d95cf55d32a.automaticDestinations-ms"]
 source = "Winapp2: Windows Taskbar *"
 
-# Run dialog history (Explorer/RunMRU) is not in this file yet: no verified source found.
+[[rule]]
+id = "trace-recent-names"
+title = ["Namen zuletzt geöffneter Dateien", "Names of recently opened files"]
+area = "traces"
+risk = "safe"
+what = ["Dateinamen und Ordner, die sich Windows neben den Verknüpfungen merkt", "File names and folders that Windows remembers beside the links"]
+after = ["Die Liste füllt sich wieder mit neuen Dateien.", "The list fills again with new files."]
+registry = ["HKCU/Software/Microsoft/Windows/CurrentVersion/Explorer/RecentDocs"]
+source = "https://github.com/EricZimmerman/RECmd/blob/master/BatchExamples/Kroll_Batch.reb"
+
+[[rule]]
+id = "trace-run-dialog"
+title = ["Verlauf von „Ausführen“", "History of “Run”"]
+area = "traces"
+risk = "safe"
+what = ["Befehle, die unter „Ausführen“ (Windows+R) getippt wurden", "Commands typed into “Run” (Windows+R)"]
+after = ["Die Vorschläge beginnen wieder leer.", "The suggestions start empty again."]
+registry = ["HKCU/Software/Microsoft/Windows/CurrentVersion/Explorer/RunMRU"]
+source = "https://github.com/EricZimmerman/RECmd/blob/master/BatchExamples/Kroll_Batch.reb"
+
+[[rule]]
+id = "trace-network-drives"
+title = ["Zuletzt verbundene Netzlaufwerke", "Recently connected network drives"]
+area = "traces"
+risk = "safe"
+what = ["Adressen, die unter „Netzlaufwerk verbinden“ eingegeben wurden", "Addresses entered under “Map network drive”"]
+after = ["Die Vorschläge beginnen wieder leer. Verbundene Laufwerke bleiben.", "The suggestions start empty again. Connected drives stay."]
+registry = ["HKCU/Software/Microsoft/Windows/CurrentVersion/Explorer/Map Network Drive MRU"]
+source = "https://github.com/EricZimmerman/RECmd/blob/master/BatchExamples/Kroll_Batch.reb"
+
+[[rule]]
+id = "trace-program-starts"
+title = ["Zuletzt und oft gestartete Programme", "Recently and often started programs"]
+area = "traces"
+risk = "safe"
+what = ["Welche Programme gestartet wurden, wie oft und wann zuletzt", "Which programs were started, how often and when last"]
+after = ["Windows zählt nach der nächsten Anmeldung wieder von vorn.", "Windows counts afresh after the next sign-in."]
+registry = ["HKCU/Software/Microsoft/Windows/CurrentVersion/Explorer/UserAssist/*/Count"]
+source = "https://github.com/EricZimmerman/RECmd/blob/master/BatchExamples/Kroll_Batch.reb"
 
 [[rule]]
 id = "trace-explorer-address"

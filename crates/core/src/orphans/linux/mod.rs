@@ -216,8 +216,27 @@ const SEARCHES: &[fn(&Host) -> Vec<Hit>] = &[
 const FINDERS: &[fn(&Host, &Found)] = &[leftovers::flatpak_data, leftovers::snap_data];
 
 pub fn find(cx: &Context, found: &Found) {
-    if let Some(host) = Host::open(cx, Path::new("/"), &packages::call) {
-        search(&host, found);
+    look(cx, Path::new("/"), &packages::call, found);
+}
+
+fn look(cx: &Context, root: &Path, call: packages::Call, found: &Found) {
+    match Host::open(cx, root, call) {
+        Ok(Some(host)) => search(&host, found),
+        Ok(None) => {}
+        // Without a word it would look as if there was nothing.
+        Err(file) => found(hint(
+            "orphan:unread",
+            t("Verwaistes nicht gesucht", "Orphans not searched for"),
+            t(
+                &format!(
+                    "{file} lässt sich nicht lesen. So ist unklar, was fehlt und was nur gerade nicht angeschlossen ist."
+                ),
+                &format!(
+                    "{file} cannot be read. So it is unclear what is missing and what is only not connected right now."
+                ),
+            ),
+            t("Prüfen Sie die Datei, und suchen Sie noch einmal.", "Check the file and search again."),
+        )),
     }
 }
 

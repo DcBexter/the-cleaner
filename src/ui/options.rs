@@ -6,11 +6,14 @@ use super::work::Stream;
 use super::{Act, Env, Look};
 use crate::fetch::Outcome;
 use crate::world::World;
+use cleaner_core::rules::mine::problem;
 use cleaner_core::schedule::{self, Every};
-use cleaner_core::settings::Settings;
+use cleaner_core::settings::{Folder, Settings};
 use cleaner_core::text::Text;
 use eframe::egui::{self, Ui};
 use rust_bausteine::look::{self, icon, pal, step};
+use std::collections::HashMap;
+use std::path::PathBuf;
 
 /// What there is to say about the rules.
 pub struct Rules {
@@ -25,7 +28,12 @@ pub enum Asked {
     Schedule(Option<Every>),
     /// The schedule was changed, or not.
     Set(Option<Every>, Result<(), Text>),
+    /// Which folders of the settings cannot be emptied right now, and why
+    Folders(HashMap<PathBuf, Text>),
 }
+
+/// A folder somebody wants to add, or why it cannot be.
+type Picked = Option<Result<PathBuf, Text>>;
 
 pub struct View {
     asked: bool,
@@ -37,6 +45,10 @@ pub struct View {
     /// Why the schedule could not be set
     refused: Option<Text>,
     site: String,
+    stuck: HashMap<PathBuf, Text>,
+    picking: Option<Stream<Picked>>,
+    /// Why the last folder was not added
+    no_folder: Option<Text>,
 }
 
 impl View {
@@ -50,6 +62,9 @@ impl View {
             schedule: None,
             refused: None,
             site: String::new(),
+            stuck: HashMap::new(),
+            picking: None,
+            no_folder: None,
         }
     }
 
@@ -63,8 +78,15 @@ impl View {
     }
 
     /// Asks for what takes a moment: how many rules fit, and what the system has on schedule.
-    pub fn begin(&mut self, ctx: &egui::Context, world: World) {
+    pub fn begin(&mut self, ctx: &egui::Context, world: World, folders: Vec<Folder>) {
         self.asked = true;
+        if !folders.is_empty() {
+            // A drive that sleeps takes a while to answer.
+            self.streams.push(Stream::once(ctx, move |_| {
+                let why = |folder: Folder| Some((folder.path.clone(), problem(&folder.path)?));
+                Asked::Folders(folders.into_iter().filter_map(why).collect())
+            }));
+        }
         self.ask_rules(ctx, world);
         self.streams.push(Stream::once(ctx, move |_| {
             Asked::Schedule(if world.is_sample() { Some(Every::Month) } else { schedule::current() })
@@ -91,6 +113,7 @@ impl View {
                 Asked::Schedule(every) => self.schedule = Some(every),
                 Asked::Set(every, Ok(())) => (self.schedule, self.refused) = (Some(every), None),
                 Asked::Set(_, Err(why)) => self.refused = Some(why),
+                Asked::Folders(stuck) => self.stuck = stuck,
             }
         }
     }
@@ -108,6 +131,7 @@ impl View {
             ui.label(parts::title(t("Einstellungen", "Settings"), 22.0));
             section(ui, t("Regeln", "Rules"), |ui| self.rules(ui, env, set, acts));
             section(ui, t("Cookies, die bleiben", "Cookies that stay"), |ui| self.sites(ui, set, acts));
+            section(ui, t("Eigene Ordner", "Your own folders"), |ui| self.folders(ui, set, acts));
             section(ui, t("Von selbst aufräumen", "Clean by itself"), |ui| self.schedule(ui, env));
             section(ui, t("Ausgeblendete Vorschläge", "Hidden suggestions"), |ui| {
                 hidden(ui, set, look, found, acts);
@@ -238,6 +262,69 @@ impl View {
                 })));
             }
         });
+    }
+
+    fn folders(&mut self, ui: &mut Ui, set: &Settings, acts: &mut Vec<Act>) {
+        let text = t(
+            "Was darin liegt, kommt beim Aufräumen in den Papierkorb, auch im Zeitplan. Die Ordner selbst bleiben.",
+            "What is in them goes into the recycle bin when cleaning, on schedule too. The folders themselves stay.",
+        );
+        ui.label(parts::weak(ui, text));
+        for folder in &set.folders {
+            let path = folder.path.display().to_string();
+            ui.push_id(&path, |ui| {
+                ui.horizontal(|ui| {
+                    if look::icon_button(ui, icon::X, &format!("{} {path}", t("Entfernen:", "Remove:"))).clicked() {
+                        let gone = folder.path.clone();
+                        acts.push(Act::Sites(Box::new(move |settings| settings.folders.retain(|f| f.path != gone))));
+                    }
+                    let age = super::say::get(&Folder::age(folder.days)).to_owned();
+                    look::menu_button(ui, age, |ui| {
+                        for days in Folder::AGES {
+                            let name = Folder::age(days);
+                            if look::menu_radio(ui, days == folder.days, super::say::get(&name), "").clicked() {
+                                let path = folder.path.clone();
+                                acts.push(Act::Sites(Box::new(move |settings| {
+                                    settings.folders.iter_mut().filter(|f| f.path == path).for_each(|f| f.days = days);
+                                })));
+                                ui.close();
+                            }
+                        }
+                    });
+                    let color = pal(ui).text;
+                    parts::path(ui, &path, color);
+                });
+            });
+            if let Some(why) = self.stuck.get(&folder.path) {
+                let warn = pal(ui).warn;
+                parts::marked(ui, icon::WARNING, super::say::get(why), warn);
+            }
+        }
+        ui.add_enabled_ui(self.picking.is_none(), |ui| {
+            if parts::button(ui, t("Ordner hinzufügen …", "Add a folder …"), false).clicked() {
+                self.no_folder = None;
+                let title = t("Ordner zum Aufräumen auswählen", "Choose a folder to clean");
+                // in a thread, otherwise the window would stand still for as long
+                self.picking = Some(Stream::once(ui.ctx(), move |_| {
+                    let path = rfd::FileDialog::new().set_title(title).pick_folder()?;
+                    Some(problem(&path).map_or(Ok(path), Err))
+                }));
+            }
+        });
+        if let Some(answer) = self.picking.as_ref().and_then(Stream::answer) {
+            self.picking = None;
+            match answer.flatten() {
+                Some(Ok(path)) => {
+                    acts.push(Act::Sites(Box::new(move |settings| settings.add_folder(path.clone()))));
+                }
+                Some(Err(why)) => self.no_folder = Some(why),
+                None => {}
+            }
+        }
+        if let Some(why) = &self.no_folder {
+            let warn = pal(ui).warn;
+            parts::marked(ui, icon::WARNING, super::say::get(why), warn);
+        }
     }
 
     fn schedule(&mut self, ui: &mut Ui, env: &Env) {

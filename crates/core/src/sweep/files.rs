@@ -9,12 +9,12 @@ use crate::programs::holds_program;
 use crate::progress::Progress;
 use crate::text::{Text, t};
 use rust_bausteine::files::{self, Entry, Go, Gone, HardLinks, Place, Skip, Why};
-use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -170,6 +170,7 @@ impl<'a> Work<'a> {
             before.iter().filter(|b| b.folder.starts_with(&set.folder) || set.folder.starts_with(&b.folder)).collect();
         let (bytes, count) = (AtomicU64::new(0), AtomicU64::new(0));
         let locks = Mutex::new(Vec::new());
+        let units = self.units(set);
         // In a temp folder lie the leftovers of many programs, and one that runs must not hold up all of them.
         let is_temp = self.places.temp_root(&set.folder);
         files::walk(&set.folder, &|entry: &Entry| {
@@ -180,15 +181,50 @@ impl<'a> Work<'a> {
             if self.takes(set, entry)
                 && !before.iter().any(|b| entry.folder.starts_with(&b.folder) && self.takes(b, entry))
             {
-                count.fetch_add(1, Relaxed);
-                bytes.fetch_add(names.freed(entry), Relaxed);
+                let freed = names.freed(entry);
+                let add = |unit: &mut Unit| (unit.bytes, unit.count) = (unit.bytes + freed, unit.count + 1);
+                if !units.as_ref().is_some_and(|units| units.of(entry, add)) {
+                    count.fetch_add(1, Relaxed);
+                    bytes.fetch_add(freed, Relaxed);
+                }
+            }
+            if let Some(units) = &units {
+                units.look(entry, set, self.now);
             }
             if !is_temp && entry.name == STATE {
                 lock(&locks).push(entry.folder.join(LOCK));
             }
             if entry.is_folder && !set.deep { Go::Over } else { Go::Into }
         });
-        (bytes.into_inner(), count.into_inner(), locks.into_inner().unwrap_or_else(|e| e.into_inner()))
+        let (mut bytes, mut count) = (bytes.into_inner(), count.into_inner());
+        for unit in units.into_iter().flat_map(Units::all).map(|(_, unit)| unit).filter(|unit| !unit.stays) {
+            (bytes, count) = (bytes + unit.bytes, count + unit.count);
+        }
+        (bytes, count, locks.into_inner().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Does this set take what lies in a temp folder, without a name for it? Then a folder there goes whole or not at
+    /// all, see [`Units`].
+    fn units(&self, set: &FileSet) -> Option<Units> {
+        let is_one = || set.whole && set.folder.parent().is_some_and(|above| self.places.temp_top(above));
+        let all = set.deep && set.only.is_empty() && set.older_than_days.is_some();
+        (all && (self.places.temp_top(&set.folder) || is_one())).then(|| Units {
+            top: set.folder.clone(),
+            one: is_one(),
+            all: std::array::from_fn(|_| Mutex::default()),
+        })
+    }
+
+    /// The folders in a temp folder that have to stay, right before the others go. `None`: not even the set itself may.
+    fn staying(&self, set: &FileSet, stop: &AtomicBool) -> Option<HashSet<OsString>> {
+        let Some(units) = self.units(set) else { return Some(HashSet::new()) };
+        files::walk(&set.folder, &|entry: &Entry| {
+            units.look(entry, set, self.now);
+            if stop.load(Relaxed) { Go::Stop } else { Go::Into }
+        });
+        let one = units.one;
+        let stay: HashSet<_> = units.all().filter(|(_, unit)| unit.stays).map(|(name, _)| name).collect();
+        (!one || stay.is_empty()).then_some(stay)
     }
 
     /// Opens the folder of a set and asks `places` twice: about the folder as it was named and about the place where the
@@ -330,17 +366,23 @@ impl<'a> Work<'a> {
             Way::Bin => files::Way::Bin,
             Way::ForGood => files::Way::ForGood,
         };
+        let Some(staying) = self.staying(set, progress.flag()) else { return (Gone::default(), true) };
+        let stays = |entry: &Entry| {
+            !staying.is_empty() && first_below(entry, &set.folder).is_some_and(|name| staying.contains(name))
+        };
         let empty_folders = set.whole || (set.only.is_empty() && set.keep.is_empty());
         // Asked before anything in it changes
         let itself = set.whole && only.is_none() && set.rested(touched(&set.folder), self.now);
         let all_reached = AtomicBool::new(true);
 
         let which = |entry: &Entry| {
-            if only.is_some_and(|name| name != entry.name) {
+            if only.is_some_and(|name| name != entry.name) || stays(entry) {
                 return false;
             }
             if entry.is_link {
-                return set.whole && set.fits(entry, self.now);
+                // The recycle bin takes no links, so one in a folder that goes there would be gone for good.
+                let kept = set.way == Way::Bin && only.is_none();
+                return set.whole && !kept && set.fits(entry, self.now);
             }
             if entry.is_folder {
                 return empty_folders
@@ -399,6 +441,71 @@ fn is_top(folder: &Path) -> bool {
     {
         let _ = above;
         false
+    }
+}
+
+/// What lies in a temp folder, folder by folder. Somebody works in such a folder, or did: a copy of a project, something
+/// unpacked, the parts of a build. Half of it is worth nothing. So it goes when all of it has rested, and otherwise stays
+/// whole. One with a repository in it always stays, there may be work in it that is nowhere else.
+struct Units {
+    top: PathBuf,
+    /// The set is such a folder itself
+    one: bool,
+    /// One for each thread, so that none waits for another: this is asked for every file.
+    all: [Mutex<HashMap<OsString, Unit>>; SHELVES],
+}
+
+const SHELVES: usize = 64;
+
+thread_local! {
+    static SHELF: usize = {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        NEXT.fetch_add(1, Relaxed) % SHELVES
+    };
+}
+
+#[derive(Default)]
+struct Unit {
+    bytes: u64,
+    count: u64,
+    stays: bool,
+}
+
+impl Units {
+    /// Notes something about the folder an entry lies in, or is. `false` for a file right in the temp folder.
+    fn of(&self, entry: &Entry, note: impl FnOnce(&mut Unit)) -> bool {
+        let name = if self.one { Some(OsStr::new("")) } else { first_below(entry, &self.top) };
+        let Some(name) = name else { return false };
+        let mut all = lock(&self.all[SHELF.with(|nr| *nr)]);
+        match all.get_mut(name) {
+            Some(unit) => note(unit),
+            None => note(all.entry(name.to_owned()).or_default()),
+        }
+        true
+    }
+
+    fn look(&self, entry: &Entry, set: &FileSet, now: i64) {
+        if entry.name == ".git" || !set.rested(entry.touched(), now) {
+            self.of(entry, |unit| unit.stays = true);
+        }
+    }
+
+    fn all(self) -> impl Iterator<Item = (OsString, Unit)> {
+        let mut all: HashMap<OsString, Unit> = HashMap::new();
+        for (name, part) in self.all.into_iter().flat_map(|part| part.into_inner().unwrap_or_else(|e| e.into_inner())) {
+            let unit = all.entry(name).or_default();
+            (unit.bytes, unit.count) = (unit.bytes + part.bytes, unit.count + part.count);
+            unit.stays |= part.stays;
+        }
+        all.into_iter()
+    }
+}
+
+/// The name of the folder right below `top` that this entry lies in or is. `None` for a file or link there.
+fn first_below<'a>(entry: &Entry<'a>, top: &Path) -> Option<&'a OsStr> {
+    match entry.folder.strip_prefix(top).ok()?.components().next() {
+        Some(first) => Some(first.as_os_str()),
+        None => (entry.is_folder && !entry.is_link).then_some(entry.name),
     }
 }
 
@@ -768,14 +875,39 @@ mod tests {
             young(&root.join(new));
         }
         let sets = vec![FileSet { whole: true, ..all(&root) }];
-        assert_eq!(measure_in(&places, false, sets.clone()).count, 2);
+        // "sub" goes whole or not at all.
+        assert_eq!(measure_in(&places, false, sets.clone()).count, 1);
         // Also when a rule names a folder further down
         assert_eq!(measure_in(&places, false, vec![all(&root.join("sub"))]).count, 1);
         let gone = clean_in(&places, false, &sets, &Progress::new());
-        assert_eq!((gone.count, gone.bytes), (2, 90));
+        assert_eq!((gone.count, gone.bytes), (1, 10));
         assert!(root.join("b.txt").is_file() && root.join("sub").join("c.log").is_file(), "young files");
         assert!(root.join("new").is_dir(), "a young folder may be waiting for files");
-        assert!(!root.join("empty").exists() && !root.join("sub").join("deep").exists(), "old and empty");
+        assert!(!root.join("empty").exists(), "old and empty");
+        assert!(root.join("sub/deep/d.txt").is_file(), "half a folder is worth nothing");
+    }
+
+    /// Somebody works in a copy of a project below the temp folder and touches only some of its files.
+    #[test]
+    fn a_folder_in_a_temp_folder_goes_whole_or_not_at_all() {
+        let (_dir, root) = tree();
+        let places = Places::of(Asked { temp: vec![root.clone()], ..Asked::default() });
+        for (file, text) in [("copy/src/a", "12345"), ("copy/.git", "gitdir: x"), ("old/x/y", "123")] {
+            fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            fs::write(root.join(file), text).unwrap();
+        }
+        young(&root.join("sub/c.log"));
+        let whole = |name: &str| FileSet { whole: true, ..all(&root.join(name)) };
+        // For the whole temp folder and for the pieces another rule has cut it into.
+        for sets in [vec![all(&root)], vec![whole("sub"), whole("copy"), whole("old"), whole("empty")]] {
+            let measured = measure_in(&places, false, sets.clone());
+            let gone = clean_in(&places, false, &sets, &Progress::new());
+            assert_eq!((gone.count, gone.bytes), (measured.count, measured.bytes));
+            assert!(root.join("copy/src/a").is_file() && root.join("copy/.git").is_file(), "a repository, however old");
+            assert!(root.join("sub/deep/d.txt").is_file() && !root.join("old").exists());
+            fs::create_dir_all(root.join("old/x")).unwrap();
+            fs::write(root.join("old/x/y"), "123").unwrap();
+        }
     }
 
     #[test]
@@ -880,6 +1012,17 @@ mod tests {
             assert_eq!((gone.count, gone.open), (count, None), "{name}");
             assert!(!root.join(name).exists(), "{name}");
         }
+
+        // A link beside it stays. The bin takes none, and without it nobody could put back what was there.
+        let app = root.join("app");
+        fs::create_dir_all(app.join("empty")).unwrap();
+        fs::write(app.join("real"), b"12345").unwrap();
+        point_at(&app.join("current"), &app.join("empty"));
+        let set = FileSet { whole: true, way: Way::Bin, ..all(&app) };
+        let gone = clean_in(&places, elevated, &[set], &Progress::new());
+        assert_eq!((gone.count, gone.bytes, gone.open), (1, 5, None));
+        assert!(!app.join("real").exists() && fs::symlink_metadata(app.join("current")).is_ok());
+        let _ = fs::remove_dir(app.join("current")).or_else(|_| fs::remove_file(app.join("current")));
     }
 
     #[test]

@@ -682,6 +682,9 @@ fn unused_runtimes(text: &str) -> Vec<(String, String)> {
 
 /// Snap keeps the version from before each update, switched off.
 fn snaps() -> Option<Finding> {
+    if crate::programs::snapd() != Some(true) {
+        return None;
+    }
     let old = disabled_snaps(&ask("/usr/bin/snap", &["list", "--all"])?);
     if old.is_empty() {
         return None;

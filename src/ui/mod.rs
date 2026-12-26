@@ -472,7 +472,7 @@ impl App {
             Tab::Background if !self.background.asked() => self.background.begin(work::background(ctx, world)),
             Tab::Speed if !self.speed.asked() => self.speed.begin(work::speed(ctx, world)),
             Tab::History if !self.history.asked() => self.history.begin(work::runs(ctx, world)),
-            Tab::Settings if !self.options.asked() => self.options.begin(ctx, world),
+            Tab::Settings if !self.options.asked() => self.options.begin(ctx, world, self.set.folders.clone()),
             _ => {}
         }
     }

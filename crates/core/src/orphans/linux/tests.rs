@@ -1,7 +1,6 @@
 //! A small Linux in a folder of its own. Nothing here asks or changes the real system.
 
-use super::host::Host;
-use super::search;
+use super::look;
 use crate::context::Context;
 use crate::finding::{Change, Finding, Part, Plan};
 use crate::journal::{self, Journal};
@@ -117,9 +116,7 @@ impl Linux {
             self.answers.iter().find(|(name, _)| *name == program).map(|(_, answer)| answer.clone())
         };
         let found = Mutex::new(Vec::new());
-        if let Some(host) = Host::open(&self.cx, self.dir.path(), &call) {
-            search(&host, &|finding| found.lock().unwrap().push(finding));
-        }
+        look(&self.cx, self.dir.path(), &call, &|finding| found.lock().unwrap().push(finding));
         let mut found = found.into_inner().unwrap();
         found.sort_by(|a: &Finding, b| a.id.cmp(&b.id));
         for (at, finding) in found.iter().enumerate() {
@@ -884,7 +881,22 @@ fn lists_of_drives_that_cannot_be_read_as_text_still_count() {
     linux.file("/home/me/.local/share/applications/a.desktop", &starter("/opt/gone/run", ""));
     assert_eq!(linux.find().len(), 1);
     fs::create_dir_all(linux.at("/etc/fstab")).unwrap();
-    assert!(linux.find().is_empty(), "there, but no text at all");
+    let found = linux.find();
+    assert!(found.len() == 1 && found[0].id == "orphan:unread", "there, but no text at all: {found:#?}");
+    assert!(found[0].what.de.contains("/etc/fstab"), "says why");
+}
+
+/// `systemctl mask tmp.mount` is common, and some systems come with masked ones.
+#[test]
+fn a_masked_drive_hides_nothing() {
+    let linux = Linux::new();
+    linux.file("/home/me/.local/share/applications/a.desktop", &starter("/opt/gone/run", ""));
+    linux.file("/home/me/.local/share/applications/b.desktop", &starter("/data/app/run", ""));
+    linux.file("/etc/systemd/system/data.mount", "[Mount]\nWhere=/data\n");
+    linux.file("/etc/systemd/system/empty.mount", "");
+    if linux.link("/etc/systemd/system/tmp.mount", "/dev/null") {
+        assert_eq!(linux.names("orphan:starters").len(), 1, "that of the other drive still counts");
+    }
 }
 
 /// Without rights "not allowed" is an answer of its own. Root may do everything, so there it cannot be tried.
@@ -1056,7 +1068,7 @@ fn system_the_package_manager_knows_what_is_its_own() {
         fs::create_dir_all(linux.at("/var/db")).unwrap();
         std::os::unix::fs::symlink("/var/db/pkg", linux.at("/var/db/pkg")).unwrap();
     }
-    let host = Host::open(&linux.cx, linux.dir.path(), &super::packages::call).unwrap();
+    let host = super::host::Host::open(&linux.cx, linux.dir.path(), &super::packages::call).unwrap().unwrap();
     // One is there but belongs to nobody, the others do not even exist. The last one is no pattern.
     let own = std::env::current_exe().unwrap();
     let strangers = [own.to_str().unwrap(), "/usr/lib/systemd/system/a\\x2db (1).service", "/usr/lib/os-releas?"];

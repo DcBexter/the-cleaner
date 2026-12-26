@@ -125,6 +125,8 @@ enum End {
 pub struct View {
     pub lines: Vec<Line>,
     scan: Option<Stream<Found>>,
+    /// All there is, except what Docker is still counting. That may take minutes, so the search counts as done.
+    late: bool,
     /// Only counts while no search runs.
     end: End,
     shown: Vec<Row>,
@@ -153,6 +155,7 @@ impl View {
         Self {
             lines: Vec::new(),
             scan: None,
+            late: false,
             end: End::Whole,
             shown: Vec::new(),
             stale: true,
@@ -182,13 +185,17 @@ impl View {
         } else {
             self.outcome = None;
         }
-        self.scan = Some(scan);
+        (self.scan, self.late) = (Some(scan), false);
         (self.stale, self.sorted, self.current) = (true, false, None);
     }
 
     /// Something may still be added to the list.
     pub fn searching(&self) -> bool {
-        self.scan.is_some() || !self.measured.is_empty()
+        self.looking() || !self.measured.is_empty()
+    }
+
+    fn looking(&self) -> bool {
+        self.scan.is_some() && !self.late
     }
 
     /// Ends the search. What was found stays.
@@ -204,8 +211,10 @@ impl View {
     pub fn collect(&mut self, settings: &Settings) -> bool {
         self.collect_measured();
         let Some(scan) = &self.scan else { return false };
+        let late = scan.progress.late();
         let (new, end) = scan.take();
-        self.stale |= !new.is_empty() || end;
+        let done = self.looking() && (end || late);
+        self.stale |= !new.is_empty() || end || done;
         self.lines.extend(new.into_iter().map(|Found { finding, running }| {
             let (ticked, open) = (settings.ticked(&finding), self.reasons.remove(&finding.id));
             Line { finding, ticked, running: running.as_deref().map(capital), open }
@@ -213,8 +222,11 @@ impl View {
         if end {
             self.end = if scan.whole() { End::Whole } else { End::Crashed };
             self.scan = None;
+        } else if done {
+            self.end = End::Whole;
         }
-        end
+        self.late = late && !end;
+        done
     }
 
     /// The ticked findings, for the work.
@@ -621,7 +633,7 @@ impl View {
                 }
                 let size = size.filter(|size| wide && *size > 0).map(bytes).unwrap_or_default();
                 if parts::chip(ui, name, &size, self.filter == area) {
-                    (self.filter, self.stale, self.sorted) = (area, true, self.scan.is_none());
+                    (self.filter, self.stale, self.sorted) = (area, true, !self.looking());
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -629,6 +641,10 @@ impl View {
                 let width = ui.available_width().min(200.0);
                 if parts::search(ui, &mut self.query, width) {
                     self.stale = true;
+                }
+                if self.late {
+                    let text = t("Docker zählt noch …", "Docker is still counting …");
+                    ui.add(egui::Label::new(parts::weak(ui, text)).truncate());
                 }
             });
         });
@@ -682,7 +698,7 @@ impl View {
             self.stale = true;
         }
         // sorted once at the end of the search, and not while the pointer is about to click something
-        if !self.sorted && self.scan.is_none() && !did.hovered {
+        if !self.sorted && !self.looking() && !did.hovered {
             (self.sorted, self.stale, self.reveal) = (true, true, self.current.is_some());
             self.refresh();
             ui.ctx().request_repaint();

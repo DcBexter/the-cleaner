@@ -18,7 +18,7 @@ Für alle, die Platz und Ordnung wollen, ohne etwas kaputt zu machen: The Cleane
 
 ## Was es kann
 
-- **Aufräumen:** Zwischenspeicher, Protokolle und Reste, sortiert nach Risiko. Rund 4.000 Regeln sind schon dabei.
+- **Aufräumen:** Zwischenspeicher, Protokolle und Reste, sortiert nach Risiko. Rund 4.000 Regeln sind schon dabei. In den Einstellungen lassen sich eigene Ordner dazu eintragen, ihr Inhalt kommt in den Papierkorb.
 - **Speicherplatz:** Laufwerke und Ordner einlesen und sehen, was sie belegt: nach Größe, als Kachelkarte, die größten Dateien und Duplikate. Was dort gefahrlos weg kann, ist gekennzeichnet.
 - **Verwaistes:** Einträge in Registry, Autostart, Diensten und PATH, deren Programm es nicht mehr gibt.
 - **Hintergrund:** Was läuft, was es verbraucht und ob man es braucht. Abschalten lässt sich zurücknehmen.

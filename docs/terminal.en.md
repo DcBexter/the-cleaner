@@ -360,9 +360,14 @@ With `--json` every command answers with one JSON document on the standard outpu
           "id": "own:temp",
           "open": null,
           "path": "C:\\Users\\Alex\\AppData\\Local\\Temp\\data_1",
+          "source": "https://github.com/DcBexter/the-cleaner",
           "title": {
             "de": "Temporäre Dateien",
             "en": "Temporary files"
+          },
+          "what": {
+            "de": "Reste von Installationen und Updates",
+            "en": "Leftovers of installations and updates"
           }
         }
       ],
@@ -374,6 +379,8 @@ With `--json` every command answers with one JSON document on the standard outpu
   ]
 }
 ```
+
+`what` and `source` say why it is gone: the sentence of the finding, and the rule or address behind it. `source` is missing for traces, both are for entries of older versions.
 
 `the-cleaner-cli schedule --json`
 

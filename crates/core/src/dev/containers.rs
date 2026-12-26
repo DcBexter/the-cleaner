@@ -8,15 +8,17 @@ use crate::text::{Text, t};
 use rust_bausteine::files;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// An engine that hangs does not even answer this.
 const PING: Duration = Duration::from_secs(5);
-/// Docker counts every file in every volume.
-const COUNT: Duration = Duration::from_secs(30);
+/// Docker counts every file in every volume. That takes many seconds, and minutes when the computer is busy.
+/// Nobody waits for it, see `scan::LATE`.
+const COUNT: Duration = Duration::from_secs(180);
 
-pub(super) fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
+pub(crate) fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
     std::thread::scope(|scope| {
         scope.spawn(|| docker(cx).into_iter().for_each(found));
         scope.spawn(|| podman(cx).into_iter().for_each(found));
@@ -39,6 +41,8 @@ struct Engine {
     name: &'static str,
     program: PathBuf,
     here: Vec<String>,
+    /// Set when the user cancels the search. Otherwise every new one would let Docker count once more beside the others.
+    stop: Arc<AtomicBool>,
 }
 
 impl Engine {
@@ -47,6 +51,7 @@ impl Engine {
             &self.program,
             &self.here.iter().map(String::as_str).chain(args.iter().copied()).collect::<Vec<_>>(),
             timeout,
+            &self.stop,
         )
     }
 
@@ -58,9 +63,9 @@ impl Engine {
     }
 }
 
-fn ask(program: &Path, args: &[&str], timeout: Duration) -> Option<String> {
+fn ask(program: &Path, args: &[&str], timeout: Duration, stop: &AtomicBool) -> Option<String> {
     let limits = Limits { timeout, max_output: 16 * 1024 * 1024 };
-    run(program, args, limits, &AtomicBool::new(false)).ok().filter(|out| out.success()).map(|out| out.stdout)
+    run(program, args, limits, stop).ok().filter(|out| out.success()).map(|out| out.stdout)
 }
 
 /// Only what cannot lead anywhere else. Behind an address like `localhost:2375` may be the tunnel to a server.
@@ -76,16 +81,23 @@ fn docker(cx: &Context) -> Vec<Finding> {
         return Vec::new();
     };
     let Some(program) = program(cx, "docker") else { return Vec::new() };
-    let host = ask(&program, &["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], PING);
+    let host = ask(&program, &["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], PING, &cx.stop());
     let Some(host) = host.map(|host| host.trim().to_owned()).filter(|host| is_here(host)) else { return Vec::new() };
-    let docker = Engine { name: "Docker", program, here: vec!["--host".to_owned(), host] };
+    let docker = Engine { name: "Docker", program, here: vec!["--host".to_owned(), host], stop: cx.stop() };
     if docker.ask(&["version", "--format", "{{.Server.Version}}"], PING).is_none() {
         return vec![silent(running)];
     }
-    let mut kept = docker
-        .ask(&["system", "df", "--verbose", "--format", "{{json .}}"], COUNT)
-        .and_then(|text| of_docker(&text))
-        .unwrap_or_default();
+    // The counting takes the longest by far. Everything else is asked in the meantime.
+    let (kept, registry, buildx) = std::thread::scope(|scope| {
+        let registry = scope.spawn(|| Registry::ask(&docker));
+        let buildx = scope.spawn(|| docker.ask(&["buildx", "version"], PING).is_some());
+        let kept = docker.ask(&["system", "df", "--verbose", "--format", "{{json .}}"], COUNT);
+        (kept, registry.join().unwrap_or(Registry::Silent), buildx.join().unwrap_or(false))
+    });
+    let mut kept = kept.and_then(|text| of_docker(&text)).unwrap_or_default();
+    if docker.stop.load(Ordering::Relaxed) {
+        return Vec::new();
+    }
     if !kept.counted {
         // Without the sizes it is quick.
         let list = |kind| docker.list(&[kind, "ls", "--filter", "dangling=true", "--format", "{{json .}}"], PING);
@@ -95,27 +107,72 @@ fn docker(cx: &Context) -> Vec<Finding> {
         }
         kept.volumes = list("volume").iter().map(|v| (text(v, "Name").to_owned(), 0)).collect();
     }
-    // Images that were loaded have the check sum of the registry, those that were built here do not. With the newer way to
-    // store images (containerd) all have one, but since version 29.2 the engine tells where they come from.
-    let store = docker.ask(&["info", "--format", "{{json .DriverStatus}}"], PING);
-    if store.as_ref().is_some_and(|store| store.contains("containerd")) {
-        // So many at once, a command line has an end.
-        for some in kept.images.chunks(200) {
-            let ids = some.iter().map(|image| image.id.as_str()).filter(|id| is_sound(id));
-            let about = docker.list(&["image", "inspect"].into_iter().chain(ids).collect::<Vec<_>>(), PING);
-            kept.loaded.extend(from_registry(&about, some));
-        }
-    } else if store.is_some() {
-        let images = docker.list(&["image", "ls", "--digests", "--format", "{{json .}}"], PING);
-        let loaded = images.iter().filter(|image| !["", "<none>"].contains(&text(image, "Digest")));
-        kept.loaded = loaded.map(|image| text(image, "ID").to_owned()).collect();
-    }
+    kept.loaded = registry.loaded(&kept.images);
     // `docker builder` works with the builder that is chosen right now, and that one may be on a server.
-    let builder = match docker.ask(&["buildx", "version"], PING) {
-        Some(_) => vec!["buildx", "--builder", "default", "prune", "--all", "--force"],
-        None => vec!["builder", "prune", "--all", "--force"],
+    let builder = if buildx {
+        vec!["buildx", "--builder", "default", "prune", "--all", "--force"]
+    } else {
+        vec!["builder", "prune", "--all", "--force"]
     };
-    findings(&docker, &kept, &builder)
+    let mut found = findings(&docker, &kept, &builder);
+    found.extend((!kept.counted).then(uncounted));
+    found
+}
+
+/// How Docker tells which images a registry has too. Images that were loaded have the check sum of the registry, those
+/// that were built here do not. With the newer way to store images (containerd) all have one, but since version 29.2 the
+/// engine tells where they come from.
+enum Registry {
+    /// The answers of `docker image inspect` for all images
+    About(Vec<Value>),
+    /// The numbers of the images with a check sum
+    Loaded(Vec<String>),
+    /// Then nobody can tell.
+    Silent,
+}
+
+impl Registry {
+    fn ask(docker: &Engine) -> Self {
+        match docker.ask(&["info", "--format", "{{json .DriverStatus}}"], PING) {
+            Some(store) if store.contains("containerd") => {
+                let ids = docker.ask(&["image", "ls", "--quiet", "--no-trunc"], PING).unwrap_or_default();
+                let ids: Vec<&str> = ids.lines().map(str::trim).filter(|id| is_sound(id)).collect();
+                // So many at once, a command line has an end.
+                let some = |ids: &[&str]| docker.list(&[&["image", "inspect"], ids].concat(), COUNT);
+                Self::About(ids.chunks(200).flat_map(some).collect())
+            }
+            Some(_) => {
+                let images = docker.list(&["image", "ls", "--digests", "--format", "{{json .}}"], PING);
+                let loaded = images.iter().filter(|image| !["", "<none>"].contains(&text(image, "Digest")));
+                Self::Loaded(loaded.map(|image| text(image, "ID").to_owned()).collect())
+            }
+            None => Self::Silent,
+        }
+    }
+
+    fn loaded(self, images: &[Image]) -> Vec<String> {
+        match self {
+            Self::About(about) => from_registry(&about, images),
+            Self::Loaded(loaded) => loaded,
+            Self::Silent => Vec::new(),
+        }
+    }
+}
+
+/// It answers, but did not get through with counting. What is missing then is often the largest part of all.
+fn uncounted() -> Finding {
+    super::hint(
+        "image:docker:counting",
+        t("Docker zählt noch", "Docker is still counting"),
+        t(
+            "Docker hat nicht rechtzeitig gesagt, was es belegt. Größen, Build-Zwischenspeicher und Images mit Namen fehlen deshalb in der Liste.",
+            "Docker did not say in time how much space it takes. So sizes, the build cache and images with a name are missing in the list.",
+        ),
+        t(
+            "Suchen Sie später noch einmal, wenn der Computer weniger zu tun hat.",
+            "Search again later, when the computer has less to do.",
+        ),
+    )
 }
 
 /// It runs and does not answer. Without a word the user would think that there is nothing to clean up.
@@ -137,7 +194,7 @@ fn podman(cx: &Context) -> Vec<Finding> {
         return Vec::new();
     }
     let Some(program) = program(cx, "podman") else { return Vec::new() };
-    let mut podman = Engine { name: "Podman", program, here: Vec::new() };
+    let mut podman = Engine { name: "Podman", program, here: Vec::new(), stop: cx.stop() };
     podman.here = if cfg!(windows) {
         let connections = podman.list(&["system", "connection", "list", "--format", "json"], PING);
         let machines = podman.list(&["machine", "list", "--format", "json"], PING);
@@ -156,7 +213,7 @@ fn podman(cx: &Context) -> Vec<Finding> {
     let size = |volume: &Value| {
         // On Windows the place is inside of the virtual machine.
         let place = Path::new(text(volume, "Mountpoint"));
-        if cfg!(windows) || !place.is_absolute() { 0 } else { files::measure(place, &AtomicBool::new(false)).bytes }
+        if cfg!(windows) || !place.is_absolute() { 0 } else { files::measure(place, &podman.stop).bytes }
     };
     let mut kept = of_podman(&images);
     kept.volumes = volumes.iter().map(|v| (text(v, "Name").to_owned(), size(v))).collect();
@@ -166,10 +223,7 @@ fn podman(cx: &Context) -> Vec<Finding> {
     if podman.ask(&["image", "prune", "--help"], PING).is_some_and(|help| help.contains("--build-cache")) {
         // SAFETY: geteuid takes nothing and cannot fail.
         let name = format!("buildah-cache-{}", unsafe { libc::geteuid() });
-        let sum = files::measure(
-            &cx.var("TMPDIR").map_or("/var/tmp".into(), PathBuf::from).join(name),
-            &AtomicBool::new(false),
-        );
+        let sum = files::measure(&cx.var("TMPDIR").map_or("/var/tmp".into(), PathBuf::from).join(name), &podman.stop);
         (kept.steps, kept.step_bytes) = (sum.files, sum.bytes);
     }
     findings(&podman, &kept, &["image", "prune", "--force", "--build-cache"])
@@ -390,10 +444,17 @@ fn findings(engine: &Engine, kept: &Kept, builder: &[&str]) -> Vec<Finding> {
             &format!("volume:{volume}"),
             Risk::Touchy,
             t(&format!("{name}: Daten von „{short}“"), &format!("{name}: data of “{short}”")),
-            t(
-                "Ein Volume, das gerade zu keinem Container gehört. Darin können Datenbanken und eigene Dateien liegen.",
-                "A volume that belongs to no container right now. It may hold databases and files of your own.",
-            ),
+            if kept.counted {
+                t(
+                    "Ein Volume, das gerade zu keinem Container gehört. Darin können Datenbanken und eigene Dateien liegen.",
+                    "A volume that belongs to no container right now. It may hold databases and files of your own.",
+                )
+            } else {
+                t(
+                    "Ein Volume, das gerade zu keinem Container gehört. Größe unbekannt. Darin können Datenbanken und eigene Dateien liegen.",
+                    "A volume that belongs to no container right now. Its size is unknown. It may hold databases and files of your own.",
+                )
+            },
             t("Der Inhalt ist endgültig weg.", "Its content is gone for good."),
             &["volume", "rm", volume],
         );
@@ -429,7 +490,8 @@ mod tests {
     fn only_what_nobody_uses_is_offered_and_every_command_names_its_engine() {
         let kept = Kept { loaded: vec!["3".into()], ..of_docker(ANSWER).unwrap() };
         let host = ["--host", "unix:///run/docker.sock"];
-        let engine = Engine { name: "Docker", program: "/usr/bin/docker".into(), here: host.map(str::to_owned).into() };
+        let here = host.map(str::to_owned).into();
+        let engine = Engine { name: "Docker", program: "/usr/bin/docker".into(), here, stop: Arc::default() };
         let found = findings(&engine, &kept, &["builder", "prune", "--all", "--force"]);
         let rows: Vec<_> = found.iter().map(|f| (f.id.as_str(), f.risk, f.bytes, f.count)).collect();
         assert_eq!(
@@ -511,6 +573,19 @@ mod tests {
         assert_eq!(finding.plan, Plan::Command(Vec::new()));
     }
 
+    /// Without a word nobody would know that the largest part is missing.
+    #[test]
+    fn what_docker_did_not_count_is_said() {
+        let engine = Engine { name: "Docker", program: "/d".into(), here: Vec::new(), stop: Arc::default() };
+        let kept = Kept { volumes: vec![("data".into(), 0)], ..Kept::default() };
+        let found = findings(&engine, &kept, &["builder"]);
+        assert!(found.len() == 1 && found[0].what.de.contains("Größe unbekannt"), "{found:#?}");
+        let hint = uncounted();
+        assert!(
+            !hint.ticked && hint.what.de.contains("Build-Zwischenspeicher") && hint.plan == Plan::Command(Vec::new())
+        );
+    }
+
     #[test]
     fn sizes_are_read_as_docker_writes_them() {
         assert_eq!([bytes("0B"), bytes("512kB"), bytes("1.84GB"), bytes("N/A")], [0, 512_000, 1_840_000_000, 0]);
@@ -525,7 +600,8 @@ mod tests {
         }
         for name in ["docker", "podman"] {
             let program = Path::new("/usr/bin").join(name);
-            let ask = |args: &[&str]| ask(&program, args, COUNT).unwrap_or_else(|| panic!("{name} {}", args[0]));
+            let stop = AtomicBool::new(false);
+            let ask = |args: &[&str]| ask(&program, args, COUNT, &stop).unwrap_or_else(|| panic!("{name} {}", args[0]));
             let dir = tempfile::tempdir().unwrap();
             crate::journal::write_fixture(&dir.path().join("Dockerfile"), "FROM scratch\nCOPY Dockerfile /\n");
             let (volume, folder) = (ask(&["volume", "create"]), dir.path().to_str().unwrap());

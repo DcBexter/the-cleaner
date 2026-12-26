@@ -16,6 +16,7 @@ use crate::text::{Text, t};
 use rusqlite::{Connection, OpenFlags};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::thread;
@@ -789,11 +790,25 @@ fn flatpaks(cx: &Context) -> Option<Vec<Program>> {
     Some(text.lines().filter_map(read).collect())
 }
 
+/// Does the service of the snaps listen? `None` when there are no snaps. Ask this before any question to `snap`: when
+/// the service is switched off, `snap` waits for it without an end.
+pub(crate) fn snapd() -> Option<bool> {
+    snapd_at(Path::new("/var/lib/snapd/snaps"), Path::new("/run/snapd.socket"))
+}
+
+fn snapd_at(snaps: &Path, socket: &Path) -> Option<bool> {
+    let is_snap = |entry: fs::DirEntry| entry.path().extension().is_some_and(|end| end == "snap");
+    let some = fs::read_dir(snaps).into_iter().flatten().flatten().any(is_snap);
+    // After a crash the file of the socket is still there, so only an answer counts.
+    some.then(|| UnixStream::connect(socket).is_ok())
+}
+
 /// `None` when some are there but their service does not answer.
 fn snaps(cx: &Context) -> Option<Vec<Program>> {
-    let is_snap = |entry: fs::DirEntry| entry.path().extension().is_some_and(|end| end == "snap");
-    if !fs::read_dir("/var/lib/snapd/snaps").into_iter().flatten().flatten().any(is_snap) {
-        return Some(Vec::new());
+    match snapd() {
+        None => return Some(Vec::new()),
+        Some(false) => return None,
+        Some(true) => {}
     }
     let text = ask("snap", &["list", "--unicode=never", "--color=never"])?;
     let starters = in_menu(cx, Path::new("/var/lib/snapd/desktop/applications"));
@@ -1060,6 +1075,21 @@ mod tests {
         let accounts = "root:x:0:0:root:/root:/bin/bash\nanna:x:1000:1000::/home/anna:/usr/bin/nu\nmail:x:8:8::/:/usr/sbin/nologin\nbroken\n";
         let shells: Vec<PathBuf> = login_shells(accounts, Some("/opt/elvish")).into_iter().collect();
         assert_eq!(shells, [Path::new("/opt/elvish"), Path::new("/usr/bin/nu")]);
+    }
+
+    /// `snap list` waits without an end when snapd is switched off.
+    #[test]
+    fn a_service_that_is_switched_off_is_not_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let (snaps, socket) = (dir.path().join("snaps"), dir.path().join("snapd.socket"));
+        assert_eq!(snapd_at(&snaps, &socket), None);
+        fs::create_dir(&snaps).unwrap();
+        crate::journal::write_fixture(&snaps.join("core24_9.snap"), "");
+        assert_eq!(snapd_at(&snaps, &socket), Some(false), "no socket");
+        let listens = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        assert_eq!(snapd_at(&snaps, &socket), Some(true));
+        drop(listens);
+        assert_eq!(snapd_at(&snaps, &socket), Some(false), "only the file is left");
     }
 
     #[test]

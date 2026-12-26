@@ -5,7 +5,9 @@
 use crate::browsers::Keep;
 use crate::finding::Finding;
 use crate::journal;
+use crate::places;
 use crate::scan::Wanted;
+use crate::text::{Text, t};
 use rust_bausteine::settings;
 pub use rust_bausteine::settings::Problem;
 use serde::de::DeserializeOwned;
@@ -14,6 +16,29 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
+
+/// A folder of the user that is emptied along with the rest, see `rules::mine`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folder {
+    pub path: PathBuf,
+    /// Only what nobody has changed for so many days. Zero is everything.
+    #[serde(default)]
+    pub days: u32,
+}
+
+impl Folder {
+    /// The ages to choose from
+    pub const AGES: [u32; 6] = [0, 1, 7, 30, 90, 365];
+
+    /// What goes of files with this age.
+    pub fn age(days: u32) -> Text {
+        match days {
+            0 => t("alles darin", "everything in it"),
+            1 => t("was älter als 1 Tag ist", "what is older than 1 day"),
+            _ => t(&format!("was älter als {days} Tage ist"), &format!("what is older than {days} days")),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -27,6 +52,8 @@ pub struct Settings {
     /// That list was in a file that got damaged. Until somebody sets it again, or says here that there is none, cookies
     /// and data of sites are not offered.
     pub keep_sites_lost: bool,
+    /// Folders that are emptied into the recycle bin along with the rest
+    pub folders: Vec<Folder>,
     /// "Do not suggest again": IDs of findings
     pub ignored: BTreeSet<String>,
     /// Ticks the user set or removed himself, by ID
@@ -43,6 +70,7 @@ impl Default for Settings {
             update_rules: true,
             keep_sites: Vec::new(),
             keep_sites_lost: false,
+            folders: Vec::new(),
             ignored: BTreeSet::new(),
             ticks: BTreeMap::new(),
             rest: Map::new(),
@@ -121,6 +149,14 @@ impl Settings {
             areas: Vec::new(),
             keep: Keep { sites: self.keep_sites.clone(), lost: self.keep_sites_lost },
             ignored: self.ignored.clone(),
+            folders: self.folders.clone(),
+        }
+    }
+
+    /// Enters a folder to be emptied, once. Ask `rules::mine::problem` before.
+    pub fn add_folder(&mut self, path: PathBuf) {
+        if !self.folders.iter().any(|folder| places::same(&folder.path, &path)) {
+            self.folders.push(Folder { path, days: 0 });
         }
     }
 

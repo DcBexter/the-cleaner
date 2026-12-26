@@ -518,6 +518,8 @@ pub fn runs() -> Vec<Run> {
                 path: finding.parts.first().map(|part| part.name.clone()).unwrap_or_default(),
                 bytes: if open.is_some() { 0 } else { finding.bytes },
                 count: if open.is_some() { 0 } else { finding.count },
+                what: finding.what.clone(),
+                source: finding.source.clone().filter(|_| finding.area != Area::Traces),
                 open,
                 back: finding.way_back(),
                 backup: changed.then_some(1),

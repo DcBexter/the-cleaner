@@ -50,7 +50,7 @@ impl View {
                 // what the button brings back comes first
                 run.entries.sort_by_key(|entry| entry.undoable == 0);
             }
-            self.entry = None;
+            self.entry = Some(0);
             if !self.runs.iter().any(|run| Some(run.run) == self.current) {
                 self.current = self.runs.first().map(|run| run.run);
             }
@@ -118,7 +118,7 @@ impl View {
                 row(ui, rect, r, p, &self.runs[at], env);
             });
             if let Some(run) = did.moved.and_then(|at| self.runs.get(at)) {
-                (self.current, self.entry) = (Some(run.run), None);
+                (self.current, self.entry) = (Some(run.run), Some(0));
             }
         });
     }
@@ -149,6 +149,27 @@ impl View {
             );
             ui.label(parts::weak(ui, text));
             return;
+        }
+        if let Some(entry) = self.entry.and_then(|at| run.entries.get(at)) {
+            egui::Panel::bottom("history why").resizable(false).frame(egui::Frame::new()).show(ui, |ui| {
+                ui.add_space(step::XS);
+                let what = get(&entry.what);
+                if !what.is_empty() {
+                    parts::fact_with(ui, t("Warum", "Why"), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(what);
+                            if let Some(source) = &entry.source {
+                                parts::source(ui, source);
+                            }
+                        });
+                    });
+                }
+                // The row has the reason in its place then.
+                if entry.open.is_some() && !entry.path.is_empty() {
+                    let color = pal(ui).text;
+                    parts::fact_with(ui, t("Ort", "Place"), |ui| parts::path(ui, &entry.path, color));
+                }
+            });
         }
         let did = parts::list(ui, "entries", run.entries.len(), self.entry, false, |ui, at, rect, r, p| {
             entry(ui, rect, r, p, &run.entries[at], &name(&run.entries[at], found));

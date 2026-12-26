@@ -96,7 +96,7 @@ fn draft(cx: &Context, rule: &Rule) -> Result<Draft, Why> {
     if places.is_empty() && rule.env.is_empty() && registry.is_empty() {
         return Err(Why::OtherSystem);
     }
-    let changes: Vec<Change> = registry.iter().filter_map(|key| change(key)).collect();
+    let changes: Vec<Change> = registry.iter().flat_map(|key| keys(key)).filter_map(|key| change(&key)).collect();
     let mut sets = Vec::new();
     // Every program of this user can set a variable. So none of them decides what goes with administrator rights:
     // neither here nor in the part of a finding that asks for them.
@@ -184,6 +184,13 @@ fn take(cx: &Context, rule: &Rule, find: impl Fn(&str) -> Vec<PathBuf>, raw: &st
         }
     }
     out
+}
+
+/// `HKCU/Software/X/*/Y`: the keys with a `Y` in every key below `X`. All others are what they say.
+fn keys(raw: &str) -> Vec<String> {
+    let Some((above, below)) = raw.split_once("/*/") else { return vec![raw.to_owned()] };
+    let names = super::ask::subkeys(&above.replace('/', "\\"));
+    names.into_iter().map(|name| format!("{above}/{name}/{below}")).collect()
 }
 
 /// `HKCU/Software/X` is a key with everything below it, `HKCU/Software/X:Name` one value. Only what is there.
@@ -353,6 +360,78 @@ mod tests {
         let is_there = |file: &str| dir.path().join("pnpm/store").join(file).exists();
         assert!(!is_there("v11/files/ab/x") && !is_there("v11/index.db"));
         assert!(is_there("v11/links/@/tool/cli.js") && is_there("v11/projects/one") && is_there("v10/links/later.js"));
+    }
+
+    /// Classic Outlook opens attachments from there and leaves what somebody saves in them. It is the only copy.
+    #[cfg(windows)]
+    #[test]
+    fn attachments_that_were_opened_in_outlook_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("Microsoft/Windows/INetCache");
+        make(&cache, &["IE/AB12/page.htm", "Low/IE/CD34/page.htm", "Content.Outlook/EF56/letter.docx"]);
+        make(&cache, &["Content.Word/~WRS1.tmp", "Content.MSO/1.png", "Virtualized/C/own.txt", "Low/own.txt"]);
+        let cx = home(dir.path(), &[("LOCALAPPDATA", dir.path().to_str().unwrap())]);
+        let found = draft(&cx, rules().iter().find(|rule| rule.id == "inetcache-ie").unwrap()).unwrap().findings(&cx);
+        let journal = crate::journal::Journal::at(dir.path().join("history"), false);
+        crate::sweep::sweep(&found, &journal, &crate::Progress::new());
+        let is_there = |file: &str| cache.join(file).exists();
+        assert!(!is_there("IE/AB12/page.htm") && !is_there("Low/IE/CD34/page.htm"));
+        assert!(is_there("Content.Outlook/EF56/letter.docx") && is_there("Content.Word/~WRS1.tmp"));
+        assert!(is_there("Content.MSO/1.png") && is_there("Virtualized/C/own.txt") && is_there("Low/own.txt"));
+    }
+
+    /// Whoever wrote winapp2 has met files that must stay. Where a rule of ours takes the same folder, it spares them too.
+    #[test]
+    fn what_winapp2_spares_we_spare_as_well() {
+        let plain = |path: &str| path.replace('\\', "/").trim_matches('/').to_lowercase();
+        let same = |path: &str| plain(path).replace("%userprofile%/appdata/local/", "%localappdata%/");
+        let mut met = 0;
+        for line in super::super::winapp2::INI.lines().filter(|line| line.starts_with("ExcludeKey")) {
+            let mut fields = line.split_once('=').unwrap().1.split('|');
+            let (kind, folder, names) = (fields.next().unwrap(), fields.next().unwrap(), fields.next().unwrap_or("*"));
+            if kind == "REG" {
+                continue;
+            }
+            let folder = same(folder);
+            for (rule, place) in rules().iter().flat_map(|rule| rule.windows.iter().map(move |place| (rule, place))) {
+                // The same number of folders at the start, each fitting its pattern
+                let (place, way): (Vec<_>, Vec<_>) =
+                    (same(place).split('/').map(str::to_owned).collect(), folder.split('/').collect());
+                let is_in = place.len() <= way.len() && place.iter().zip(&way).all(|(a, b)| wildcard(a, b));
+                let below = way.get(place.len()..).unwrap_or_default();
+                if !is_in || (!rule.only.is_empty() && !below.is_empty()) {
+                    continue;
+                }
+                for name in names.split(';') {
+                    let example = name.replace('*', "x");
+                    let takes = rule.only.is_empty() || rule.only.iter().any(|only| wildcard(only, &example));
+                    let keeps = rule.keep.iter().any(|keep| {
+                        wildcard(keep, &example) || below.first().is_some_and(|folder| wildcard(keep, folder))
+                    });
+                    assert!(!takes || keeps, "{} takes {folder}/{name}", rule.id);
+                    met += 1;
+                }
+            }
+        }
+        assert!(met > 0, "at least the pinned folders of Explorer");
+    }
+
+    /// What CCleaner clears from the start, and `sweep` lets each of them go.
+    #[test]
+    fn the_traces_of_windows_are_complete_and_may_go() {
+        let all: Vec<&String> = rules().iter().flat_map(|rule| &rule.registry).collect();
+        let explorer = "HKCU/Software/Microsoft/Windows/CurrentVersion/Explorer";
+        for name in ["RecentDocs", "RunMRU", "TypedPaths", "Map Network Drive MRU", "UserAssist/*/Count"] {
+            assert!(all.contains(&&format!("{explorer}/{name}")), "{name}");
+        }
+        for key in all {
+            let change = Change::RegKey { key: key.replace('*', "{x}").replace('/', "\\") };
+            assert!(crate::sweep::registry::allowed(&change).is_ok(), "{key}");
+        }
+        let found = keys("HKCU/Software/Microsoft/Windows/*/Explorer");
+        let expected = "HKCU/Software/Microsoft/Windows/CurrentVersion/Explorer".to_owned();
+        assert_eq!(found.contains(&expected), cfg!(windows), "{found:?}");
+        assert_eq!(keys("HKCU/Software/X"), ["HKCU/Software/X"]);
     }
 
     #[test]

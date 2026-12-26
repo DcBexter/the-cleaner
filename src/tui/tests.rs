@@ -213,6 +213,17 @@ fn settings_can_be_changed() {
     assert!(!tui.quit && tui.setup.is_some());
     press(&mut tui, "↓ ");
     assert!(tui.set.keep_sites.is_empty());
+
+    // a folder of ones own, its age, and out again
+    let dir = tempfile::tempdir().unwrap();
+    press(&mut tui, &format!(" {}/nowhere\n", dir.path().display()));
+    assert!(tui.bad && tui.set.folders.is_empty());
+    press(&mut tui, &format!(" \"{}\"\n", dir.path().display()));
+    assert_eq!(tui.set.folders.iter().map(|one| (&*one.path, one.days)).collect::<Vec<_>>(), [(dir.path(), 0)]);
+    press(&mut tui, "↓  ");
+    assert_eq!(tui.set.folders[0].days, 7);
+    press(&mut tui, "x");
+    assert!(tui.set.folders.is_empty() && tui.setup.is_some());
 }
 
 #[test]

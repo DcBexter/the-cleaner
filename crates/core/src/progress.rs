@@ -26,6 +26,7 @@ pub struct Progress {
     findings: AtomicU64,
     current: Mutex<Option<String>>,
     hint: Mutex<Option<Text>>,
+    late: AtomicBool,
 }
 
 impl Progress {
@@ -58,6 +59,16 @@ impl Progress {
 
     pub fn cancelled(&self) -> bool {
         self.stop.load(Relaxed)
+    }
+
+    /// The search has everything except what others are still counting, such as Docker. That may take minutes, and what
+    /// is there can be cleaned meanwhile. The rest still comes in.
+    pub fn late(&self) -> bool {
+        self.late.load(Relaxed)
+    }
+
+    pub fn set_late(&self) {
+        self.late.store(true, Relaxed);
     }
 
     /// The same flag for calls that want an `&AtomicBool`, such as `run::run`.

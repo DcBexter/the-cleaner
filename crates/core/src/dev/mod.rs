@@ -2,7 +2,7 @@
 //! are own rules.
 
 mod builds;
-mod containers;
+pub(crate) mod containers;
 #[cfg(windows)]
 mod disks;
 mod git;
@@ -26,7 +26,6 @@ pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
     let used = OnceLock::new();
     let used = || used.get_or_init(|| running::Used::now(cx));
     thread::scope(|scope| {
-        scope.spawn(|| containers::find(cx, found));
         #[cfg(windows)]
         scope.spawn(|| disks::find(cx, found));
         scope.spawn(|| npm::find(cx, found));

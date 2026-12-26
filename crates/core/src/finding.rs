@@ -79,6 +79,9 @@ pub struct FileSet {
     pub leftover: bool,
     /// Only for build folders of projects
     pub built: Option<Built>,
+    /// Somebody named this folder in the settings. So it is judged like what a person chooses by hand, not like what a
+    /// rule takes: see `Places::may_choose`.
+    pub chosen: bool,
 }
 
 /// What a [`FileSet`] leaves alone in one of its subfolders.
@@ -118,6 +121,7 @@ impl FileSet {
             spared: Vec::new(),
             leftover: false,
             built: None,
+            chosen: false,
         }
     }
 

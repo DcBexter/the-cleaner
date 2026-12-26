@@ -8,6 +8,7 @@
 #[cfg(windows)]
 mod ask;
 mod generic;
+pub mod mine;
 mod own;
 mod paths;
 mod programs;
@@ -30,6 +31,10 @@ mod ask {
         Vec::new()
     }
 
+    pub fn subkeys(_key: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     pub fn app_title(_family: &str) -> Option<String> {
         None
     }
@@ -49,7 +54,7 @@ use std::thread;
 /// Everything the rules find. With administrator rights only the winapp2 list in the program counts: any program of the
 /// user can write to the folder of the downloaded one.
 pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
-    if !cx.wants(|id| ["own:", "generic:", "winapp2:"].iter().any(|name| id.starts_with(name))) {
+    if !cx.wants(|id| ["own:", "generic:", "winapp2:", mine::ID].iter().any(|name| id.starts_with(name))) {
         return;
     }
     let mut claims = Claims::default();
@@ -81,6 +86,8 @@ pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
                 });
             });
         };
+        // Before all others: their sets are cut around the folders somebody named himself.
+        finish(mine::drafts(cx));
         let own = own::drafts(cx);
         programs.learn(&own);
         finish(own);

@@ -50,10 +50,14 @@ fn is_there(hive: &str, rest: &str) -> bool {
     matches!(Key::try_open(&format!("{hive}\\{rest}")), Ok(Some(_)) | Err(ERROR_ACCESS_DENIED))
 }
 
+/// The names of the keys in this one. None when it is not there.
+pub fn subkeys(key: &str) -> Vec<String> {
+    Key::open(key).map(|key| key.names()).unwrap_or_default()
+}
+
 /// The names of the subkeys, in lower case.
 fn children(hive: &str, rest: &str) -> HashSet<String> {
-    let key = Key::open(&format!("{hive}\\{rest}"));
-    key.map(|key| key.names()).unwrap_or_default().iter().map(|name| name.to_lowercase()).collect()
+    subkeys(&format!("{hive}\\{rest}")).iter().map(|name| name.to_lowercase()).collect()
 }
 
 /// Where a library of this user is.
