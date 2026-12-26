@@ -10,7 +10,7 @@ use cleaner_core::programs::{self, Program};
 use cleaner_core::rules::{self, store};
 use cleaner_core::speed::{self, Card};
 use cleaner_core::text::{Text, t};
-use cleaner_core::{Progress, Wanted, demo, elevate, scan, space, sweep};
+use cleaner_core::{Progress, Wanted, close, demo, elevate, scan, space, sweep};
 use rust_bausteine::files;
 use rust_bausteine::space::{Mark, Outcome, Session, Stays};
 use std::collections::BTreeSet;
@@ -122,6 +122,16 @@ impl World {
 
     pub fn leftovers(self, program: &Program) -> Result<Vec<Finding>, Text> {
         if self.is_sample() { Ok(demo::leftovers(program)) } else { programs::leftovers(&Context::new(), program) }
+    }
+
+    /// Which programs have to be closed before these findings can go.
+    pub fn in_the_way(self, findings: &[Finding]) -> Vec<close::Program> {
+        if self.is_sample() { demo::in_the_way(findings) } else { close::in_the_way(findings) }
+    }
+
+    /// Closes programs, and tells which are still there afterwards.
+    pub fn close(self, names: &[String], end: bool, progress: &Progress) -> Vec<String> {
+        if self.is_sample() { Vec::new() } else { close::close(names, end, &|| progress.cancelled()) }
     }
 
     pub fn switch(self, item: &Item, on: bool) -> Option<Finding> {

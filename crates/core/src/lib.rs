@@ -6,6 +6,7 @@
 pub mod background;
 pub mod browsers;
 mod claims;
+pub mod close;
 pub mod context;
 pub mod demo;
 pub mod dev;

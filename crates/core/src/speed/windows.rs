@@ -4,10 +4,10 @@
 use super::{
     Card, Help, Level, card, drive_full, drive_sick, hard_disk, is_virtual, memory_short, nvme_health, power_saving,
 };
-use super::{remedy, restart_due, trim_off};
+use super::{choice, remedy, restart_due, trim_off};
 use crate::background::Item;
 use crate::context::{self, Context};
-use crate::finding::{Fixed, Plan};
+use crate::finding::{Change, Fixed, Plan, RegData};
 use crate::key::{Key, wide};
 use crate::system::{self, command, system32};
 use crate::text::{Text, t};
@@ -250,6 +250,131 @@ fn trim() -> Option<Card> {
     );
     let list = drives.join(" ");
     Some(trim_off(t(&format!("SSD {list}"), &format!("SSD {list}")), help))
+}
+
+// --- what can be done without ---
+
+const CAPTURE: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR";
+const EDGE: &str = r"HKLM\SOFTWARE\Policies\Microsoft\Edge";
+const WIDGETS: &str = r"HKLM\SOFTWARE\Policies\Microsoft\Dsh";
+/// "Best performance", the highest place of the same slider as [`BEST_EFFICIENCY`]
+const BEST_PERFORMANCE: &str = "ded574b5-45a0-4f42-8737-46345c09c238";
+
+/// Only what has an effect somebody has measured, or that Microsoft names itself. Nothing about the many switches whose
+/// effect nobody has ever shown.
+/// <https://support.microsoft.com/windows/b3b3ef5b-5953-fb6a-2528-4bbed82fba96>
+pub(super) fn choices(found: &(dyn Fn(Card) + Sync)) {
+    let number = |key: &str, name: &str| Key::open(key)?.number(name);
+    let version = Key::open(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    let build = version.and_then(|key| key.text("CurrentBuildNumber")?.parse::<u32>().ok()).unwrap_or(0);
+    // Built in since version 1709, and it is on until somebody says no.
+    if number(CAPTURE, "AppCaptureEnabled") != Some(0) {
+        let always = number(CAPTURE, "HistoricalCaptureEnabled") == Some(1);
+        found(choice(
+            "game-capture",
+            t("Spiele aufzeichnen", "Recording games"),
+            t(
+                "Windows hält die Aufnahme von Spielen bereit. Läuft sie im Hintergrund mit, kostet das Bilder pro Sekunde. Ohne sie gibt es keine Mitschnitte über die Game Bar (Windows-Taste und G) mehr.",
+                "Windows keeps the recording of games ready. When it runs along in the background it costs frames per second. Without it there are no more recordings through the Game Bar (Windows key and G).",
+            ),
+            always.then(|| t("Nimmt im Hintergrund auf", "Records in the background")),
+            off(
+                "game-capture",
+                t("Aufzeichnen von Spielen abschalten", "Switch off recording games"),
+                false,
+                &[(CAPTURE, "AppCaptureEnabled"), (CAPTURE, "HistoricalCaptureEnabled")],
+            ),
+        ));
+    }
+    let has_edge = Key::open(r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe").is_some();
+    if has_edge && ["StartupBoostEnabled", "BackgroundModeEnabled"].iter().any(|name| number(EDGE, name) != Some(0)) {
+        found(choice(
+            "edge-background",
+            t("Microsoft Edge läuft im Hintergrund", "Microsoft Edge runs in the background"),
+            t(
+                "Edge startet mit Windows und bleibt nach dem Schließen im Speicher, damit es schneller aufgeht. Wer einen anderen Browser nutzt, hat davon nichts. Danach öffnet Edge etwas langsamer und zeigt „Von Ihrer Organisation verwaltet“ an.",
+                "Edge starts with Windows and stays in memory after closing, so it opens faster. Whoever uses another browser gains nothing. Afterwards Edge opens a little slower and shows “Managed by your organization”.",
+            ),
+            None,
+            off(
+                "edge-background",
+                t("Edge nicht mehr im Hintergrund", "No more Edge in the background"),
+                true,
+                &[(EDGE, "StartupBoostEnabled"), (EDGE, "BackgroundModeEnabled")],
+            ),
+        ));
+    }
+    // Windows 11
+    if build >= 22_000 && number(WIDGETS, "AllowNewsAndInterests") != Some(0) {
+        found(choice(
+            "widgets",
+            t("Widgets in der Taskleiste", "Widgets in the taskbar"),
+            t(
+                "Wetter und Nachrichten laden ständig nach und belegen Speicher. Danach fehlt das Widget-Feld in der Taskleiste.",
+                "Weather and news keep loading and use memory. Afterwards the widgets board is missing in the taskbar.",
+            ),
+            None,
+            off("widgets", t("Widgets abschalten", "Switch off widgets"), true, &[(WIDGETS, "AllowNewsAndInterests")]),
+        ));
+    }
+    let effects = number(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency");
+    if effects != Some(0) {
+        found(choice(
+            "effects",
+            t("Animationen und Transparenz", "Animations and transparency"),
+            t(
+                "Ohne sie reagieren Fenster und Menüs auf schwachen Computern spürbar schneller. Auf schnellen sieht man nur, dass etwas fehlt.",
+                "Without them windows and menus react noticeably faster on weak computers. On fast ones it only looks plainer.",
+            ),
+            None,
+            Help::Settings(if build >= 22_000 {
+                "ms-settings:easeofaccess-visualeffects"
+            } else {
+                "ms-settings:easeofaccess-display"
+            }),
+        ));
+    }
+    let overlay = Key::open(r"HKLM\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes")
+        .and_then(|key| key.text("ActiveOverlayAcPowerScheme"));
+    if overlay.is_none_or(|mode| !mode.eq_ignore_ascii_case(BEST_PERFORMANCE)) {
+        found(choice(
+            "power-mode",
+            t("Energiemodus „Beste Leistung“", "Power mode “Best performance”"),
+            t(
+                "Der Prozessor taktet schneller hoch. Das kostet Strom, und der Lüfter wird lauter. Für Büro und Internet merkt man es kaum.",
+                "The processor speeds up faster. That costs power, and the fan gets louder. For office and internet it is hardly noticeable.",
+            ),
+            None,
+            Help::Settings("ms-settings:powersleep"),
+        ));
+    }
+    let integrity = r"HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity";
+    if number(integrity, "Enabled") == Some(1) {
+        found(choice(
+            "memory-integrity",
+            t("Speicherintegrität", "Memory integrity"),
+            t(
+                "Schützt den Kern von Windows vor Schadprogrammen und kostet in Spielen je nach Computer wenige Prozent. Wir raten, sie anzulassen. Abschalten lässt sie sich unter „Gerätesicherheit“, „Kernisolierung“.",
+                "Protects the core of Windows from malware and costs a few percent in games, depending on the computer. We advise to leave it on. It can be switched off under “Device security”, “Core isolation”.",
+            ),
+            None,
+            Help::Settings("ms-settings:windowsdefender"),
+        ));
+    }
+}
+
+/// Sets these values to 0. The history brings back what was there.
+fn off(id: &str, title: Text, admin: bool, values: &[(&str, &str)]) -> Help {
+    let changes = values.iter().filter_map(|(key, name)| {
+        let before = Key::open(key).and_then(|key| key.value(name));
+        let after = RegData { kind: 4, data: vec![0; 4] };
+        let change = Change::RegSet { key: (*key).to_owned(), name: (*name).to_owned(), before, after };
+        (!matches!(&change, Change::RegSet { before, after, .. } if before.as_ref() == Some(after))).then_some(change)
+    });
+    let changes = Plan::Changes(changes.collect());
+    let what = t("Schaltet das für diesen Computer ab.", "Switches this off on this computer.");
+    let after = t("Manches gilt erst nach der nächsten Anmeldung.", "Some of it only counts after signing in again.");
+    remedy(id, title, what, after, admin, changes)
 }
 
 // --- power ---

@@ -21,9 +21,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {
     Good,
+    /// Nothing is wrong. Something runs along that not everybody needs, and switching it off costs something else.
+    Choice,
     Hint,
     Slow,
 }
@@ -68,7 +70,7 @@ pub fn finding(cx: &Context, id: &str) -> Option<Finding> {
 pub fn check(cx: &Context, found: &(dyn Fn(Card) + Sync)) {
     let any = AtomicBool::new(false);
     let found = &|card: Card| {
-        any.store(true, Ordering::Relaxed);
+        any.fetch_or(card.level != Level::Choice, Ordering::Relaxed);
         found(card);
     };
     thread::scope(|scope| {
@@ -76,6 +78,7 @@ pub fn check(cx: &Context, found: &(dyn Fn(Card) + Sync)) {
         scope.spawn(|| system::slow(cx, found));
         scope.spawn(|| in_background(cx, found));
         system::quick(cx, found);
+        system::choices(found);
     });
     if !any.load(Ordering::Relaxed) {
         // Not everything answers on every computer, so this names nothing one by one.
@@ -97,6 +100,11 @@ fn remedy(id: &str, title: Text, what: Text, after: Text, admin: bool, plan: Pla
     finding.admin = admin;
     finding.count = 1;
     Help::Finding(Box::new(finding))
+}
+
+/// Something that can be done without. `what` says what it costs to have it, and what is missing afterwards.
+fn choice(id: &str, title: Text, what: Text, measured: Option<Text>, help: Help) -> Card {
+    card(id, Level::Choice, title, what, measured, Some(help))
 }
 
 /// The system tests that change what a computer has only once take turns: how fast it is, or its `Path`.
@@ -552,9 +560,10 @@ mod tests {
         let ids: HashSet<&str> = cards.iter().map(|card| card.id.as_str()).collect();
         assert_eq!(ids.len(), cards.len(), "every ID once");
         let fine = cards.iter().filter(|card| card.level == Level::Good).count();
-        assert!(!cards.is_empty() && (fine == 0 || cards.len() == 1), "all is fine or something is wrong");
+        let bad = cards.iter().filter(|card| card.level > Level::Choice).count();
+        assert!((fine == 0) != (bad == 0), "all is fine or something is wrong");
         for card in cards.iter().filter(|card| card.level != Level::Good) {
-            assert!(card.id.starts_with("speed:") && card.measured.is_some(), "{}", card.id);
+            assert!(card.id.starts_with("speed:") && (card.measured.is_some() || card.level == Level::Choice));
             // The helper has to find it again, it only gets the ID.
             if let Some(Help::Finding(offer)) = &card.help {
                 assert_eq!(finding(&Context::new(), &offer.id).as_ref(), Some(&**offer));

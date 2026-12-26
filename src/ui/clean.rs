@@ -1,17 +1,21 @@
-//! Cleaning up: what was found, how much of it can go without a worry, and one button.
+//! Cleaning up: what was found, how much of it can go without a worry, and one button. While it works the view shows how
+//! far it is, and afterwards what came of it.
 
 use super::parts::{self, ROW};
 use super::say::{amount, bytes, clean_up, get, many, number, t};
 use super::work::{self, Freed, Stream};
-use super::{Act, Cleaning, Env};
+use super::{Act, Cleaning, Env, Tab};
 use crate::world::{Found, World};
-use cleaner_core::finding::{Area, Finding, Report, Risk, WayBack};
+use cleaner_core::close::Program;
+use cleaner_core::finding::{Area, Finding, Open, Report, Risk, WayBack};
 use cleaner_core::settings::Settings;
 use cleaner_core::text::Text;
 use eframe::egui::{self, Rect, Response, Ui, pos2, vec2};
 use egui::accesskit::Role;
 use rust_bausteine::look::{self, Pal, bold, icon, pal, step};
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
 pub struct Line {
@@ -61,7 +65,7 @@ impl Group {
                 t("Kostet danach Zeit oder fehlt Ihnen vielleicht", "Takes time afterwards or you may miss it")
             }
             Self::Touchy => {
-                t("Kann Eigenes enthalten, bitte einzeln ansehen", "May be your own, please look at each one")
+                t("Kann Eigenes enthalten, bitte vorher ansehen", "May be your own, please have a look first")
             }
         }
     }
@@ -79,8 +83,37 @@ impl Group {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
     Head(Group),
+    /// Several findings of one program, by its [`family`]
+    Pack(Group, u64),
     /// Where it stands in `lines`
     Line(usize),
+}
+
+/// Findings with the same name in front, so nobody has to go through hundreds of Docker images or reads the same program
+/// nine times.
+struct Pack {
+    name: String,
+    /// Where they stand in `lines`, in the order they are shown
+    lines: Vec<usize>,
+    sum: Sum,
+}
+
+/// "Firefox: Cookies" belongs to Firefox, and one rule about a program may lead to several findings.
+fn family(title: &str) -> &str {
+    title.split(": ").next().unwrap_or(title)
+}
+
+/// "NVIDIA-Shader-Cache" and "NVIDIA Shader Cache" are the same for everybody who reads it.
+fn family_key(title: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    family(title).to_lowercase().replace('-', " ").hash(&mut hasher);
+    hasher.finish()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sort {
+    Name,
+    Size,
 }
 
 /// Findings, bytes, and how many of them are ticked.
@@ -91,6 +124,26 @@ struct Sum {
     ticked: u64,
     /// So many can be ticked all at once, see [`View::tickable`].
     tickable: u64,
+}
+
+impl Sum {
+    fn add(&mut self, line: &Line, tickable: bool) {
+        self.count += 1;
+        self.bytes += line.finding.bytes;
+        if tickable {
+            self.tickable += 1;
+            self.ticked += u64::from(line.ticked);
+        }
+    }
+
+    /// The box in front: `None` when only some are ticked
+    fn all(self) -> Option<bool> {
+        match self.ticked {
+            0 => Some(false),
+            n if n == self.tickable => Some(true),
+            _ => None,
+        }
+    }
 }
 
 /// What the button would do.
@@ -111,6 +164,12 @@ struct Outcome {
     freed: Freed,
     done: u64,
     open: u64,
+    /// Why something stayed, and the names of what stayed for this reason. The most frequent one first.
+    reasons: Vec<(String, Vec<String>)>,
+    /// These have to be closed, then the rest goes too.
+    programs: Vec<Program>,
+    /// It fills the view until somebody goes on to the list.
+    whole: bool,
 }
 
 /// How the last search ended.
@@ -138,6 +197,10 @@ pub struct View {
     filter: Option<Area>,
     query: String,
     folded: HashSet<Group>,
+    order: parts::Order<Sort>,
+    packs: HashMap<(Group, u64), Pack>,
+    /// Packs are folded until somebody opens them.
+    opened: HashSet<(Group, u64)>,
     current: Option<Row>,
     reveal: bool,
     groups: HashMap<Group, Sum>,
@@ -163,6 +226,9 @@ impl View {
             filter: None,
             query: String::new(),
             folded: HashSet::from([Group::Costs, Group::Touchy]),
+            order: parts::Order::new(Sort::Size),
+            packs: HashMap::new(),
+            opened: HashSet::new(),
             current: None,
             reveal: false,
             groups: HashMap::new(),
@@ -235,7 +301,16 @@ impl View {
     }
 
     /// After a cleaning: what is gone leaves the list, what stayed says why.
-    pub fn cleaned(&mut self, report: &Report, gone: &[String], freed_all: Freed) {
+    pub fn cleaned(&mut self, world: World, report: &Report, gone: &[String], freed_all: Freed) {
+        let mut reasons: Vec<(String, Vec<String>)> = Vec::new();
+        for Open { id, why } in &report.open {
+            let (why, name) = (get(why), self.name_of(id).unwrap_or_default());
+            match reasons.iter_mut().find(|(known, _)| known == why) {
+                Some((_, names)) => names.push(name),
+                None => reasons.push((why.to_owned(), vec![name])),
+            }
+        }
+        reasons.sort_by_key(|(_, names)| Reverse(names.len()));
         let open: HashMap<&str, &Text> = report.open.iter().map(|open| (&*open.id, &open.why)).collect();
         let freed: HashMap<&str, u64> = report.done.iter().map(|done| (&*done.id, done.bytes)).collect();
         let gone: HashSet<&str> = gone.iter().map(String::as_str).collect();
@@ -248,9 +323,22 @@ impl View {
             }
             !gone.contains(id)
         });
-        self.outcome = Some(Outcome { freed: freed_all, done: gone.len() as u64, open: report.open.len() as u64 });
+        self.outcome = Some(Outcome {
+            freed: freed_all,
+            done: gone.len() as u64,
+            open: report.open.len() as u64,
+            reasons,
+            programs: world.in_the_way(&self.left()),
+            whole: true,
+        });
         self.folded.remove(&Group::Open);
         (self.current, self.stale) = (None, true);
+    }
+
+    /// What stayed open at the last cleaning because of a program that was running.
+    pub fn left(&self) -> Vec<Finding> {
+        let open = self.lines.iter().filter(|line| line.open.is_some() && !line.finding.busy.is_empty());
+        open.map(|line| line.finding.clone()).collect()
     }
 
     /// Nobody wants to see this finding again, or this part of one. The rest of it is out of the list until it is
@@ -298,7 +386,11 @@ impl View {
         let Some(at) = self.lines.iter().position(|line| line.finding.id == id) else { return };
         self.query.clear();
         self.filter = None;
-        self.folded.remove(&Group::of(&self.lines[at]));
+        let group = Group::of(&self.lines[at]);
+        self.folded.remove(&group);
+        self.opened.insert((group, family_key(get(&self.lines[at].finding.title))));
+        // whoever comes here from elsewhere wants to see the list
+        self.outcome.iter_mut().for_each(|outcome| outcome.whole = false);
         (self.current, self.stale, self.reveal) = (Some(Row::Line(at)), true, true);
     }
 
@@ -327,7 +419,7 @@ impl View {
     pub fn current(&self) -> Option<&Line> {
         match self.current? {
             Row::Line(at) => self.lines.get(at),
-            Row::Head(_) => None,
+            Row::Head(_) | Row::Pack(..) => None,
         }
     }
 
@@ -340,12 +432,12 @@ impl View {
             && (query.is_empty() || get(&line.finding.title).to_lowercase().contains(query))
     }
 
-    /// May the whole group tick this one, by its box or with Space? Nothing touchy is ever ticked by the dozen, and
-    /// never traces among other things: they do not come back. Nor rules nobody has looked at yet.
+    /// May the whole group tick this one, by its box or with Space? Among what is safe or costs something never traces,
+    /// they do not come back, nor rules nobody has looked at yet. Whoever ticks all that is touchy means it, and is
+    /// asked once more before anything goes.
     fn tickable(&self, group: Group, line: &Line) -> bool {
-        matches!(group, Group::Safe | Group::Costs)
-            && !line.finding.fresh
-            && (line.finding.area != Area::Traces || self.filter == Some(Area::Traces))
+        matches!(group, Group::Touchy | Group::Open)
+            || (!line.finding.fresh && (line.finding.area != Area::Traces || self.filter == Some(Area::Traces)))
     }
 
     /// What a finding or one part of it is called, as long as it is in the list.
@@ -386,40 +478,87 @@ impl View {
                 continue;
             }
             let group = Group::of(line);
-            let sum = groups.entry(group).or_default();
-            sum.count += 1;
-            sum.bytes += finding.bytes;
-            if self.tickable(group, line) {
-                sum.tickable += 1;
-                sum.ticked += u64::from(line.ticked);
-            }
+            groups.entry(group).or_default().add(line, self.tickable(group, line));
             rows.entry(group).or_default().push(at);
         }
         self.shown.clear();
+        self.packs.clear();
         for group in GROUPS {
-            let Some(mut found) = rows.remove(&group) else { continue };
+            let Some(found) = rows.remove(&group) else { continue };
             self.shown.push(Row::Head(group));
             // whoever searches for something wants to see it
             if self.folded.contains(&group) && query.is_empty() {
                 continue;
             }
-            if self.sorted {
-                let size =
-                    |at: &usize| std::cmp::Reverse((self.lines[*at].finding.bytes, self.lines[*at].finding.count));
-                found.sort_by_key(size);
+            for (key, lines) in self.families(found) {
+                if let [line] = lines[..] {
+                    self.shown.push(Row::Line(line));
+                    continue;
+                }
+                self.shown.push(Row::Pack(group, key));
+                if self.opened.contains(&(group, key)) {
+                    self.shown.extend(lines.iter().copied().map(Row::Line));
+                }
+                let mut sum = Sum::default();
+                // one program is few enough to know what its box is about, so it ticks traces and new rules too
+                lines.iter().for_each(|&at| sum.add(&self.lines[at], true));
+                let name = family(get(&self.lines[lines[0]].finding.title)).to_owned();
+                self.packs.insert((group, key), Pack { name, lines, sum });
             }
-            self.shown.extend(found.into_iter().map(Row::Line));
         }
         (self.groups, self.areas, self.chosen) = (groups, areas, chosen);
         // the first one stands for all that can be read below
         if self.sorted && self.current_at().is_none() {
-            self.current = self.shown.iter().find(|row| matches!(row, Row::Line(_))).copied();
+            self.current = self.shown.iter().find(|row| !matches!(row, Row::Head(_))).copied();
         }
+    }
+
+    /// Puts together what belongs together, and everything in order. While the search runs they stay as they came.
+    fn families(&self, found: Vec<usize>) -> Vec<(u64, Vec<usize>)> {
+        let title = |at: usize| get(&self.lines[at].finding.title);
+        let mut families: Vec<(u64, Vec<usize>)> = Vec::new();
+        let mut places = HashMap::new();
+        for at in found {
+            let key = family_key(title(at));
+            let place = *places.entry(key).or_insert_with(|| {
+                families.push((key, Vec::new()));
+                families.len() - 1
+            });
+            families[place].1.push(at);
+        }
+        if !self.sorted {
+            return families;
+        }
+        let size = |lines: &[usize]| {
+            lines.iter().fold((0, 0), |(bytes, count), &at| {
+                let finding = &self.lines[at].finding;
+                (bytes + finding.bytes, count + finding.count)
+            })
+        };
+        for (_, lines) in &mut families {
+            match self.order.by {
+                Sort::Size => lines.sort_by_key(|at| Reverse(size(&[*at]))),
+                Sort::Name => lines.sort_by_cached_key(|&at| title(at).to_lowercase()),
+            }
+            self.order.turn(lines);
+        }
+        match self.order.by {
+            Sort::Size => families.sort_by_cached_key(|(_, lines)| Reverse(size(lines))),
+            Sort::Name => families.sort_by_cached_key(|(_, lines)| family(title(lines[0])).to_lowercase()),
+        }
+        self.order.turn(&mut families);
+        families
     }
 
     /// Everything of the view below the tabs.
     pub fn show(&mut self, ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
         self.refresh();
+        if let Some(cleaning) = &env.cleaning {
+            return working(ui, cleaning, acts);
+        }
+        if let Some(outcome) = self.outcome.as_mut().filter(|outcome| outcome.whole) {
+            return outcome.page(ui, env, !self.lines.is_empty(), acts);
+        }
         let frame = super::padded(ui, step::L, step::M);
         egui::Panel::top("clean head").frame(frame).show(ui, |ui| self.head(ui, env, acts));
         if self.lines.is_empty() {
@@ -429,7 +568,7 @@ impl View {
         super::body(ui, |ui| {
             self.filters(ui);
             ui.add_space(step::XS);
-            self.list(ui, acts);
+            self.list(ui, env, acts);
         });
     }
 
@@ -473,22 +612,7 @@ impl View {
                 let right = egui::Layout::top_down(egui::Align::Max);
                 ui.allocate_ui_with_layout(vec2(280.0, 78.0), right, |ui| self.button(ui, env, safe, acts));
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    if let Some(Cleaning { freed, finished, of, still }) = &env.cleaning {
-                        ui.label(parts::title(t("Räumt auf …", "Cleaning up …"), 26.0));
-                        let text = format!(
-                            "{} {} · {} {} {}",
-                            bytes(*freed),
-                            t("sind schon erledigt", "are done already"),
-                            number(*finished),
-                            t("von", "of"),
-                            number(*of)
-                        );
-                        ui.label(parts::weak(ui, text));
-                        if !still.is_empty() {
-                            let r = ui.label(still);
-                            r.ctx.accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
-                        }
-                    } else if let Some(outcome) = &self.outcome {
+                    if let Some(outcome) = &self.outcome {
                         outcome.show(ui, acts);
                         if !self.lines.is_empty() {
                             self.stopped(ui, acts);
@@ -566,15 +690,6 @@ impl View {
     }
 
     fn button(&self, ui: &mut Ui, env: &Env, safe: u64, acts: &mut Vec<Act>) {
-        if env.cleaning.is_some() {
-            ui.horizontal(|ui| {
-                if look::button(ui, t("Abbrechen", "Cancel")).clicked() {
-                    acts.push(Act::CancelJob);
-                }
-                parts::busy_sign(ui);
-            });
-            return;
-        }
         let chosen = &self.chosen;
         let text = clean_up(chosen.bytes);
         ui.horizontal(|ui| {
@@ -650,22 +765,49 @@ impl View {
         });
     }
 
-    fn list(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+    fn list(&mut self, ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
         self.refresh();
         if self.shown.is_empty() {
             return self.no_match(ui);
         }
+        let heads = [
+            (38.0, egui::Align2::LEFT_CENTER, t("Name", "Name"), Sort::Name),
+            (ui.available_width() - step::M - step::S, egui::Align2::RIGHT_CENTER, t("Größe", "Size"), Sort::Size),
+        ];
+        if parts::heads(ui, &heads, &mut self.order) {
+            (self.stale, self.reveal) = (true, true);
+            self.refresh();
+        }
         let (at, reveal) = (self.current_at(), std::mem::take(&mut self.reveal));
         let (mut toggle, mut fold) = (None, None);
+        let mut inside = HashSet::new();
+        for pack in self.packs.iter().filter(|(key, _)| self.opened.contains(key)).map(|(_, pack)| pack) {
+            inside.extend(pack.lines.iter().copied());
+        }
         let did = parts::list(ui, "clean", self.shown.len(), at, reveal, |ui, at, rect, r, p| match self.shown[at] {
             Row::Head(group) => match self.head_row(ui, rect, r, p, group) {
                 HeadDid::Tick => toggle = Some(Row::Head(group)),
-                HeadDid::Fold => fold = Some(group),
+                HeadDid::Fold => fold = Some(Row::Head(group)),
                 HeadDid::Nothing => {}
             },
-            Row::Line(line) => {
-                if self.line_row(ui, rect, r, p, &self.lines[line]) {
-                    toggle = Some(Row::Line(line));
+            row @ Row::Pack(group, key) => {
+                let Some(pack) = self.packs.get(&(group, key)) else { return };
+                match pack_row(ui, rect, r, p, pack, self.opened.contains(&(group, key))) {
+                    HeadDid::Tick => toggle = Some(row),
+                    HeadDid::Fold => fold = Some(row),
+                    HeadDid::Nothing => {}
+                }
+                let findings: Vec<&Finding> = pack.lines.iter().map(|&at| &self.lines[at].finding).collect();
+                if menu(ui, r, env, &findings, pack.sum.all() == Some(true), acts) {
+                    toggle = Some(row);
+                }
+            }
+            row @ Row::Line(at) => {
+                let line = &self.lines[at];
+                if self.line_row(ui, rect, r, p, line, inside.contains(&at))
+                    || menu(ui, r, env, &[&line.finding], line.ticked, acts)
+                {
+                    toggle = Some(row);
                 }
             }
         });
@@ -689,14 +831,21 @@ impl View {
                 let all: Vec<usize> = (0..self.lines.len()).filter(|&at| of_group(&self.lines[at])).collect();
                 self.set_ticks(&all, on, acts);
             }
+            Some(Row::Pack(group, key)) => {
+                if let Some(pack) = self.packs.get(&(group, key)) {
+                    let on = pack.sum.ticked < pack.sum.tickable;
+                    let all = pack.lines.clone();
+                    self.set_ticks(&all, on, acts);
+                }
+            }
             _ => {}
         }
-        if let Some(group) = fold {
-            if !self.folded.remove(&group) {
-                self.folded.insert(group);
-            }
-            self.stale = true;
+        match fold {
+            Some(Row::Head(group)) if !self.folded.remove(&group) => _ = self.folded.insert(group),
+            Some(Row::Pack(group, key)) if !self.opened.remove(&(group, key)) => _ = self.opened.insert((group, key)),
+            _ => {}
         }
+        self.stale |= fold.is_some();
         // sorted once at the end of the search, and not while the pointer is about to click something
         if !self.sorted && !self.looking() && !did.hovered {
             (self.sorted, self.stale, self.reveal) = (true, true, self.current.is_some());
@@ -727,8 +876,9 @@ impl View {
         for &at in lines {
             let line = &mut self.lines[at];
             line.ticked = on;
-            // a rule nobody has reviewed needs its tick in every run
-            if !line.finding.fresh {
+            // A rule nobody has reviewed needs its tick in every run. So does what is touchy: weeks later nobody remembers
+            // that he once ticked all of it.
+            if !line.finding.fresh && line.finding.risk != Risk::Touchy {
                 own.push((line.finding.id.clone(), (line.finding.ticked != on).then_some(on)));
             }
         }
@@ -750,13 +900,8 @@ impl View {
         ui.painter().hline(rect.x_range(), line, egui::Stroke::new(1.0, p.line));
         let mut did = HeadDid::Nothing;
         if sum.tickable > 0 {
-            let all = match sum.ticked {
-                0 => Some(false),
-                n if n == sum.tickable => Some(true),
-                _ => None,
-            };
             let name = format!("{}: {}", group.name(), t("alles auswählen", "choose all"));
-            if parts::tick(ui, tick_rect(rect), r.id.with("tick"), all, &name) {
+            if parts::tick(ui, tick_rect(rect), r.id.with("tick"), sum.all(), &name) {
                 did = HeadDid::Tick;
             }
         }
@@ -781,7 +926,7 @@ impl View {
     }
 
     /// Paints a finding. True when its box was clicked.
-    fn line_row(&self, ui: &Ui, rect: Rect, r: &Response, p: &Pal, line: &Line) -> bool {
+    fn line_row(&self, ui: &Ui, rect: Rect, r: &Response, p: &Pal, line: &Line, inside: bool) -> bool {
         let finding = &line.finding;
         let (name, what) = (get(&finding.title), get(&finding.what));
         let size = amount(finding.bytes, finding.count);
@@ -795,7 +940,9 @@ impl View {
         let clicked = parts::tick(ui, tick_rect(rect), r.id.with("tick"), Some(line.ticked), name);
         let right = rect.right() - step::S;
         parts::put_right(ui, rect.with_max_x(right), &size, p.text);
-        let left = rect.left() + 38.0;
+        let left = rect.left() + if inside { 62.0 } else { 38.0 };
+        // the name of the program is above it already
+        let name = name.split_once(": ").filter(|_| inside).map_or(name, |(_, rest)| rest);
         let split = left + (rect.width() * 0.34).clamp(170.0, 380.0);
         let at = |from: f32, to: f32| Rect::from_min_max(pos2(from, rect.top()), pos2(to, rect.bottom()));
         let mark = if finding.fresh { 40.0 } else { 0.0 };
@@ -816,6 +963,22 @@ impl View {
     }
 
     fn explanation(&mut self, ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
+        if let Some(Row::Pack(group, key)) = self.current
+            && let Some(pack) = self.packs.get(&(group, key))
+        {
+            parts::headline(ui, &pack.name, |_| {});
+            let text = format!(
+                "{} · {}\n{}",
+                many(pack.sum.count, t("Fund", "finding"), t("Funde", "findings")),
+                bytes(pack.sum.bytes),
+                t(
+                    "Sie gehören zusammen. Ein Klick auf die Zeile zeigt sie einzeln, das Kästchen wählt alle aus.",
+                    "They belong together. A click on the row shows each of them, the box chooses all.",
+                )
+            );
+            ui.add(egui::Label::new(text).wrap());
+            return;
+        }
         let Some(line) = self.current() else {
             let text = t(
                 "Eine Zeile anklicken, dann steht hier, was dahintersteckt und was danach anders ist.",
@@ -829,7 +992,7 @@ impl View {
         let finding = &line.finding;
         parts::headline(ui, get(&finding.title), |ui| {
             if look::button(ui, t("Nicht mehr vorschlagen", "Do not suggest again")).clicked() {
-                acts.push(Act::Ignore(finding.id.clone(), get(&finding.title).to_owned()));
+                acts.push(ignore(&[finding]));
             }
             let place = place(finding);
             let folder = env.world().folder_of(finding);
@@ -864,6 +1027,123 @@ fn go_on(ui: &mut Ui, acts: &mut Vec<Act>) {
     }
 }
 
+fn ignore(findings: &[&Finding]) -> Act {
+    Act::Ignore(findings.iter().map(|finding| (finding.id.clone(), get(&finding.title).to_owned())).collect())
+}
+
+/// The menu of a row, with the right mouse button or the menu key. True when the tick shall change.
+fn menu(ui: &Ui, r: &Response, env: &Env, findings: &[&Finding], ticked: bool, acts: &mut Vec<Act>) -> bool {
+    let key = |input: &mut egui::InputState| {
+        input.consume_key(egui::Modifiers::NONE, egui::Key::Menu)
+            || input.consume_key(egui::Modifiers::SHIFT, egui::Key::F10)
+    };
+    if r.has_focus() && ui.input_mut(key) {
+        look::open_context_menu(r);
+    }
+    let mut toggle = false;
+    look::context_menu(r, |ui| {
+        let row = |ui: &mut Ui, text: &str| {
+            let clicked = ui.button(text).clicked();
+            if clicked {
+                ui.close();
+            }
+            clicked
+        };
+        toggle = row(ui, if ticked { t("Nicht auswählen", "Do not choose") } else { t("Auswählen", "Choose") });
+        ui.separator();
+        let place = findings.iter().find_map(|finding| place(finding));
+        ui.add_enabled_ui(place.is_some() && !env.demo, |ui| {
+            if row(ui, t("Ordner öffnen", "Open folder")) {
+                acts.extend(place.map(Act::Folder));
+            }
+        });
+        if let Some(folder) = findings.iter().find_map(|finding| env.world().folder_of(finding))
+            && row(ui, t("Im Speicherplatz zeigen", "Show in disk space"))
+        {
+            acts.push(Act::ShowSpace(folder));
+        }
+        ui.separator();
+        if row(ui, t("Nicht mehr vorschlagen", "Do not suggest again")) {
+            acts.push(ignore(findings));
+        }
+    });
+    toggle
+}
+
+/// Paints several findings of one program as one row.
+fn pack_row(ui: &Ui, rect: Rect, r: &Response, p: &Pal, pack: &Pack, open: bool) -> HeadDid {
+    let findings = many(pack.sum.count, t("Fund", "finding"), t("Funde", "findings"));
+    let size = if pack.sum.bytes > 0 { bytes(pack.sum.bytes) } else { String::new() };
+    r.widget_info(|| {
+        let text = format!("{}, {findings}{}{size}", pack.name, if size.is_empty() { "" } else { ", " });
+        egui::WidgetInfo::selected(Role::Row, true, pack.sum.all() == Some(true), text)
+    });
+    r.ctx.accesskit_node_builder(r.id, |node| node.set_expanded(open));
+    let name = format!("{}: {}", pack.name, t("alles auswählen", "choose all"));
+    let ticked = pack.sum.tickable > 0 && parts::tick(ui, tick_rect(rect), r.id.with("tick"), pack.sum.all(), &name);
+    let caret = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+    parts::put_sign(ui, pos2(rect.left() + 44.0, rect.center().y), caret, 12.0, p.weak);
+    let right = rect.right() - step::S;
+    parts::put_right(ui, rect.with_max_x(right), &size, p.text);
+    let at = |from: f32, to: f32| Rect::from_min_max(pos2(from, rect.top()), pos2(to, rect.bottom()));
+    let end = parts::put_text(ui, at(rect.left() + 56.0, right - 260.0), &pack.name, p.text);
+    parts::put_small(ui, at(end + step::M, right - 118.0), &findings, p.weak);
+    match (ticked, r.clicked()) {
+        (true, _) => HeadDid::Tick,
+        (_, true) => HeadDid::Fold,
+        _ => HeadDid::Nothing,
+    }
+}
+
+/// A column in the middle of the view, for what is said large.
+fn middle(ui: &mut Ui, high: f32, content: impl FnOnce(&mut Ui)) {
+    egui::CentralPanel::default().frame(super::padded(ui, step::L, step::L)).show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.add_space(((ui.available_height() - high) * 0.4).max(0.0)); // look: a little above the middle
+            ui.vertical_centered(|ui| {
+                ui.set_max_width(ui.available_width().min(600.0));
+                ui.spacing_mut().item_spacing.y = step::S;
+                content(ui);
+            });
+        });
+    });
+}
+
+/// Fills the view while it cleans: how far it is, what it works on, and the way out.
+fn working(ui: &mut Ui, cleaning: &Cleaning, acts: &mut Vec<Act>) {
+    let Cleaning { freed, finished, of, files, current, asking, stopping, still } = cleaning;
+    middle(ui, 220.0, |ui| {
+        let head = if *stopping { t("Hält an …", "Stopping …") } else { t("Räumt auf …", "Cleaning up …") };
+        ui.label(parts::title(head, 26.0));
+        let done = format!("{} {} {}", number(*finished), t("von", "of"), number(*of));
+        parts::bar(ui, *finished as f32 / (*of).max(1) as f32, &done);
+        let done = format!("{done} {} · {}", t("erledigt", "done"), bytes(*freed));
+        ui.label(egui::RichText::new(done).size(17.0));
+        let now = if *files > 0 {
+            format!("{current} · {}", many(*files, t("Datei", "file"), t("Dateien", "files")))
+        } else {
+            current.clone()
+        };
+        ui.add(egui::Label::new(parts::weak(ui, now)).truncate());
+        if *asking {
+            let text = t(
+                "Bitte die Frage nach den Adminrechten beantworten. Vielleicht liegt sie hinter diesem Fenster.",
+                "Please answer the question for administrator rights. It may be behind this window.",
+            );
+            let warn = pal(ui).warn;
+            ui.label(egui::RichText::new(format!("{}  {text}", icon::SHIELD)).color(warn));
+        } else if !still.is_empty() {
+            let r = ui.label(still);
+            r.ctx.accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        }
+        ui.add_space(step::S);
+        if !*stopping && look::button(ui, t("Abbrechen", "Cancel")).clicked() {
+            acts.push(Act::CancelJob);
+        }
+    });
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+}
+
 enum HeadDid {
     Nothing,
     Tick,
@@ -871,13 +1151,87 @@ enum HeadDid {
 }
 
 impl Outcome {
-    fn show(&self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        let p = pal(ui);
-        let head = self.freed.head().unwrap_or_else(|| match self.done {
+    fn head(&self) -> String {
+        self.freed.head().unwrap_or_else(|| match self.done {
             0 => t("Nichts hat sich geändert", "Nothing has changed").to_owned(),
             done => many(done, t("Fund erledigt", "finding done"), t("Funde erledigt", "findings done")),
+        })
+    }
+
+    /// Fills the view after the cleaning, so nobody has to look for what came of it. `more`: something is in the list.
+    fn page(&mut self, ui: &mut Ui, env: &Env, more: bool, acts: &mut Vec<Act>) {
+        let p = pal(ui);
+        let mut close = false;
+        middle(ui, if self.open > 0 { 420.0 } else { 260.0 }, |ui| {
+            let (sign, color) =
+                if self.done > 0 { (icon::CHECK_CIRCLE, p.good) } else { (icon::WARNING_CIRCLE, p.warn) };
+            ui.label(egui::RichText::new(sign).size(56.0).color(color));
+            let r = ui.label(parts::title(self.head(), 30.0));
+            r.ctx.accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
+            if self.done > 0 {
+                let text =
+                    many(self.done, t("Fund ist weg.", "finding is gone."), t("Funde sind weg.", "findings are gone."));
+                ui.label(egui::RichText::new(text).size(17.0));
+            }
+            if let Some(note) = self.freed.bin_note() {
+                ui.label(note);
+                if ui.link(t("Papierkorb öffnen", "Open the recycle bin")).clicked() {
+                    acts.push(Act::OpenBin);
+                }
+            }
+            if self.open > 0 {
+                ui.add_space(step::S);
+                look::card(ui, |ui| self.stayed(ui));
+            }
+            ui.add_space(step::M);
+            if !self.programs.is_empty() {
+                ui.add_enabled_ui(!env.working, |ui| {
+                    let text = t("Programme schließen und noch einmal", "Close programs and try again");
+                    if parts::main_button(ui, text, false).clicked() {
+                        acts.push(Act::Retry);
+                    }
+                });
+            }
+            let text = if more { t("Zur Liste", "To the list") } else { t("Fertig", "Done") };
+            let button = if self.programs.is_empty() { parts::main_button } else { parts::button };
+            close = button(ui, text, false).clicked();
+            if ui.link(t("Im Verlauf ansehen", "See it in the history")).clicked() {
+                acts.push(Act::Go(Tab::History));
+            }
         });
-        ui.label(parts::title(head, 26.0));
+        self.whole = !close;
+    }
+
+    /// What is still there, by its reason.
+    fn stayed(&self, ui: &mut Ui) {
+        /// More nobody reads here, and the list has them all.
+        const MOST: usize = 5;
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            let open = many(
+                self.open,
+                t("Fund blieb offen", "finding stayed open"),
+                t("Funde blieben offen", "findings stayed open"),
+            );
+            ui.label(parts::title(open, 15.0));
+            let warn = pal(ui).warn;
+            for (why, names) in self.reasons.iter().take(MOST) {
+                parts::marked(ui, icon::WARNING_CIRCLE, why, warn);
+                let mut first: Vec<&str> = names.iter().map(|name| family(name)).collect();
+                first.sort_unstable();
+                first.dedup();
+                ui.add(egui::Label::new(parts::weak(ui, first.join(", "))).truncate());
+            }
+            if self.reasons.len() > MOST {
+                let rest = (self.reasons.len() - MOST) as u64;
+                let more = many(rest, t("weiterer Grund", "more reason"), t("weitere Gründe", "more reasons"));
+                ui.label(parts::weak(ui, format!("{more} {}", t("in der Liste", "in the list"))));
+            }
+        });
+    }
+
+    fn show(&self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        let p = pal(ui);
+        ui.label(parts::title(self.head(), 26.0));
         if let Some(note) = self.freed.bin_note() {
             ui.horizontal(|ui| {
                 ui.label(note);
@@ -903,7 +1257,7 @@ impl Outcome {
 }
 
 /// Names of processes are written small: chrome → Chrome
-fn capital(name: &str) -> String {
+pub fn capital(name: &str) -> String {
     let mut letters = name.chars();
     letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }
@@ -925,8 +1279,13 @@ fn facts(ui: &mut Ui, line: &Line) {
     if let Some(why) = &line.open {
         parts::marked(ui, icon::WARNING_CIRCLE, get(why), p.warn);
     } else if let Some(name) = &line.running {
-        let text =
-            format!("{name} {}", t("läuft gerade. Bitte vorher schließen.", "is running. Please close it first."));
+        let text = format!(
+            "{name} {}",
+            t(
+                "läuft gerade und wird vorher geschlossen, wenn Sie das möchten.",
+                "is running, and is closed first if you like."
+            )
+        );
         parts::marked(ui, icon::WARNING, &text, p.warn);
     }
     parts::fact(ui, t("Was", "What"), get(&finding.what));
@@ -941,7 +1300,7 @@ fn facts(ui: &mut Ui, line: &Line) {
     }
     if finding.admin {
         let text =
-            t("Braucht Adminrechte, gefragt wird einmal für alles.", "Needs administrator rights, asked for once.");
+            t("Braucht Adminrechte, gefragt wird nur einmal.", "Needs administrator rights, asked for only once.");
         parts::fact(ui, t("Rechte", "Rights"), text);
     }
     if let Some(source) = &finding.source {
@@ -987,7 +1346,7 @@ fn examples(ui: &mut Ui, finding: &Finding, acts: &mut Vec<Act>) {
                         let name = format!("{} {}", t("Nicht mehr vorschlagen:", "Do not suggest again:"), part.name);
                         if look::icon_button(ui, icon::EYE_SLASH, &name).clicked() {
                             let name = format!("{}: {}", get(&finding.title), part.name);
-                            acts.push(Act::Ignore(part.id.clone(), name));
+                            acts.push(Act::Ignore(vec![(part.id.clone(), name)]));
                         }
                     }
                     if part.bytes > 0 {

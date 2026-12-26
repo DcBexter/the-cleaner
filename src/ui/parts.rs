@@ -37,13 +37,18 @@ fn named(response: Response, name: &str) -> Response {
     response
 }
 
+/// Will the system ask for administrator rights? Not when this program has them, or got them before.
+fn asks(admin: bool) -> bool {
+    admin && !cleaner_core::context::is_elevated() && !cleaner_core::elevate::granted()
+}
+
 /// A button whose work asks for administrator rights carries a shield. Whoever has them already is not asked.
 fn with_shield(text: &str, admin: bool) -> String {
-    if admin && !cleaner_core::context::is_elevated() { format!("{}  {text}", icon::SHIELD) } else { text.to_owned() }
+    if asks(admin) { format!("{}  {text}", icon::SHIELD) } else { text.to_owned() }
 }
 
 fn admin_hint(response: Response, admin: bool) -> Response {
-    if !admin || cleaner_core::context::is_elevated() {
+    if !asks(admin) {
         return response;
     }
     response.on_hover_text(t("Fragt einmal nach Adminrechten", "Asks once for administrator rights"))
@@ -146,15 +151,72 @@ fn middle(rect: Rect) -> f32 {
     rect.center().y - 1.0
 }
 
-/// The names of the columns above a list: each with where it starts, or where it ends for numbers.
-pub fn heads(ui: &mut Ui, columns: &[(f32, Align2, &str)]) {
+/// What a list is sorted by. `back` turns it round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Order<K> {
+    pub by: K,
+    pub back: bool,
+}
+
+impl<K: Copy + PartialEq> Order<K> {
+    pub fn new(by: K) -> Self {
+        Self { by, back: false }
+    }
+
+    /// Puts rows in order that `natural` has sorted the usual way: names from A, sizes from the largest.
+    pub fn turn<T>(self, sorted: &mut [T]) {
+        if self.back {
+            sorted.reverse();
+        }
+    }
+}
+
+/// The names of the columns above a list: each with where it starts, or where it ends for numbers. A click sorts by
+/// it, and a second one the other way round. True when the order has changed.
+pub fn heads<K: Copy + PartialEq>(ui: &mut Ui, columns: &[(f32, Align2, &str, K)], order: &mut Order<K>) -> bool {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), step::XL), Sense::hover());
     let p = pal(ui);
-    for (x, side, name) in columns {
-        let at = pos2(rect.left() + x, rect.center().y);
-        ui.painter().text(at, *side, name, FontId::proportional(SMALL), p.weak);
+    let mut changed = false;
+    for (at, (x, side, name, by)) in columns.iter().enumerate() {
+        let on = order.by == *by;
+        // numbers and sizes start with the largest, so down is their usual way
+        let down = (*side == Align2::RIGHT_CENTER) != order.back;
+        let text = match on {
+            true => format!("{name}  {}", if down { icon::CARET_DOWN } else { icon::CARET_UP }),
+            false => (*name).to_owned(),
+        };
+        let color = if on { p.text } else { p.weak };
+        let galley = ui.painter().layout_no_wrap(text, FontId::proportional(SMALL), color);
+        let place = side.anchor_size(pos2(rect.left() + x, rect.center().y), galley.size());
+        let r = ui.interact(place.expand2(vec2(step::S, step::XS)), ui.scope_id().with(("head", at)), Sense::click());
+        r.widget_info(|| {
+            let text = format!("{} {name}", t("Sortieren nach", "Sort by"));
+            egui::WidgetInfo::selected(Role::Button, true, on, text)
+        });
+        if r.hovered() || r.has_focus() {
+            ui.painter().rect_filled(r.rect, 4.0, p.hover);
+        }
+        if r.has_focus() {
+            ui.painter().rect_stroke(r.rect, 4.0, (1.5, p.accent), egui::StrokeKind::Inside);
+        }
+        ui.painter().galley(place.min, galley, color);
+        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            *order = if on { Order { back: !order.back, ..*order } } else { Order::new(*by) };
+            changed = true;
+        }
     }
     ui.painter().hline(rect.x_range(), rect.bottom(), egui::Stroke::new(1.0, p.line));
+    changed
+}
+
+/// How far something is, from 0 to 1. `name` says it aloud.
+pub fn bar(ui: &mut Ui, share: f32, name: &str) {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), step::M), Sense::hover());
+    r.widget_info(|| egui::WidgetInfo::labeled(Role::ProgressIndicator, true, name));
+    let (p, round) = (pal(ui), rect.height() / 2.0);
+    ui.painter().rect(rect, round, p.field, egui::Stroke::new(1.0, p.line), egui::StrokeKind::Inside);
+    let width = (rect.width() * share.clamp(0.0, 1.0)).max(rect.height());
+    ui.painter().rect_filled(rect.with_max_x(rect.left() + width), round, p.accent);
 }
 
 /// Text in a part of a row, cut with "…" when there is no room. Returns where it ends.
@@ -331,7 +393,8 @@ pub fn list(
                 ui.memory_mut(|memory| memory.set_focus_lock_filter(r.id, filter));
                 ui.painter().rect_stroke(rect, 6.0, (1.5, pal(ui).accent), egui::StrokeKind::Inside);
             }
-            if r.clicked() {
+            // the menu of a row is about the row that is marked
+            if r.clicked() || r.secondary_clicked() {
                 r.request_focus();
                 did.moved = Some(at);
             }

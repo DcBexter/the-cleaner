@@ -51,7 +51,9 @@ impl View {
     }
 
     pub fn show(&mut self, ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
-        let (good, bad): (Vec<&Card>, Vec<&Card>) = self.cards.iter().partition(|card| card.level == Level::Good);
+        let of = |fits: fn(Level) -> bool| self.cards.iter().filter(|card| fits(card.level)).collect::<Vec<&Card>>();
+        let (good, bad) = (of(|level| level == Level::Good), of(|level| level > Level::Choice));
+        let choices = of(|level| level == Level::Choice);
         super::page(ui, "speed", |ui| {
             ui.horizontal(|ui| {
                 let slow = bad.iter().filter(|card| card.level == Level::Slow).count() as u64;
@@ -74,9 +76,8 @@ impl View {
                 }
             });
             let text = t(
-                "Hier steht nur, was sich messen lässt. Einen Knopf für mehr Arbeitsspeicher gibt es nicht, weil er nichts \
-                bringt.",
-                "Only what can be measured is named here. There is no button for more memory, because it does not help.",
+                "Oben steht, was den Computer nachweislich bremst. Darunter, worauf Sie verzichten können.",
+                "First comes what is proven to slow the computer down. Below it, what you can do without.",
             );
             ui.label(parts::weak(ui, text));
             ui.add_space(step::S);
@@ -89,6 +90,23 @@ impl View {
                     t("Nichts gefunden, was den Computer bremst.", "Found nothing that slows the computer down.");
                 let good = pal(ui).good;
                 parts::marked(ui, icon::CHECK_CIRCLE, text, good);
+            }
+            if !choices.is_empty() {
+                ui.add_space(step::S);
+                ui.label(parts::title(t("Das können Sie abschalten", "You can switch this off"), 17.0));
+                let text = t(
+                    "Hier ist nichts falsch eingestellt. Es läuft nur mit, und nicht jeder braucht es.",
+                    "Nothing is wrong here. It just runs along, and not everybody needs it.",
+                );
+                ui.label(parts::weak(ui, text));
+                for card in &choices {
+                    ui.push_id(&card.id, |ui| show_card(ui, card, env, acts));
+                }
+            }
+            if self.stream.is_none() {
+                ui.add_space(step::S);
+                egui::CollapsingHeader::new(t("Was hier absichtlich fehlt", "What is left out on purpose"))
+                    .show(ui, left_out);
             }
             if !good.is_empty() {
                 ui.add_space(step::S);
@@ -114,7 +132,53 @@ fn rank(level: Level) -> u8 {
     match level {
         Level::Slow => 0,
         Level::Hint => 1,
-        Level::Good => 2,
+        Level::Choice => 2,
+        Level::Good => 3,
+    }
+}
+
+/// Other programs offer these, so people miss them here.
+fn left_out(ui: &mut Ui) {
+    let all = [
+        (
+            t("Arbeitsspeicher leeren", "Emptying memory"),
+            t(
+                "Windows und Linux füllen freien Speicher mit Dateien, die gleich wieder gebraucht werden. Wer ihn leert, lässt alles noch einmal vom Laufwerk laden.",
+                "Windows and Linux fill free memory with files that are needed again soon. Emptying it only makes them load from the drive once more.",
+            ),
+        ),
+        (
+            t("Registry optimieren", "Optimizing the registry"),
+            t(
+                "Ein paar tausend Einträge weniger spürt niemand. Verwaiste Einträge räumt „Aufräumen“ der Ordnung halber weg.",
+                "Nobody notices a few thousand entries less. “Clean up” removes orphaned ones for the sake of order.",
+            ),
+        ),
+        (
+            t("SysMain und Suchindex abschalten", "Switching off SysMain and the search index"),
+            t(
+                "Auf einer SSD bringt das nichts Messbares, und die Suche wird langsam. Wer es trotzdem will, findet beide unter „Hintergrund“.",
+                "On an SSD this gains nothing that can be measured, and searching gets slow. Both are under “Background” for whoever wants it anyway.",
+            ),
+        ),
+        (
+            t("Netzwerk- und Zeitgeber-Tricks", "Network and timer tricks"),
+            t(
+                "Werte wie TcpAckFrequency oder HPET stammen aus Foren zu altem Windows. Heute sind sie wirkungslos oder machen Verbindungen unruhig.",
+                "Values such as TcpAckFrequency or HPET come from forums about old versions of Windows. Today they do nothing or make connections unsteady.",
+            ),
+        ),
+        (
+            t("Virenschutz und Updates abschalten", "Switching off virus protection and updates"),
+            t(
+                "Das macht manches schneller, aber auch Schadprogramme. Diesen Tausch schlagen wir nicht vor.",
+                "It makes some things faster, malware included. We do not suggest that trade.",
+            ),
+        ),
+    ];
+    for (name, why) in all {
+        ui.label(parts::title(name, 14.0));
+        ui.add(egui::Label::new(parts::weak(ui, why)).wrap());
     }
 }
 
@@ -124,6 +188,7 @@ fn show_card(ui: &mut Ui, card: &Card, env: &Env, acts: &mut Vec<Act>) {
         ui.horizontal(|ui| {
             let (sign, color) = match card.level {
                 Level::Slow => (icon::WARNING, p.warn),
+                Level::Choice => (icon::POWER, p.weak),
                 _ => (icon::INFO, p.accent),
             };
             ui.label(RichText::new(sign).size(24.0).color(color));
@@ -162,7 +227,9 @@ fn button(ui: &mut Ui, card: &Card, help: &Help, acts: &mut Vec<Act>) {
             }
         }
         Help::Finding(finding) => {
-            if parts::button(ui, t("Beheben …", "Fix …"), finding.admin).clicked() {
+            let choice = card.level == Level::Choice;
+            let text = if choice { t("Abschalten …", "Switch off …") } else { t("Beheben …", "Fix …") };
+            if parts::button(ui, text, finding.admin).clicked() {
                 acts.push(Act::Fix(card.id.clone(), finding.clone()));
             }
         }

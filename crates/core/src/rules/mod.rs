@@ -67,11 +67,18 @@ pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
         let mut finish = |mut drafts: Vec<Draft>| {
             for draft in &mut drafts {
                 draft.sets = claims.rest(cx, std::mem::take(&mut draft.sets));
+                if runs_along(&draft.id) {
+                    draft.busy.clear();
+                }
             }
             scope.spawn(move || {
                 // The helper with administrator rights was asked for a few. The others were only needed to cut the sets.
                 drafts.retain(|draft| cx.wants(|id| id.starts_with(&draft.id)));
                 par_map(&drafts, |draft| {
+                    if runs_along(&draft.id) {
+                        draft.findings(cx).into_iter().for_each(found);
+                        return Some(());
+                    }
                     let (locks, mut busy) = programs::owners(cx, &draft.sets);
                     // Somebody wrote down what has to be closed for our own rules.
                     if draft.id.starts_with("own:") {
@@ -95,6 +102,19 @@ pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
         finish(generic.join().unwrap_or_default());
         finish(winapp2.join().unwrap_or_default());
     });
+}
+
+/// Can the program keep running while this goes? It only writes logs, reports of crashes and compiled shaders, and never
+/// counts on them being there. The file it is writing right now is in use, and `sweep` leaves that one alone.
+fn runs_along(id: &str) -> bool {
+    if let Some(rule) = id.strip_prefix("own:") {
+        return rule.split('-').any(|word| {
+            matches!(word, "logs" | "crash" | "crashes" | "crashreports" | "shadercache")
+                || word.starts_with("crashpad")
+        });
+    }
+    let class = id.strip_prefix("winapp2:").and_then(|rest| rest.rsplit_once('#')).map(|(_, class)| class);
+    matches!(class, Some("logs" | "crashes" | "error-reports" | "graphics-cache"))
 }
 
 /// How the winapp2 entries behind these IDs are worded in the list that counts here, see `winapp2::stamps`.

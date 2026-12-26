@@ -42,6 +42,7 @@ fn settle(rig: &mut Rig) {
             || (app.tab == Tab::Space && app.space.loading());
         let working =
             loading || app.clean.searching() || app.job.is_some() || app.asking.is_some() || app.leftovers.is_some();
+        let working = working || app.quitting.is_some();
         still = if working || rig.ctx.has_requested_repaint() { 0 } else { still + 1 };
         assert!(since.elapsed() < Duration::from_secs(20), "the window never comes to rest");
         std::thread::sleep(Duration::from_millis(2));
@@ -261,9 +262,10 @@ fn the_list_can_be_operated_with_the_keyboard() {
     assert_eq!(app(&mut rig).clean.current().unwrap().finding.risk, Risk::Touchy);
 }
 
-/// Space does the same as the box, and touchy things have no box.
+/// Space does the same as the box, also for what is touchy: with thousands of findings nobody wants to do that one by
+/// one. The question afterwards names them all.
 #[test]
-fn space_on_a_group_ticks_nothing_touchy() {
+fn space_on_a_group_ticks_all_of_it_and_nothing_else() {
     let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
     let touchy = |rig: &mut Rig| {
         let lines = &app(rig).clean.lines;
@@ -274,8 +276,11 @@ fn space_on_a_group_ticks_nothing_touchy() {
     settle(&mut rig);
     press(&mut rig, Key::End);
     press(&mut rig, Key::Space);
+    let all = app(&mut rig).clean.lines.iter().filter(|line| line.finding.risk == Risk::Touchy).count();
+    assert_eq!(touchy(&mut rig), all);
+    assert!(app(&mut rig).clean.chosen.ask);
+    press(&mut rig, Key::Space);
     assert_eq!(touchy(&mut rig), 0);
-    assert!(app(&mut rig).set.ticks.is_empty());
     // one row up is "costs something", and there it works
     press(&mut rig, Key::ArrowUp);
     press(&mut rig, Key::Space);
@@ -283,7 +288,7 @@ fn space_on_a_group_ticks_nothing_touchy() {
     assert!(touchy(&mut rig) == 0 && !app(&mut rig).set.ticks.is_empty());
 }
 
-/// The box of a group never ticks traces by the way, nor rules nobody has reviewed, and touchy things have no such box.
+/// The box of a group never ticks traces by the way, nor rules nobody has reviewed.
 #[test]
 fn a_whole_group_is_ticked_without_traces_and_new_rules() {
     let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
@@ -295,7 +300,10 @@ fn a_whole_group_is_ticked_without_traces_and_new_rules() {
     }
     click(&mut rig, Role::CheckBox, "Sicher: alles auswählen");
     assert!(app(&mut rig).clean.lines.iter().all(|line| !line.ticked));
-    assert!(rig.query_by_label("Heikel: alles auswählen").is_none());
+    rig.get_all_by_role(Role::Row).next().unwrap().focus();
+    settle(&mut rig);
+    press(&mut rig, Key::End);
+    rig.get_by_label("Heikel: alles auswählen");
 }
 
 #[test]
@@ -304,6 +312,13 @@ fn safe_things_go_without_a_question_and_the_rest_says_why_it_stayed() {
     let before = app(&mut rig).clean.lines.len();
     let button = say::clean_up(app(&mut rig).clean.chosen.bytes);
     click(&mut rig, Role::Button, &button);
+    // nothing is lost for good, but a browser is in the way
+    rig.get_by_label("Erst Programme schließen?");
+    rig.get_by_role_and_label(Role::CheckBox, "Firefox");
+    click(&mut rig, Role::Button, "Schließen und aufräumen");
+    // what came of it fills the window until somebody goes on
+    rig.get_by_label("3 Funde blieben offen");
+    click(&mut rig, Role::Button, "Zur Liste");
     let app = app(&mut rig);
     assert!(app.dialog.is_none());
     let open: Vec<_> = app.clean.lines.iter().filter(|line| line.open.is_some()).collect();
@@ -327,7 +342,66 @@ fn touchy_things_ask_first_and_enter_does_not_say_yes() {
     }
     click(&mut rig, Role::Button, &button);
     click(&mut rig, Role::Button, "Aufräumen");
+    // Java has no window, so it is not ticked, and what waits for it stays
+    let with_java = |rig: &mut Rig| {
+        let java = |line: &&clean::Line| line.finding.busy.contains(&"java".to_owned());
+        app(rig).clean.lines.iter().filter(java).count()
+    };
+    assert_eq!(with_java(&mut rig), 1);
+    click(&mut rig, Role::Button, "Schließen und aufräumen");
+    assert_eq!(with_java(&mut rig), 1);
     assert!(app(&mut rig).clean.lines.len() < 50);
+}
+
+/// Several findings of one program are one row with one box, until somebody opens it.
+#[test]
+fn findings_of_one_program_share_a_row() {
+    let mut rig = rig(Tab::Clean, [1060.0, 2400.0]);
+    app(&mut rig).clean.unfold();
+    settle(&mut rig);
+    assert!(rig.query_by_label_contains("Firefox: Verlauf, ").is_none());
+    let firefox = |rig: &mut Rig| {
+        let own = |line: &&clean::Line| {
+            line.ticked && line.finding.id.starts_with("browser:firefox:") && line.finding.risk == Risk::Costs
+        };
+        app(rig).clean.lines.iter().filter(own).count()
+    };
+    assert_eq!(firefox(&mut rig), 0);
+    click(&mut rig, Role::CheckBox, "Firefox: alles auswählen");
+    assert_eq!(firefox(&mut rig), 2);
+    rig.get_all_by_label_contains("Firefox, ").next().unwrap().click();
+    settle(&mut rig);
+    rig.get_by_label_contains("Firefox: Verlauf, ");
+}
+
+/// The menu of a row does what the buttons below the list do.
+#[test]
+fn a_row_has_a_menu() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    rig.get_all_by_role(Role::Row).next().unwrap().focus();
+    settle(&mut rig);
+    press(&mut rig, Key::ArrowDown);
+    let before = app(&mut rig).clean.lines.len();
+    rig.key_press_modifiers(Modifiers::SHIFT, Key::F10);
+    settle(&mut rig);
+    rig.get_by_role_and_label(Role::Button, "Auswählen");
+    rig.get_all_by_role_and_label(Role::Button, "Nicht mehr vorschlagen").last().unwrap().click();
+    settle(&mut rig);
+    assert!(app(&mut rig).clean.lines.len() < before && !app(&mut rig).set.ignored.is_empty());
+}
+
+/// A click on the head of a column sorts by it, a second one turns it round.
+#[test]
+fn lists_are_sorted_by_their_heads() {
+    let mut rig = rig(Tab::Programs, [1060.0, 700.0]);
+    let first = |rig: &Rig| {
+        let label = rig.get_all_by_role(Role::Row).next().unwrap().accesskit_node().label().unwrap();
+        label.to_lowercase()
+    };
+    click(&mut rig, Role::Button, "Sortieren nach Name");
+    let from_a = first(&rig);
+    click(&mut rig, Role::Button, "Sortieren nach Name");
+    assert!(from_a < first(&rig), "{from_a} {}", first(&rig));
 }
 
 /// Held down, Enter opens the question and does not answer it as well. A main button that is locked does nothing.
@@ -367,7 +441,18 @@ fn switches_with_administrator_rights_are_collected() {
     let mut rig = rig(Tab::Background, [1060.0, 700.0]);
     click(&mut rig, Role::Switch, "Suchindex");
     assert_eq!(app(&mut rig).background.waiting().len(), 1);
-    rig.get_by_label("1 Änderung wartet auf Adminrechte");
+    rig.get_by_label("1 Änderung ist noch nicht übernommen");
+    rig.get_by_role_and_label(Role::Button, "1 Änderung übernehmen");
+    // whoever goes away is asked, and "back" leaves everything as it is
+    click(&mut rig, Role::Tab, "Tempo");
+    click(&mut rig, Role::Button, "Zurück");
+    assert!(app(&mut rig).tab == Tab::Background && app(&mut rig).background.waiting().len() == 1);
+    click(&mut rig, Role::Tab, "Tempo");
+    rig.get_all_by_role_and_label(Role::Button, "Verwerfen").last().unwrap().click();
+    settle(&mut rig);
+    assert!(app(&mut rig).tab == Tab::Speed && app(&mut rig).background.waiting().is_empty());
+    click(&mut rig, Role::Tab, "Hintergrund");
+    click(&mut rig, Role::Switch, "Suchindex");
     // the explanation is about the same entry
     rig.get_by_role_and_label(Role::Button, "Doch nicht");
     click(&mut rig, Role::Switch, "Suchindex");

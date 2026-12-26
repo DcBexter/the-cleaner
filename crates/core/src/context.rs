@@ -145,10 +145,34 @@ pub fn is_running(running: &HashSet<String>, program: &str) -> bool {
     running.contains(&plain_name(program))
 }
 
+/// A process, as far as anybody here wants to know.
+pub(crate) struct Process {
+    pub id: u32,
+    /// Who started it. Linux tells only in another file, there it stays 0.
+    #[cfg_attr(unix, allow(dead_code, reason = "see close::system::parent"))]
+    pub parent: u32,
+    /// As [`plain_name`] makes them
+    pub names: Vec<String>,
+    /// It belongs to who sits here, not to the system or to somebody else.
+    pub ours: bool,
+}
+
+impl Process {
+    pub fn is(&self, program: &str) -> bool {
+        self.names.contains(&plain_name(program))
+    }
+}
+
 /// The names of all processes right now. Empty when the system does not say.
-#[cfg(windows)]
 pub fn running_now() -> HashSet<String> {
+    processes().into_iter().flat_map(|process| process.names).collect()
+}
+
+/// All processes right now. Empty when the system does not say.
+#[cfg(windows)]
+pub(crate) fn processes() -> Vec<Process> {
     use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::WindowsProgramming::SYSTEM_PROCESS_INFORMATION;
     // One call for all of them. The snapshot of the tool help library asks about every process on its own.
     // 4 MB, because Windows lists every thread too: with 1,000 processes that takes 2 MB, and a second call would take as
@@ -166,13 +190,16 @@ pub fn running_now() -> HashSet<String> {
         }
         // Too small. A few more may start until the next call. A list of 256 MB nobody has.
         if needed <= size || needed > 256 << 20 {
-            return HashSet::new();
+            return Vec::new();
         }
         buffer = vec![0; (needed as usize + needed as usize / 8) / size_of::<u64>()];
     };
     let start = buffer.as_ptr().cast::<u8>();
     let filled = filled.min(size_of_val(buffer.as_slice()));
-    let mut names = HashSet::new();
+    let mut session = u32::MAX;
+    // SAFETY: `session` is valid memory for the result.
+    let _ = unsafe { ProcessIdToSessionId(std::process::id(), &mut session) };
+    let mut all = Vec::new();
     let mut at = 0;
     while at + size_of::<SYSTEM_PROCESS_INFORMATION>() <= filled {
         // SAFETY: the entry lies in the buffer as a whole, that was just checked. It is plain data.
@@ -182,35 +209,43 @@ pub fn running_now() -> HashSet<String> {
         if let Some(from) = name.checked_sub(start as usize).filter(|from| from + length <= filled && from % 2 == 0) {
             // SAFETY: the text lies in the buffer as a whole and is aligned, that was just checked.
             let text = unsafe { std::slice::from_raw_parts(start.add(from).cast::<u16>(), length / 2) };
-            names.insert(plain_name(&String::from_utf16_lossy(text)));
+            all.push(Process {
+                id: entry.UniqueProcessId.0 as usize as u32,
+                // InheritedFromUniqueProcessId, which the headers do not name
+                parent: entry.Reserved2 as usize as u32,
+                names: vec![plain_name(&String::from_utf16_lossy(text))],
+                ours: entry.SessionId == session,
+            });
         }
         match entry.NextEntryOffset as usize {
             0 => break,
             next => at += next,
         }
     }
-    names
+    all
 }
 
-/// The names of all processes right now: the name a process gave itself and the name of its program file. Some change
-/// the first one, `node` writes the title of the script there.
+/// All processes right now, with the name a process gave itself and the name of its program file. Some change the first
+/// one, `node` writes the title of the script there.
 #[cfg(unix)]
-pub fn running_now() -> HashSet<String> {
+pub(crate) fn processes() -> Vec<Process> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: takes nothing and cannot fail.
+    let us = unsafe { libc::geteuid() };
     fs::read_dir("/proc")
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
-        .flat_map(|e| {
+        .filter_map(|e| {
+            let id = e.file_name().to_string_lossy().parse().ok()?;
             let given = fs::read_to_string(e.path().join("comm")).ok();
             // Only readable for processes of the same user, and those are the ones that count. After an update of the
             // program the kernel adds " (deleted)" to the old file.
             let file = fs::read_link(e.path().join("exe")).ok();
             let file = file.and_then(|f| Some(f.file_name()?.to_string_lossy().replace(" (deleted)", "")));
-            [given, file]
+            let names = [given, file].into_iter().flatten().map(|name| plain_name(&name)).collect();
+            Some(Process { id, parent: 0, names, ours: e.metadata().is_ok_and(|data| data.uid() == us) })
         })
-        .flatten()
-        .map(|name| plain_name(&name))
         .collect()
 }
 

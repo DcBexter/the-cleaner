@@ -12,6 +12,15 @@ use rust_bausteine::look::{Pal, icon, pal, step};
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sort {
+    Name,
+    Kind,
+    Advice,
+    Cpu,
+    Memory,
+}
+
 pub struct View {
     items: Vec<Item>,
     stream: Option<Stream<Item>>,
@@ -22,6 +31,8 @@ pub struct View {
     /// Only what we would switch off
     advised: bool,
     query: String,
+    order: parts::Order<Sort>,
+    reveal: bool,
     current: Option<String>,
     /// Switches that need administrator rights are collected, so there is one question for all of them.
     waiting: BTreeSet<String>,
@@ -38,6 +49,8 @@ impl View {
             kind: None,
             advised: false,
             query: String::new(),
+            order: parts::Order::new(Sort::Cpu),
+            reveal: false,
             current: None,
             waiting: BTreeSet::new(),
         }
@@ -54,7 +67,6 @@ impl View {
 
     pub fn begin(&mut self, stream: Stream<Item>) {
         self.items.clear();
-        self.waiting.clear();
         (self.stream, self.asked, self.stale) = (Some(stream), true, true);
     }
 
@@ -65,7 +77,14 @@ impl View {
         self.items.extend(new);
         if end {
             self.stream = None;
+            // what is not there any more, or was switched some other way, does not wait either
+            let still = |id: &String| self.items.iter().any(|item| item.id == *id && item.admin && can_switch(item));
+            self.waiting.retain(still);
         }
+    }
+
+    pub fn discard(&mut self) {
+        self.waiting.clear();
     }
 
     /// The items whose switches wait for administrator rights.
@@ -96,11 +115,19 @@ impl View {
         };
         self.shown = (0..self.items.len()).filter(|&at| fits(&self.items[at])).collect();
         let items = &self.items;
+        let name = |at: &usize| get(&items[*at].title).to_lowercase();
         // By what it uses. Seconds of processor time count more than any amount of memory that only lies there.
-        self.shown.sort_by_cached_key(|&at| {
-            let item = &items[at];
-            (Reverse((item.cpu.as_secs(), item.memory, item.on)), get(&item.title).to_lowercase())
-        });
+        let used = |at: &usize| Reverse((items[*at].cpu.as_secs(), items[*at].memory, items[*at].on));
+        match self.order.by {
+            Sort::Name => self.shown.sort_by_cached_key(name),
+            Sort::Kind => self.shown.sort_by_cached_key(|at| (kind(items[*at].kind), name(at))),
+            Sort::Advice => {
+                self.shown.sort_by_cached_key(|at| (!worth_a_look(&items[*at]), say::advice(&items[*at]), name(at)))
+            }
+            Sort::Cpu => self.shown.sort_by_cached_key(|at| (used(at), name(at))),
+            Sort::Memory => self.shown.sort_by_cached_key(|at| (Reverse(items[*at].memory), name(at))),
+        }
+        self.order.turn(&mut self.shown);
         if !self.current.as_ref().is_some_and(|id| self.shown.iter().any(|&at| items[at].id == *id)) {
             // near the top, what can be switched off says more than what cannot
             let top = self.shown.iter().take(8).find(|&&at| worth_a_look(&items[at])).or(self.shown.first());
@@ -110,10 +137,11 @@ impl View {
 
     pub fn show(&mut self, ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
         self.refresh();
-        super::detail(ui, "background detail", 204.0, |ui| self.explanation(ui, env, acts));
         if !self.waiting.is_empty() {
-            super::strip(ui, "background waiting", |ui| self.waiting_strip(ui, env, acts));
+            let frame = super::padded(ui, step::L, step::M).fill(pal(ui).card);
+            egui::Panel::top("background waiting").frame(frame).show(ui, |ui| self.waiting_bar(ui, env, acts));
         }
+        super::detail(ui, "background detail", 204.0, |ui| self.explanation(ui, env, acts));
         super::body(ui, |ui| {
             self.filters(ui);
             ui.add_space(step::XS);
@@ -133,15 +161,19 @@ impl View {
             let at = self.shown.iter().position(|&at| Some(&self.items[at].id) == self.current.as_ref());
             let c = Columns::of(ui.available_width() - step::M);
             let heads = [
-                (c.name, Align2::LEFT_CENTER, t("Name", "Name")),
-                (c.kind, Align2::LEFT_CENTER, t("Art", "Kind")),
-                (c.advice, Align2::LEFT_CENTER, t("Empfehlung", "Advice")),
-                (c.cpu, Align2::RIGHT_CENTER, t("Rechenzeit", "Processor")),
-                (c.memory, Align2::RIGHT_CENTER, t("Speicher", "Memory")),
+                (c.name, Align2::LEFT_CENTER, t("Name", "Name"), Sort::Name),
+                (c.kind, Align2::LEFT_CENTER, t("Art", "Kind"), Sort::Kind),
+                (c.advice, Align2::LEFT_CENTER, t("Empfehlung", "Advice"), Sort::Advice),
+                (c.cpu, Align2::RIGHT_CENTER, t("Rechenzeit", "Processor"), Sort::Cpu),
+                (c.memory, Align2::RIGHT_CENTER, t("Speicher", "Memory"), Sort::Memory),
             ];
-            parts::heads(ui, &heads);
+            if parts::heads(ui, &heads, &mut self.order) {
+                (self.stale, self.reveal) = (true, true);
+                ui.ctx().request_repaint();
+            }
+            let reveal = std::mem::take(&mut self.reveal) && !self.stale;
             let mut toggle = None;
-            let did = parts::list(ui, "background", self.shown.len(), at, false, |ui, at, rect, r, p| {
+            let did = parts::list(ui, "background", self.shown.len(), at, reveal, |ui, at, rect, r, p| {
                 let item = &self.items[self.shown[at]];
                 if row(ui, rect, r, p, item, self.waiting.contains(&item.id), env.working) {
                     toggle = Some(self.shown[at]);
@@ -165,27 +197,39 @@ impl View {
         if !can_switch(item) {
             return;
         }
-        if !item.admin {
+        // once the system has asked there is nothing left to collect
+        if !item.admin || (self.waiting.is_empty() && cleaner_core::elevate::granted()) {
             acts.push(Act::Switch(vec![item.clone()]));
         } else if !self.waiting.remove(&item.id) {
             self.waiting.insert(item.id.clone());
         }
     }
 
-    fn waiting_strip(&mut self, ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
+    /// Large and at the top: a switch that has moved looks as if everything was done.
+    fn waiting_bar(&mut self, ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
         ui.horizontal(|ui| {
             let count = self.waiting.len() as u64;
-            let changes =
-                many(count, t("Änderung wartet", "change is waiting"), t("Änderungen warten", "changes are waiting"));
-            ui.label(format!("{changes} {}", t("auf Adminrechte", "for administrator rights")));
-            ui.add_space(step::S);
-            ui.add_enabled_ui(!env.working, |ui| {
-                if parts::main_button(ui, t("Übernehmen", "Apply"), true).clicked() {
-                    acts.push(Act::Switch(self.waiting()));
-                }
-                if parts::button(ui, t("Verwerfen", "Discard"), false).clicked() {
-                    self.waiting.clear();
-                }
+            ui.label(egui::RichText::new(icon::WARNING).size(24.0).color(pal(ui).warn));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_enabled_ui(!env.working, |ui| {
+                    if parts::main_button(ui, &apply(count), true).clicked() {
+                        acts.push(Act::Switch(self.waiting()));
+                    }
+                });
+                ui.add_enabled_ui(!env.working, |ui| {
+                    if parts::button(ui, t("Verwerfen", "Discard"), false).clicked() {
+                        self.discard();
+                    }
+                });
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = step::XS;
+                    ui.label(parts::title(not_yet(count), 15.0));
+                    let text = t(
+                        "Erst mit dem Knopf rechts wird umgeschaltet. Dafür braucht es Adminrechte.",
+                        "Nothing is switched before you press the button. That needs administrator rights.",
+                    );
+                    ui.add(egui::Label::new(parts::weak(ui, text)).wrap());
+                });
             });
         });
     }
@@ -301,6 +345,23 @@ impl View {
                 parts::fact_with(ui, t("Quelle", "Source"), |ui| parts::source(ui, source));
             }
         });
+    }
+}
+
+/// "11 Änderungen sind noch nicht übernommen"
+pub fn not_yet(count: u64) -> String {
+    many(
+        count,
+        t("Änderung ist noch nicht übernommen", "change is not applied yet"),
+        t("Änderungen sind noch nicht übernommen", "changes are not applied yet"),
+    )
+}
+
+pub fn apply(count: u64) -> String {
+    if say::german() {
+        many(count, "Änderung übernehmen", "Änderungen übernehmen")
+    } else {
+        format!("Apply {}", many(count, "change", "changes"))
     }
 }
 

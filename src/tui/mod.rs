@@ -1089,7 +1089,7 @@ impl Tui {
 
     /// Would the system ask for administrator rights?
     fn asks(&self) -> bool {
-        self.world.is_sample() || !context::is_elevated()
+        self.world.is_sample() || !(context::is_elevated() || elevate::granted())
     }
 
     fn begin(&mut self, then: Then) {
