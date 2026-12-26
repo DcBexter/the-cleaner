@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 use std::thread;
 
-const INI: &str = include_str!("../../../../rules/winapp2/winapp2.ini");
+pub(super) const INI: &str = include_str!("../../../../rules/winapp2/winapp2.ini");
 const CLASSES: &str = include_str!("../../../../rules/winapp2/classes.toml");
 const OVERRIDES: &str = include_str!("../../../../rules/winapp2/overrides.toml");
 
