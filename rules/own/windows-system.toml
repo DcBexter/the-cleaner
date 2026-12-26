@@ -198,7 +198,9 @@ area = "system"
 risk = "safe"
 what = ["Zwischengespeicherte Seiten aus dem alten Internet Explorer und von Windows-Komponenten", "Cached pages from old Internet Explorer and Windows components"]
 after = ["Windows legt sie bei Bedarf neu an.", "Windows creates them again when needed."]
-windows = ["%LOCALAPPDATA%/Microsoft/Windows/INetCache"]
+# Never the folder above: in Content.Outlook, Content.Word and Content.MSO beside them lie attachments that were opened
+# from a mail, together with the changes somebody saved in them.
+windows = ["%LOCALAPPDATA%/Microsoft/Windows/INetCache/IE", "%LOCALAPPDATA%/Microsoft/Windows/INetCache/Low/IE"]
 source = "Winapp2: Universal Windows Platform *"
 
 [[rule]]
@@ -339,8 +341,10 @@ title = ["Sprunglisten der Programme", "Jump lists of programs"]
 area = "traces"
 risk = "safe"
 what = ["Zuletzt geöffnete Dateien, die Programme in der Taskleiste zeigen", "Recent files that programs show in the taskbar"]
-after = ["Die Listen füllen sich wieder mit neuen Dateien.", "The lists fill again with new files."]
+after = ["Die Listen füllen sich wieder mit neuen Dateien. Was Sie in Sprunglisten angeheftet haben, verschwindet auch. Im Explorer Angeheftetes bleibt.", "The lists fill again with new files. What you have pinned in jump lists goes as well. What is pinned in Explorer stays."]
 windows = ["%APPDATA%/Microsoft/Windows/Recent/AutomaticDestinations", "%APPDATA%/Microsoft/Windows/Recent/CustomDestinations"]
+# The quick access of Explorer: folders somebody pinned
+keep = ["f01b4d95cf55d32a.automaticDestinations-ms"]
 source = "Winapp2: Windows Taskbar *"
 
 # Run dialog history (Explorer/RunMRU) is not in this file yet: no verified source found.
