@@ -1,4 +1,4 @@
-## Neu
+## Neu in 0.1.0
 
 - Erste Version von The Cleaner für Windows und Linux, als Fenster und fürs Terminal.
 - **Aufräumen:** findet Zwischenspeicher, temporäre Dateien, Protokolle und Reste, sortiert nach Risiko. Zu jedem Fund steht vorher, was er ist und was danach anders ist. Angehakt ist nur, was sicher weg kann.
@@ -16,7 +16,7 @@
 - **Terminal:** alles geht auch ohne Fenster, mit Befehlen für Skripte und Ausgabe als JSON.
 - Läuft unter Windows 10 und 11, Ubuntu ab 22.04, Debian ab 12, Fedora, openSUSE und unter RHEL, AlmaLinux und Rocky Linux ab 9.
 
-## New
+## New in 0.1.0
 
 - First version of The Cleaner for Windows and Linux, with a window and for the terminal.
 - **Clean up:** finds caches, temporary files, logs and leftovers, sorted by risk. Every finding says beforehand what it is and what will be different afterwards. Only what is safe to remove is ticked.
