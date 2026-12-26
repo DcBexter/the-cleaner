@@ -2,10 +2,15 @@
 //! out the work; `tests/guard.rs` watches that nobody else does it.
 //!
 //! Two areas work here: kern-dateien owns `files`, kern-aenderungen owns `changes`, `registry`, `services`, `tasks`,
-//! `units`, `command`, `missing` and `rights`. `rows` belongs to the browsers.
+//! `units`, `command`, `missing` and `rights`. `rows` belongs to the browsers, `apps` to the programs.
 
+#[cfg(windows)]
+mod apps;
 mod changes;
 mod command;
+mod disk_cleanup;
+#[cfg(windows)]
+mod disks;
 pub(crate) mod files;
 mod leveldb;
 pub(crate) mod lock;
@@ -17,7 +22,10 @@ pub(crate) mod services;
 #[cfg(test)]
 mod system_tests;
 pub(crate) mod tasks;
-mod units;
+pub(crate) mod units;
+#[cfg(unix)]
+mod unlock;
+mod worktrees;
 
 #[cfg(test)]
 pub(crate) use changes::Before;
@@ -47,8 +55,12 @@ const LOG_EVERY: Duration = Duration::from_secs(1);
 #[derive(Default)]
 struct Outcome {
     bytes: u64,
+    /// So many of them went into the recycle bin.
+    in_bin: u64,
     count: u64,
     open: Option<Text>,
+    /// The number of its backup in this run, when one was needed
+    backup: Option<usize>,
 }
 
 impl Outcome {
@@ -75,14 +87,19 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
         } else if let Some(why) = running(finding, &mut processes) {
             Outcome::stuck(why)
         } else if finding.locks.iter().any(|file| lock::held(file)) {
-            Outcome::stuck(t("Der Browser läuft noch", "The browser is still running"))
+            Outcome::stuck(if finding.id.starts_with("browser:") {
+                t("Der Browser läuft noch", "The browser is still running")
+            } else {
+                let title = &finding.title;
+                t(&format!("{} läuft noch", title.de), &format!("{} is still running", title.en))
+            })
         } else {
             apply(finding, journal, report.run, &mut backups, progress)
         };
-        let Outcome { bytes, count, open } = outcome;
+        let Outcome { bytes, in_bin, count, open, backup } = outcome;
         progress.advance(bytes, count);
         if count > 0 || bytes > 0 {
-            report.done.push(Done { id: finding.id.clone(), bytes, count });
+            report.done.push(Done { id: finding.id.clone(), bytes, in_bin, count });
         }
         // Cancelling is not in the log, it was no decision about this finding
         if !cancelled {
@@ -94,7 +111,11 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
                 // Of traces only the number stays, not even where they were.
                 path: if finding.area == Area::Traces { String::new() } else { first_path(finding) },
                 bytes,
+                in_bin,
                 count,
+                back: finding.way_back(),
+                backup,
+                undoable: 0,
                 // The reason may name a key, and that key the server somebody visited.
                 open: open.clone().map(|why| if finding.area == Area::Traces { left_over() } else { why }),
             });
@@ -144,14 +165,37 @@ fn in_use(busy: &[String], now: &HashSet<String>) -> Option<Text> {
 
 fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, progress: &Progress) -> Outcome {
     match &finding.plan {
-        Plan::Files(sets) => files::clean(sets, progress),
+        Plan::Files(sets) => match crate::dev::unchanged(sets) {
+            Ok(()) => {
+                #[cfg(unix)]
+                sets.iter().for_each(unlock::folders);
+                files::clean(sets, progress)
+            }
+            Err(why) => Outcome::stuck(why),
+        },
+        Plan::Chosen(path, way) => files::clean_chosen(path, *way, progress),
+        // Such a finding only tells something. What to do stands in `after`.
+        Plan::Command(list) if list.is_empty() => Outcome::stuck(finding.after.clone()),
         Plan::Command(list) => command::run_all(list, finding.bytes, progress),
+        Plan::DiskCleanup(parts) => disk_cleanup::run(parts, progress),
         Plan::Rows(list) => rows::clean(list, progress),
+        Plan::Worktrees(list) => worktrees::clean(list, progress),
+        // Such as a job of cron: the finding explains what to do by hand.
+        Plan::Changes(list) if list.is_empty() => Outcome::stuck(t(
+            "Nur ein Hinweis, hier ändert The Cleaner nichts",
+            "Only a hint, The Cleaner changes nothing here",
+        )),
+        #[cfg(windows)]
+        Plan::App(name) => apps::remove(name, finding.bytes),
+        #[cfg(windows)]
+        Plan::Shrink(disk) => disks::shrink(disk, progress),
         Plan::Changes(list) => {
             // Traces are never saved, a copy would be the same trace again.
             let journal = (finding.area != Area::Traces).then_some(journal);
             *backups += 1;
-            changes::apply_all(list, &mut Saves { journal, run, number: *backups, finding })
+            let mut saves = Saves { journal, run, number: *backups, finding, kept: false };
+            let outcome = changes::apply_all(list, &mut saves);
+            Outcome { backup: saves.kept.then_some(*backups), ..outcome }
         }
     }
 }
@@ -162,6 +206,8 @@ struct Saves<'a> {
     run: u64,
     number: usize,
     finding: &'a Finding,
+    /// Something can be undone.
+    kept: bool,
 }
 
 impl Keeper for Saves<'_> {
@@ -170,6 +216,7 @@ impl Keeper for Saves<'_> {
     }
 
     fn save(&mut self, backups: &[Backup]) -> io::Result<()> {
+        self.kept = self.journal.is_some() && !backups.is_empty();
         self.journal.map_or(Ok(()), |journal| {
             journal.backup(self.run, self.number, &self.finding.id, &self.finding.title, backups)
         })
@@ -190,9 +237,16 @@ fn first_path(finding: &Finding) -> String {
     };
     match &finding.plan {
         Plan::Files(sets) => sets.first().map(|set| above(&set.folder)),
+        Plan::Chosen(path, _) => Some(path.display().to_string()),
         Plan::Command(list) => list.first().map(|fixed| fixed.program.display().to_string()),
+        Plan::DiskCleanup(parts) => parts.first().map(|part| (*part).to_owned()),
         Plan::Rows(list) => list.first().map(|rows| rows.db.display().to_string()),
         Plan::Changes(list) => list.first().map(changes::name_of),
+        Plan::Worktrees(list) => list.first().map(|one| one.folder.display().to_string()),
+        #[cfg(windows)]
+        Plan::App(name) => Some(name.clone()),
+        #[cfg(windows)]
+        Plan::Shrink(disk) => Some(disk.display().to_string()),
     }
     .unwrap_or_default()
 }

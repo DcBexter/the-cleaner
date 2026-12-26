@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 # Measure, read and delete folders without following links, and the settings file. For now the branch; the commit is in Cargo.lock.
-rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", branch = "main", features = ["files", "settings"] }
+rust-bausteine = { git = "https://github.com/DcBexter/rust-bausteine", tag = "v0.4.14", features = ["files", "settings", "space"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 # SQLite for browser history, cookies and form data. "bundled" ships its own library, the same on every system.
@@ -30,7 +30,13 @@ libc = "0.2"
 
 # Every feature the areas need, so nobody else has to touch this file.
 [target.'cfg(windows)'.dependencies]
+# `implement` for the one COM object of our own names this crate. It is part of `windows` anyway.
+windows-core = "0.62"
 windows = { version = "0.62", features = [
+    # Apps from the Store
+    "ApplicationModel",
+    "Foundation_Collections",
+    "Management_Deployment",
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
     "Wdk_System_Registry",
@@ -41,15 +47,18 @@ windows = { version = "0.62", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_Vhd",
     "Win32_System_ApplicationInstallationAndServicing",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Environment",
     "Win32_System_IO",
     "Win32_System_Ioctl",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Pipes",
     "Win32_System_Power",
@@ -62,6 +71,8 @@ windows = { version = "0.62", features = [
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_System_WindowsProgramming",
+    "Win32_System_Wmi",
+    "Win32_UI_LegacyWindowsEnvironmentFeatures",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_Shell_PropertiesSystem",

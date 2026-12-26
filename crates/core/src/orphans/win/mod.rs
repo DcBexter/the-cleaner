@@ -8,16 +8,15 @@ mod classes;
 mod entries;
 mod environment;
 mod installer;
-mod key;
-mod shortcuts;
+pub mod shortcuts;
 mod tasks;
 
 use super::command::{Missing, Presence, Probe};
 use crate::context::Context;
 use crate::finding::{Area, Change, Finding, Part, Plan, RegData, Risk};
+use crate::key::{self, Key};
 use crate::sweep::{self, rights};
 use crate::text::{Text, t};
-use key::Key;
 use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
@@ -531,7 +530,7 @@ mod tests {
     fn an_entry_that_changed_since_the_search_stays() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("app.exe");
-        let branch = format!(r"HKCU\Software\The Cleaner Test\{}", crate::journal::new_run());
+        let branch = format!(r"HKCU\Software\The Cleaner Test\entry {}", crate::journal::new_run());
         let class = format!(r"{branch}\class");
         plant(&class, "", "old.dll");
         plant(&branch, "Tool", "app.exe");
@@ -573,6 +572,7 @@ mod tests {
         if std::env::var_os("CLEANER_SYSTEM_TESTS").is_none() {
             return;
         }
+        let _turn = crate::speed::TURNS.lock().unwrap_or_else(|e| e.into_inner());
         const GONE: &str = r"C:\Cleaner Test Gone\app.exe";
         const CLASS: &str = "{C1EA7E57-0000-4000-8000-000000000001}";
         const OTHER: &str = "{C1EA7E57-0000-4000-8000-000000000002}";
@@ -643,6 +643,7 @@ mod tests {
         assert!(sweep::possible(&alive).is_err(), "still works");
 
         let cx = Context::new();
+        let _shared = crate::journal::REAL.read();
         for (id, expected) in [
             ("orphan:services", 2),
             ("orphan:tasks", 1),

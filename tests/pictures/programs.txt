@@ -1,0 +1,24 @@
+┌ 1 Aufräumen  2 Speicherplatz [3 Programme] 4 Hintergrund  5 Tempo  6 Verlauf ┐
+│ 40 Programme, 96,3 GB · nach Größe                                           │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ ► Sternenflotte: Rückkehr zum Rand der bekannten G 1.9               82,2 GB │
+│   Filmrolle  Filmrolle                             20.0.1             4,2 GB │
+│   Kastanie Foto  Kastanie Software                 14.2.1             1,8 GB │
+│   Grafiktreiber  Grafikhersteller                  591.44             1,2 GB │
+│   Büropaket  The Document Foundation               26.8.2           790,0 MB │
+│   Druckerpaket Komfort  mitgeliefert  Tintenfass   2.14             780,0 MB │
+│   Chrome  Google                                   148.0            690,0 MB │
+│   Notenblatt Studio  Notenblatt GmbH               7.0              612,0 MB │
+│   Inkscape  org.inkscape.Inkscape                  1.5              540,0 MB │
+│   Spielekiste Launcher  Spielekiste AG             3.118.0.4402     438,0 MB │
+│   Musikbox  Musikbox AB                            1.2.74           402,0 MB │
+│   gimp  Debian                                     3.2              310,0 MB │
+│ ──────────────────────────────────────────────────────────────────────────── │
+│ Sternenflotte: Rückkehr zum Rand der bekannten Galaxis, Sammlerausgabe       │
+│ Hersteller      Kometenstudio                                                │
+│ Version         1.9                                                          │
+│ Installiert     27. August 2026                                              │
+│ Ordner          C:\Users\Alex\Programs\Sternenflotte Rückkehr zum Rand der   │
+│ bekannten Galaxis Sammlerausgabe                                             │
+│ Art             Setup                                                        │
+└ Enter entfernen  o sortieren  / suchen  ? Hilfe  q Ende ─────────────── 1/40 ┘

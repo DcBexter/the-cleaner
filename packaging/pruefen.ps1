@@ -12,7 +12,8 @@ $marks = $data + $admin | ForEach-Object { "$_\probe\bleibt.txt" }
 $cli = "$dir\the-cleaner-cli.exe"
 
 # ohne aufgelöste Variablen, so wie es in der Registry steht
-function Get-UserPath { (Get-Item 'HKCU:\Environment').GetValue('Path', '', 'DoNotExpandEnvironmentNames') }
+function Get-UserPath($key = 'HKCU:\Environment') { (Get-Item $key).GetValue('Path', '', 'DoNotExpandEnvironmentNames') }
+function Get-MachinePath { Get-UserPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' }
 
 # $1 Programm, dann Argumente. Es darf nicht hängen und muss ablehnen.
 function Assert-Refused($exe, $arguments) {
@@ -22,8 +23,25 @@ function Assert-Refused($exe, $arguments) {
   if (!$refused.ExitCode) { throw "Nicht abgelehnt: $arguments" }
 }
 
-function Invoke-Setup($file, $more) {
-  $setup = Start-Process $file "/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER $more" -Wait -PassThru
+# was das Terminalprogramm und das Fenster laden
+function Get-Libraries {
+  foreach ($exe in $cli, "$dir\The-Cleaner.exe") {
+    $app = Start-Process $exe -PassThru
+    $null = $app.Handle # sonst bleibt ExitCode leer
+    $window = $exe -ne $cli
+    for ($i = 0; $window -and $i -lt 60 -and !$app.HasExited -and !$app.MainWindowTitle; $i++) { Start-Sleep 1; $app.Refresh() }
+    Start-Sleep 5
+    $app.Refresh()
+    if ($app.HasExited -or ($window -and !$app.MainWindowTitle)) { throw "Läuft nicht: $exe, Exit: $($app.ExitCode)" }
+    $app.Modules.FileName
+    if (!$window) { $app.Kill(); $app.WaitForExit(); continue }
+    $null = $app.CloseMainWindow()
+    if (!$app.WaitForExit(30000)) { $app.Kill(); throw 'Fenster schließt nicht' }
+  }
+}
+
+function Invoke-Setup($file, $more, $for = '/CURRENTUSER') {
+  $setup = Start-Process $file "/VERYSILENT /SUPPRESSMSGBOXES $for $more" -Wait -PassThru
   if ($setup.ExitCode) { throw "${file}: $($setup.ExitCode)" }
 }
 
@@ -92,6 +110,33 @@ if ($step -eq 'entfernt') {
   Set-Owner S-1-5-32-544
   Remove-All
   if (Test-Path $admin) { throw "Nicht entfernt: $admin" }
+
+  # Für alle: der PATH des Computers, ein Update, während das Programm läuft, und die Zeitpläne aller Konten gehen mit.
+  # Der einer anderen Installation bleibt.
+  $dir = "$env:ProgramFiles\The Cleaner"
+  $cli = "$dir\the-cleaner-cli.exe"
+  $before = Get-MachinePath
+  Invoke-Setup "$env:RUNNER_TEMP\frueher.exe" '' '/ALLUSERS'
+  $running = Start-Process $cli -PassThru
+  Start-Sleep 3
+  Invoke-Setup 'dist\The-Cleaner-Setup.exe' '/UPDATE=1' '/ALLUSERS'
+  if ($running.HasExited) { throw 'Das Update hat das laufende Programm beendet' }
+  $running.Kill()
+  $running.WaitForExit()
+  $entry = Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{35A63E64-7B99-450B-849E-D5AFC8457095}_is1'
+  if ($entry.DisplayVersion -ne $env:VERSION) { throw "Unter Apps: $($entry.DisplayVersion)" }
+  if (@((Get-MachinePath) -split ';' -eq "$dir\bin").Count -ne 1) { throw "PATH: $(Get-MachinePath)" }
+  Add-Schedule
+  $other = 'The Cleaner S-1-5-21-0-0-0-1002'
+  $null = Register-ScheduledTask 'The Cleaner S-1-5-21-0-0-0-1001' -Action (New-ScheduledTaskAction "$dir\The-Cleaner.exe")
+  $null = Register-ScheduledTask $other -Action (New-ScheduledTaskAction 'C:\Anderswo\The-Cleaner.exe')
+  Start-Process "$dir\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /DELETEDATA' -Wait
+  for ($i = 0; $i -lt 20 -and (Test-Path $dir); $i++) { Start-Sleep 1 }
+  if ($left = $data + $admin + $dir | Where-Object { Test-Path $_ }) { throw "Nicht entfernt: $left" }
+  if ((Get-MachinePath) -ne $before) { throw "PATH danach: $(Get-MachinePath)" }
+  $tasks = (Get-ScheduledTask 'The Cleaner*').TaskName
+  if ("$tasks" -ne $other) { throw "Zeitpläne danach: $tasks" }
+  Unregister-ScheduledTask $other -Confirm:$false
   exit
 }
 
@@ -122,18 +167,12 @@ if (Test-Path $admin) { throw 'Der Helfer hat etwas angelegt' }
 # Der Zeitplan geht beim Entfernen mit.
 Add-Schedule
 
-# Bibliotheken neben dem Programm darf es nicht laden: Im Ordner für Downloads könnte jeder eine ablegen.
-$foreign = 'dxgi', 'glu32', 'opengl32', 'umpdc' | ForEach-Object { Copy-Item "$env:SystemRoot\System32\$_.dll" $dir -PassThru }
-$app = Start-Process "$dir\The-Cleaner.exe" -PassThru
-$null = $app.Handle
-for ($i = 0; $i -lt 60 -and !$app.HasExited -and !$app.MainWindowTitle; $i++) { Start-Sleep 1; $app.Refresh() }
-if ($app.HasExited -or !$app.MainWindowTitle) { throw "Kein Fenster, Exit: $($app.ExitCode)" }
-Start-Sleep 5
-$app.Refresh()
-$own = $app.Modules.FileName -like "$dir\*.dll"
-if ($own) { throw "Aus dem Programmordner geladen: $own" }
-$null = $app.CloseMainWindow()
-if (!$app.WaitForExit(30000)) { $app.Kill(); throw 'Fenster schließt nicht' }
+# Bibliotheken neben den Programmen dürfen sie nicht laden: Im Ordner für Downloads könnte jeder eine ablegen. Deshalb
+# liegt beim zweiten Start alles daneben, was beim ersten aus Windows kam.
+$used = Get-Libraries | Where-Object { (Split-Path $_) -eq "$env:SystemRoot\System32" } | Sort-Object -Unique
+if ($used.Count -lt 30) { throw "Zu wenige Bibliotheken gesehen: $used" }
+$foreign = $used | Copy-Item -Destination $dir -PassThru
+if ($own = (Get-Libraries) -like "$dir\*.dll") { throw "Aus dem Programmordner geladen: $own" }
 Remove-Item $foreign
 
 # daran sieht der Schritt nach dem Entfernen, dass nichts ungefragt verschwindet

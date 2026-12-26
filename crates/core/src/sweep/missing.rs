@@ -5,10 +5,12 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
-/// Is there nothing at this place, not even a dead link? On a drive that is there, otherwise nobody knows.
+/// Is there nothing at this place? On a drive that is there, otherwise nobody knows. On Linux a dead link is nothing
+/// too: a program often has a link in `/usr/local/bin`, and that leads somewhere again once it is back.
 pub(crate) fn path_is_missing(path: &Path) -> bool {
+    let about = if cfg!(windows) { fs::symlink_metadata(path) } else { fs::metadata(path) };
     path.is_absolute()
-        && fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        && about.is_err_and(|e| e.kind() == ErrorKind::NotFound)
         && path.ancestors().last().is_some_and(is_built_in)
 }
 

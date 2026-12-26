@@ -3,10 +3,6 @@
 # gesammelt hat. Die Nummer ergibt sich aus den Titeln der PRs, siehe AGENTS.md.
 # Ohne „veroeffentlichen“: dasselbe ohne Release, die Pakete hängen als Artefakte am Lauf.
 # Die Schritte stehen in DcBexter/rust-bausteine, hier nur, was The Cleaner eigen ist.
-#
-# „# main“ hinter dem Commit ist der Stand von rust-bausteine nach v0.4.12: Bauen ab glibc 2.34, das Paket fürs Terminal und
-# packaging/entfernen.sh gehören noch zu keiner Version. Renovate folgt ihm und stellt auf die Version um, sobald es sie
-# gibt, siehe renovate.json. Vorher geht nichts hinaus.
 name: Release
 
 on:
@@ -25,7 +21,7 @@ concurrency:
   group: release-${{ github.ref }}
 
 jobs:
-  # Solange Texte aus der Vorlage übrig sind oder die Bausteine von einem Branch kommen, geht nichts hinaus.
+  # Solange Texte aus der Vorlage übrig sind, geht nichts hinaus.
   platzhalter:
     name: Platzhalter
     runs-on: ubuntu-24.04
@@ -41,14 +37,10 @@ jobs:
           if git grep -nP '\[[^]!]+\](?!\()' -- README.md neuerungen || grep -rnIiE 'mein[- ]?tool|0{8}-0{4}' Cargo.toml packaging; then
             echo "::error::Noch Platzhalter aus der Vorlage, siehe README"; exit 1
           fi
-          # Ein Branch wandert oder verschwindet, dann lässt sich die Version nicht noch einmal bauen
-          if git grep -nE '^(rust-bausteine = .*branch = | +(- )?uses: .*@[0-9a-f]{40} # [^v])' -- '*Cargo.toml' .github/workflows; then
-            echo "::error::rust-bausteine kommt noch von einem Branch, siehe Kommentar oben in release.yml"; exit 1
-          fi
 
   version:
     needs: platzhalter
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@357c1d3f15f4fce3c3e06efe1e76a7dd15a16fc4 # main
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@98cc50a1ec372cfca84e29cbed22a79dc3c432da # v0.4.14
     with:
       veroeffentlichen: ${{ inputs.veroeffentlichen }}
 
@@ -59,7 +51,7 @@ jobs:
 
   pakete:
     needs: version
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@357c1d3f15f4fce3c3e06efe1e76a7dd15a16fc4 # main
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@98cc50a1ec372cfca84e29cbed22a79dc3c432da # v0.4.14
     with:
       name: The Cleaner
       version: ${{ needs.version.outputs.version }}
@@ -78,7 +70,7 @@ jobs:
       contents: write
       id-token: write # unterschreiben, woher jede Datei stammt
       attestations: write # und diesen Nachweis ablegen
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@357c1d3f15f4fce3c3e06efe1e76a7dd15a16fc4 # main
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@98cc50a1ec372cfca84e29cbed22a79dc3c432da # v0.4.14
     with:
       name: The Cleaner
       tag: ${{ needs.version.outputs.tag }}
@@ -89,7 +81,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@357c1d3f15f4fce3c3e06efe1e76a7dd15a16fc4 # main
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@98cc50a1ec372cfca84e29cbed22a79dc3c432da # v0.4.14
     with:
       tag: ${{ needs.version.outputs.tag }}
     secrets:

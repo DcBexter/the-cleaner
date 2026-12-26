@@ -5,7 +5,7 @@
 //! user could be swapped by any program, and undoing would then write whatever it says, with our rights.
 
 use crate::context::{self, Context};
-use crate::finding::{Done, Open, Report};
+use crate::finding::{Done, Open, Report, WayBack};
 use crate::sweep::{self, Backup, explain, rights, said};
 use crate::text::{Text, t};
 use rust_bausteine::settings;
@@ -39,11 +39,24 @@ pub struct Entry {
     /// The first folder, key or service. Empty for traces: of those only the number is kept.
     pub path: String,
     pub bytes: u64,
+    /// See [`Done::in_bin`]
+    #[serde(default)]
+    pub in_bin: u64,
     #[serde(default)]
     pub count: u64,
     /// Why something stayed, `None` when everything worked
     #[serde(default)]
     pub open: Option<Text>,
+    /// What is left to get it back, so the history can say it
+    #[serde(default)]
+    pub back: WayBack,
+    /// The number of its backup in this run, `None` without one. The files say who is meant only by it: those of the
+    /// administrators cannot be read by the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<usize>,
+    /// So many of its changes can still be undone. Only [`Journal::runs`] knows.
+    #[serde(skip)]
+    pub undoable: usize,
 }
 
 /// One run for the history, from log and backups.
@@ -89,6 +102,10 @@ pub struct Journal {
     /// The folders are there and belong to who they should.
     ready: OnceLock<()>,
 }
+
+/// For tests that use the folder of the administrators, which is one for all: who clears it takes it alone.
+#[cfg(test)]
+pub(crate) static REAL: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 impl Journal {
     /// `log` switches the log off. Backups are still made, otherwise nothing could be undone. With administrator
@@ -198,9 +215,10 @@ impl Journal {
 
     /// The number of a new run. No two runs have the same, not even two programs that start at the same moment.
     pub(crate) fn begin(&self) -> u64 {
-        // Whoever holds the lock takes this millisecond and lets it pass.
+        // Whoever holds the lock takes this millisecond and lets it pass. The administrators have a history and a lock
+        // of their own, but people see both in one list: the even numbers are theirs, the odd ones everybody else's.
         let lock = self.lock();
-        let run = new_run();
+        let run = (new_run() & !1) | u64::from(!self.elevated);
         thread::sleep(Duration::from_millis(2));
         drop(lock);
         run
@@ -293,9 +311,12 @@ impl Journal {
             }
             for (id, kind, file) in Self::saved(&dir.join("backups")) {
                 match kind {
-                    Saved::Backup(_, many) => {
+                    Saved::Backup(n, many) => {
                         let run = runs.entry((id, admin)).or_insert_with(|| empty(id));
                         run.undoable += many;
+                        for entry in run.entries.iter_mut().filter(|entry| entry.backup == Some(n)) {
+                            entry.undoable = many;
+                        }
                         // Without the log the backup is the only one who knows what this was.
                         if !logged.contains(&id)
                             && let Some(Saving { finding, title, .. }) = Saving::read(&file)
@@ -310,8 +331,12 @@ impl Journal {
                                 title,
                                 path,
                                 bytes: 0,
+                                in_bin: 0,
                                 count,
                                 open: None,
+                                back: WayBack::History,
+                                backup: Some(n),
+                                undoable: many,
                             });
                         }
                     }
@@ -394,7 +419,7 @@ impl Journal {
             }
             if count > 0 {
                 let changes: Vec<Backup> = stuck.into_iter().map(|(backup, _)| backup).collect();
-                report.done.push(Done { id: finding.clone(), bytes: 0, count });
+                report.done.push(Done { id: finding.clone(), bytes: 0, in_bin: 0, count });
                 // If this fails, a second try finds everything as before already.
                 let _ = self.save(run, n, changes.len(), || Saving { finding, title, account, changes });
             }
@@ -534,10 +559,41 @@ pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     settings::write(path, bytes)
 }
 
+/// Removes a file of our own, such as the units of `schedule`. One that is gone already is fine.
+#[cfg(unix)]
+pub(crate) fn drop_file(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Creates a test file. Here, because `journal.rs` may write and `tests/guard.rs` keeps all others from it.
 #[cfg(test)]
 pub(crate) fn write_fixture(path: &Path, text: &str) {
     fs::write(path, text).expect("test file");
+}
+
+/// The same, as if it had been written at that time.
+#[cfg(test)]
+pub(crate) fn write_fixture_at(path: &Path, text: &str, time: SystemTime) {
+    write_fixture(path, text);
+    date_fixture(path, time);
+}
+
+/// A link to a folder: a junction on Windows, which needs no rights.
+#[cfg(test)]
+pub(crate) fn link_fixture(link: &Path, target: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("test link");
+    #[cfg(windows)]
+    {
+        let cmd = Path::new(&std::env::var_os("SystemRoot").expect("Windows")).join(r"System32\cmd.exe");
+        let plain = |path: &Path| path.to_string_lossy().replace('/', "\\");
+        let args = ["/C".to_owned(), "mklink".to_owned(), "/J".to_owned(), plain(link), plain(target)];
+        let done = std::process::Command::new(cmd).args(args).output();
+        assert!(done.expect("cmd").status.success());
+    }
 }
 
 /// Renames a test file or folder, as [`write_fixture`].
@@ -546,12 +602,31 @@ pub(crate) fn rename_fixture(from: &Path, to: &Path) {
     fs::rename(from, to).expect("renamed");
 }
 
+/// Sets when a test file or folder changed last. The flag is for folders on Windows, Linux opens those as they are.
+#[cfg(test)]
+pub(crate) fn date_fixture(path: &Path, time: SystemTime) {
+    #[cfg(windows)]
+    let open =
+        std::os::windows::fs::OpenOptionsExt::custom_flags(OpenOptions::new().write(true), 0x0200_0000).open(path);
+    #[cfg(unix)]
+    let open = File::open(path);
+    open.and_then(|file| file.set_modified(time)).expect("test file");
+}
+
+/// Sets the rights of a test file or folder.
+#[cfg(all(test, unix))]
+pub(crate) fn close_fixture(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("test file");
+}
+
 /// The time now in Unix seconds.
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-/// The number of a run: the time in milliseconds, so the numbers sort like the runs.
+/// The number of a run: the time in milliseconds, so the numbers sort like the runs. Two threads that ask at the same
+/// moment get the same one. For runs `Journal::begin` takes care of that, a name needs a word of its own beside it.
 pub fn new_run() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
@@ -570,8 +645,12 @@ mod tests {
             title: Text::same("x"),
             path: "p".into(),
             bytes: 3,
+            in_bin: 0,
             count: 2,
             open: None,
+            back: WayBack::None,
+            backup: None,
+            undoable: 0,
         }
     }
 
@@ -624,6 +703,28 @@ mod tests {
         assert_eq!(fs::read(&file).unwrap(), old);
         assert!(journal.runs()[1].undone);
         assert!(!journal.undo(7000).open.is_empty(), "nothing left to undo");
+    }
+
+    /// One of two came back, and the history says it for each.
+    #[test]
+    fn every_entry_knows_whether_it_can_be_undone() {
+        let dir = rights::test_dir();
+        let journal = Journal::at(dir.path().join("h"), true);
+        let logged =
+            |n| Entry { finding: format!("own:{n}"), backup: Some(n), back: WayBack::History, ..entry(7000, 7) };
+        for n in 1..=2 {
+            let path = dir.path().join(n.to_string());
+            fs::write(&path, "new").unwrap();
+            let change = Change::WriteText { path, before: None, after: "new".into() };
+            let backup = Backup { change, before: Before::File(Some(b"old".to_vec())) };
+            journal.backup(7000, n, &format!("own:{n}"), &Text::same("x"), &[backup]).unwrap();
+        }
+        journal.record(&[logged(1), entry(7000, 7), logged(2)]).unwrap();
+        let undoable = || journal.runs()[0].entries.iter().map(|entry| entry.undoable).collect::<Vec<_>>();
+        assert_eq!(undoable(), [1, 0, 1]);
+        fs::write(dir.path().join("2"), "by someone else").unwrap();
+        assert_eq!(journal.undo(7000).open.len(), 1);
+        assert_eq!(undoable(), [0, 0, 1]);
     }
 
     #[test]
@@ -733,7 +834,7 @@ mod tests {
         });
         numbers.sort();
         numbers.dedup();
-        assert_eq!(numbers.len(), 4);
+        assert!(numbers.len() == 4 && numbers.iter().all(|run| run % 2 == 1), "{numbers:?}");
         let runs = journal().runs();
         assert!(runs.len() == 4 && runs.iter().all(|run| run.entries.len() == 20), "{runs:?}");
     }
@@ -758,6 +859,7 @@ mod tests {
             rights::admin_folder(&base, true).unwrap();
         }
         let run = journal(true).begin();
+        assert_eq!(run % 2, 0);
         journal(true).record(&[entry(run, now())]).unwrap();
         let change = Change::MoveFile { from: base.join("a"), to: base.join("b") };
         let saved = [Backup { change, before: Before::Nothing }];

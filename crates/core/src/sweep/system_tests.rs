@@ -20,6 +20,7 @@ fn there_and_back<T: PartialEq + Debug>(change: Change, state: impl Fn() -> T) {
     let text = t("", "");
     let plan = Plan::Changes(vec![change]);
     let finding = Finding::new("own:test", Area::System, Risk::Touchy, Text::same("Test"), text.clone(), text, plan);
+    let _shared = journal::REAL.read();
     let unused = tempfile::tempdir().unwrap();
     let journal = Journal::new(unused.path().join("history"), true);
 
@@ -28,12 +29,14 @@ fn there_and_back<T: PartialEq + Debug>(change: Change, state: impl Fn() -> T) {
     assert_ne!(state(), before, "{what}: nothing changed");
     let run = journal.runs().into_iter().find(|run| run.run == report.run).expect("in the history");
     assert_eq!((run.undoable, run.entries.len(), run.undone), (1, 1, false), "{what}");
+    assert_eq!((run.entries[0].backup, run.entries[0].undoable), (Some(1), 1), "{what}");
 
     let report = journal.undo(report.run);
     assert!(report.open.is_empty() && report.done.len() == 1, "{what}: {report:?}");
     assert_eq!(state(), before, "{what}: not as before");
     let run = journal.runs().into_iter().find(|run| run.run == report.run).expect("in the history");
     assert!(run.undone && run.admin == crate::context::is_elevated(), "{what}");
+    assert_eq!((run.entries[0].backup, run.entries[0].undoable), (Some(1), 0), "{what}");
 }
 
 fn unique() -> String {
@@ -69,6 +72,7 @@ mod windows {
         if !on_a_runner() {
             return;
         }
+        let _turn = crate::speed::TURNS.lock().unwrap_or_else(|e| e.into_inner());
         let places = [r"HKCU\Environment", r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment"];
         for key in places {
             let real = registry::value(key, "Path").unwrap();
@@ -212,8 +216,8 @@ mod windows {
 </Task>"#
             );
             tasks::restore(&path, &serde_json::json!({ "xml": xml, "rights": set }).to_string()).unwrap();
-            let state = || tasks::definition(&path).ok().flatten();
-            assert!(state().is_some(), "{:?}", tasks::definition(&path));
+            let state = || tasks::definition(&path);
+            assert!(matches!(state(), Ok(Some(_))), "{:?}", state());
             there_and_back(Change::Task { path: path.clone(), on: false }, state);
             there_and_back(Change::TaskGone { path: path.clone() }, state);
             tasks::remove(&path).unwrap();
@@ -315,6 +319,46 @@ mod linux {
         let _ = fs::remove_dir_all(&own);
         fs::remove_file(folder.join(&name)).unwrap();
         fs::remove_file(folder.join(&also)).unwrap();
+        call("/usr/bin/systemctl", &[scope, "daemon-reload"]);
+        linked_unit(folder, user);
+    }
+
+    /// Its file lies elsewhere. Then `systemctl disable` also takes out the link by which systemd knows the unit.
+    fn linked_unit(folder: &Path, user: bool) {
+        let stem = unique().to_lowercase().replace(' ', "-");
+        let [name, service] = ["timer", "service"].map(|ending| format!("{stem}.{ending}"));
+        let scope = if user { "--user" } else { "--system" };
+        // Not in /tmp: systemd forgets links to there.
+        let away = std::env::home_dir().unwrap().join(&stem);
+        fs::create_dir(&away).unwrap();
+        fs::write(away.join(&service), "[Service]\nExecStart=/opt/surely-not-here/x\n").unwrap();
+        fs::write(away.join(&name), "[Timer]\nOnCalendar=yearly\n[Install]\nWantedBy=timers.target\n").unwrap();
+        for file in [&service, &name] {
+            call("/usr/bin/systemctl", &[scope, "link", away.join(file).to_str().unwrap()]);
+        }
+        let state = || links(folder, &stem);
+        assert_eq!(state().len(), 2);
+        let listed = || {
+            let found = std::sync::Mutex::new(None);
+            crate::background::list(&context::Context::new(), &|item| {
+                if item.id.ends_with(&format!(":{name}")) {
+                    *found.lock().unwrap() = Some((item.on, item.locked));
+                }
+            });
+            found.into_inner().unwrap()
+        };
+        assert_eq!(listed(), Some((false, None)), "linked, but off");
+        there_and_back(Change::Unit { name: name.clone(), user, on: true }, state);
+        call("/usr/bin/systemctl", &[scope, "enable", &name]);
+        assert_eq!((state().len(), listed()), (3, Some((true, None))));
+        there_and_back(Change::Unit { name: name.clone(), user, on: false }, state);
+        // Switched off for good, and on again without the history.
+        crate::sweep::units::switch(&name, user, false).unwrap();
+        assert_eq!((state().len(), listed()), (2, Some((false, None))));
+        crate::sweep::units::switch(&name, user, true).unwrap();
+        assert_eq!((state().len(), listed()), (3, Some((true, None))));
+        call("/usr/bin/systemctl", &[scope, "disable", &name, &service]);
+        fs::remove_dir_all(&away).unwrap();
         call("/usr/bin/systemctl", &[scope, "daemon-reload"]);
     }
 

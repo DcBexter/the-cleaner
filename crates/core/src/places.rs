@@ -4,8 +4,9 @@
 //! The system is asked once per run. After that every question is only a comparison of texts.
 
 use crate::context;
-use crate::finding::FileSet;
+use crate::finding::{FileSet, Way};
 use crate::sweep;
+use crate::text::{Text, t};
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -152,7 +153,6 @@ const OPEN_WINDOWS: &[&str] = &[
     "Panther",
     "pchealth/ERRORREP",
     "Prefetch",
-    "SoftwareDistribution/DataStore/Logs",
     "SoftwareDistribution/Download",
     "ServiceProfiles/LocalService/AppData/Local/CrashDumps",
     "ServiceProfiles/LocalService/AppData/Local/FontCache",
@@ -190,6 +190,45 @@ const WINDIR_ENDINGS: &[&str] = &[".log", ".dmp", ".etl", ".tmp", ".bak", ".old"
 
 /// At the top of every drive: restore points, the start of Windows, and what it needs to repair itself.
 const TOP_OF_DRIVE: &[&str] = &["system volume information", "recovery", "boot", "efi"];
+
+/// What the system manages itself, and nobody chooses by hand either. On Windows at the top of any drive, together with
+/// [`TOP_OF_DRIVE`] and all names that begin with `$`.
+const MANAGED: &[&str] = if cfg!(windows) {
+    &[
+        "pagefile.sys",
+        "swapfile.sys",
+        "hiberfil.sys",
+        "dumpstack.log",
+        "dumpstack.log.tmp",
+        "bootmgr",
+        "bootnxt",
+        "bootsect.bak",
+        "config.msi",
+        "documents and settings",
+    ]
+} else {
+    &[
+        "/efi",
+        "/nix",
+        "/run",
+        "/snap",
+        "/swapfile",
+        "/swap.img",
+        "/vmlinuz",
+        "/vmlinuz.old",
+        "/initrd.img",
+        "/initrd.img.old",
+        "/var/lib/apt",
+        "/var/lib/containerd",
+        "/var/lib/containers",
+        "/var/lib/docker",
+        "/var/lib/dpkg",
+        "/var/lib/flatpak",
+        "/var/lib/pacman",
+        "/var/lib/rpm",
+        "/var/lib/snapd",
+    ]
+};
 
 /// The short list below /usr and /etc: Node versions that the tool `n` put there itself. The rest belongs to packages.
 #[cfg(unix)]
@@ -385,6 +424,12 @@ impl Places {
         self.temp.iter().any(|temp| is_in(&key, temp))
     }
 
+    /// Lies the folder of this set in a temp folder, or one in it?
+    pub(crate) fn meets_temp(&self, set: &FileSet) -> bool {
+        let key = norm(&set.folder);
+        self.temp.iter().any(|temp| is_in(&key, temp) || (set.deep && is_in(temp, &key)))
+    }
+
     /// The set as it may be deleted, or `None`. `sweep::files` asks with the folder as it was named and with the
     /// folder as it really is.
     pub(crate) fn guard(&self, mut set: FileSet) -> Option<FileSet> {
@@ -394,18 +439,99 @@ impl Places {
         match self.level(&set.folder) {
             Level::Free => {}
             Level::Shared if real_pattern && flat => {}
+            // Many people keep their projects in Documents. What a tool has built there may go.
+            Level::Inside if set.built.is_some() => {}
             Level::Inside if real_pattern => set.whole = false,
+            Level::Inside if set.leftover && set.way == Way::Bin && self.is_of_a_program(&set.folder) => {}
             Level::Windir if flat && !set.only.is_empty() && set.only.iter().all(|p| ends_with(p, WINDIR_ENDINGS)) => {}
             _ if flat && self.orphaned_installers(&set) => {}
             _ => return None,
         }
         let key = norm(&set.folder);
-        // Also when the temp folder lies somewhere below: the walk would come through it.
-        if self.temp.iter().any(|temp| is_in(&key, temp) || (set.deep && is_in(temp, &key))) {
+        // Also when the temp folder lies somewhere below: the walk would come through it. A worktree was asked about more
+        // than its age, and folders in it look new as soon as something in them is gone.
+        let proven = set.built.as_ref().is_some_and(|built| built.proven);
+        if !proven && self.meets_temp(&set) {
             set.older_than_days = Some(set.older_than_days.unwrap_or(0).max(TEMP_DAYS));
         }
         set.whole &= !self.temp.contains(&key);
         Some(set)
+    }
+
+    /// May a person choose this file or folder by hand, to delete it with all that is in it? Much more than a rule may
+    /// take: single things in Documents or Downloads belong to whoever sits there. Never a whole drive, the system, what
+    /// is installed, keys, or a folder that many share or that is above one of these. The reason is for that person.
+    pub(crate) fn may_choose(&self, path: &Path) -> Result<(), Text> {
+        let key = norm(path);
+        let unclear = !path.is_absolute() || path.components().any(|part| part == Component::ParentDir);
+        if unclear || path.parent().is_none() || key.is_empty() || key.ends_with(':') {
+            return Err(t("Ein ganzes Laufwerk lässt sich hier nicht löschen", "A whole drive cannot be deleted here"));
+        }
+        let below = |list: &[String]| list.iter().any(|place| is_in(&key, place));
+        let (above, name) = key.rsplit_once('/').unwrap_or(("", &key));
+        let of_user = self.in_profile(&key);
+        let is_managed = if cfg!(windows) {
+            let mut parts = key.split('/');
+            let first =
+                parts.next().filter(|drive| drive.ends_with(':')).and_then(|_| parts.next()).unwrap_or_default();
+            first.starts_with('$') || TOP_OF_DRIVE.contains(&first) || MANAGED.contains(&first)
+        } else {
+            MANAGED.iter().any(|place| is_in(&key, place))
+        };
+        if is_managed || of_user.is_some_and(|rest| rest.starts_with("ntuser.")) {
+            return Err(t("Das verwaltet das System selbst", "The system manages this itself"));
+        }
+        // What may be emptied there may go, but not the folder itself.
+        let open = below(&self.open) && !self.open.contains(&key);
+        if below(&self.system) && !open {
+            return Err(t("Das braucht das System", "The system needs this"));
+        }
+        let is_login = |rest: &str| self.logins.iter().any(|login| login == rest);
+        let last = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
+        let moved_login =
+            || self.exact.iter().any(|e| e == above) && self.logins.iter().any(|login| last(login) == last(above));
+        if is_secret(name)
+            || of_user.is_some_and(|rest| self.secrets.iter().any(|secret| is_in(rest, secret)))
+            || self.in_profile(above).is_some_and(is_login)
+            || moved_login()
+        {
+            return Err(t("Das sind Kennwörter, Schlüssel oder Anmeldungen", "These are passwords, keys or logins"));
+        }
+        if below(&self.programs) && self.level(path) != Level::Free && !self.programs.contains(&key) {
+            return Err(t(
+                "Das gehört zu einem Programm. Unter „Programme“ lässt es sich entfernen",
+                "This belongs to a program. It can be removed under “Programs”",
+            ));
+        }
+        let all = [
+            &self.home,
+            &self.users,
+            &self.exact,
+            &self.libraries,
+            &self.programs,
+            &self.system,
+            &self.temp,
+            &self.open,
+        ];
+        let holds = all.into_iter().flatten().any(|place| is_in(place, &key));
+        // The profile of somebody else, their libraries, and what holds their keys
+        let of_others = of_user.is_some_and(|rest| {
+            let secrets = self.secrets.iter().chain(&self.logins).any(|place| is_in(place, rest));
+            rest.is_empty() || (!rest.contains('/') && self.names_library(rest)) || secrets
+        });
+        if holds || of_others {
+            return Err(t(
+                "Das System oder viele Programme brauchen diesen Ordner. Was darin liegt, lässt sich einzeln auswählen",
+                "The system or many programs need this folder. What is in it can be chosen one by one",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Below the folder programs are installed in, and in no library
+    fn is_of_a_program(&self, folder: &Path) -> bool {
+        let key = norm(folder);
+        self.programs.iter().any(|place| is_in(&key, place)) && !self.in_library(folder)
     }
 
     /// Single packages in %WinDir%\Installer, each by its full name: the ones Windows no longer knows.
@@ -480,6 +606,17 @@ pub fn protected(real: &Path) -> bool {
     now().protected(real)
 }
 
+/// May a person choose this by hand? See [`Places::may_choose`].
+pub fn may_choose(real: &Path) -> Result<(), Text> {
+    now().may_choose(real)
+}
+
+/// Is this a folder many programs share, such as the profile, `AppData` or the one programs are installed in? What lies
+/// right below belongs to one of them.
+pub(crate) fn shared(real: &Path) -> bool {
+    !matches!(now().level(real), Level::Free | Level::Inside)
+}
+
 /// Is this a temp folder or anything below one? Files there need to be some days old.
 pub fn temp_root(real: &Path) -> bool {
     now().temp_root(real)
@@ -507,10 +644,23 @@ pub(crate) type User = libc::uid_t;
 static USER: OnceLock<User> = OnceLock::new();
 
 /// The helper with administrator rights says once, at its start, whose folders count.
-#[allow(dead_code, reason = "for the area helfer")]
 pub(crate) fn work_for(user: User) {
     let _ = USER.set(user);
     forget();
+}
+
+/// Where the user starts programs with a click: start menu, desktops, quick launch bar, wherever they were moved. Each with
+/// how many levels of folders below it count: on a desktop may lie whole projects.
+#[cfg(windows)]
+pub(crate) fn launchers() -> Vec<(PathBuf, u8)> {
+    system::launchers()
+}
+
+/// The desktop as `user-dirs.dirs` names it, or at its usual place.
+#[cfg_attr(windows, allow(dead_code, reason = "only for Linux, but tested on both"))]
+pub(crate) fn desktop(user_dirs: &[u8], home: &Path) -> PathBuf {
+    let mut lines = user_dirs.split(|b| *b == b'\n').filter(|line| line.trim_ascii().starts_with(b"XDG_DESKTOP_DIR="));
+    lines.next_back().and_then(|line| user_libraries(line, home).pop()).unwrap_or(home.join("Desktop"))
 }
 
 /// A folder that has a name everywhere, such as `LOCALAPPDATA`, `TEMP` or `HOME`: the one source for them.
@@ -520,10 +670,15 @@ pub(crate) fn work_for(user: User) {
 pub(crate) fn var(name: &str) -> Option<PathBuf> {
     let name = if cfg!(windows) { name.to_uppercase() } else { name.to_owned() };
     if context::is_elevated() {
-        return system::folder(&name);
+        return from_system(&name);
     }
     let value = PathBuf::from(std::env::var_os(&name).filter(|value| !value.is_empty())?);
     (!matches!(name.as_str(), "TEMP" | "TMP" | "TMPDIR") || is_temp(&value, &system::homes_of_temp())).then_some(value)
+}
+
+/// The same from the system alone, whoever asks. `name` in upper case on Windows.
+pub(crate) fn from_system(name: &str) -> Option<PathBuf> {
+    system::folder(name)
 }
 
 /// A variable for temporary files that leads somewhere else would have that emptied.
@@ -534,7 +689,10 @@ fn is_temp(folder: &Path, homes: &[PathBuf]) -> bool {
         || homes.iter().map(|home| norm(home)).any(|home| key != home && is_in(&key, &home))
 }
 
-use system::{ask, is_remote, long_name};
+#[cfg(windows)]
+pub(crate) use system::known_folder;
+pub(crate) use system::long_name;
+use system::{ask, is_remote};
 
 #[cfg(windows)]
 mod system {
@@ -548,14 +706,15 @@ mod system {
     use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLongPathNameW};
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{
-        FOLDERID_CameraRoll, FOLDERID_Contacts, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads,
-        FOLDERID_Favorites, FOLDERID_Links, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow, FOLDERID_Music,
-        FOLDERID_Objects3D, FOLDERID_Pictures, FOLDERID_Playlists, FOLDERID_Profile, FOLDERID_ProgramData,
-        FOLDERID_ProgramFiles, FOLDERID_ProgramFilesCommon, FOLDERID_ProgramFilesCommonX86, FOLDERID_ProgramFilesX86,
-        FOLDERID_Public, FOLDERID_PublicDesktop, FOLDERID_PublicDocuments, FOLDERID_PublicDownloads,
-        FOLDERID_PublicMusic, FOLDERID_PublicPictures, FOLDERID_PublicVideos, FOLDERID_RoamingAppData,
-        FOLDERID_SavedGames, FOLDERID_SavedPictures, FOLDERID_SavedSearches, FOLDERID_Screenshots, FOLDERID_SkyDrive,
-        FOLDERID_SkyDriveCameraRoll, FOLDERID_SkyDriveDocuments, FOLDERID_SkyDriveMusic, FOLDERID_SkyDrivePictures,
+        FOLDERID_CameraRoll, FOLDERID_CommonStartMenu, FOLDERID_Contacts, FOLDERID_Desktop, FOLDERID_Documents,
+        FOLDERID_Downloads, FOLDERID_Favorites, FOLDERID_Links, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow,
+        FOLDERID_Music, FOLDERID_Objects3D, FOLDERID_Pictures, FOLDERID_Playlists, FOLDERID_Profile,
+        FOLDERID_ProgramData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesCommon, FOLDERID_ProgramFilesCommonX86,
+        FOLDERID_ProgramFilesX86, FOLDERID_Public, FOLDERID_PublicDesktop, FOLDERID_PublicDocuments,
+        FOLDERID_PublicDownloads, FOLDERID_PublicMusic, FOLDERID_PublicPictures, FOLDERID_PublicVideos,
+        FOLDERID_QuickLaunch, FOLDERID_RoamingAppData, FOLDERID_SavedGames, FOLDERID_SavedPictures,
+        FOLDERID_SavedSearches, FOLDERID_Screenshots, FOLDERID_SkyDrive, FOLDERID_SkyDriveCameraRoll,
+        FOLDERID_SkyDriveDocuments, FOLDERID_SkyDriveMusic, FOLDERID_SkyDrivePictures, FOLDERID_StartMenu,
         FOLDERID_UserProfiles, FOLDERID_UserProgramFiles, FOLDERID_Videos, FOLDERID_Windows, KF_FLAG_DONT_VERIFY,
         SHGetKnownFolderPath,
     };
@@ -676,13 +835,20 @@ mod system {
         known_folder(&id)
     }
 
+    pub(super) fn launchers() -> Vec<(PathBuf, u8)> {
+        let start = [FOLDERID_StartMenu, FOLDERID_CommonStartMenu].iter().filter_map(known_folder).map(|at| (at, 8));
+        let desktops = [FOLDERID_Desktop, FOLDERID_PublicDesktop].iter().filter_map(known_folder).map(|at| (at, 1));
+        let quick = known_folder(&FOLDERID_QuickLaunch).map(|at| (at, 8));
+        start.chain(desktops).chain(quick).collect()
+    }
+
     /// Where a temp folder may be, whatever its name.
     pub(super) fn homes_of_temp() -> Vec<PathBuf> {
         [FOLDERID_LocalAppData, FOLDERID_Windows].iter().filter_map(known_folder).collect()
     }
 
     /// Where Windows has this folder now, also when it was moved to another drive, to OneDrive or to a server.
-    pub(super) fn known_folder(id: &GUID) -> Option<PathBuf> {
+    pub(crate) fn known_folder(id: &GUID) -> Option<PathBuf> {
         let user = USER.get().map(|token| HANDLE(token.as_raw_handle()));
         // SAFETY: `id` lives through the call, and so does the token, which nobody ever closes. The text belongs to us
         // and is freed once, after it was copied. The flag says not to look whether the folder exists, which could wait
@@ -712,7 +878,7 @@ mod system {
     }
 
     /// The path with every short name (`LONGNA~1`) written out. Links are not followed.
-    pub(super) fn long_name(path: &Path) -> Option<PathBuf> {
+    pub(crate) fn long_name(path: &Path) -> Option<PathBuf> {
         if !path.to_string_lossy().contains('~') {
             return None;
         }
@@ -857,7 +1023,7 @@ mod system {
         false
     }
 
-    pub(super) fn long_name(_: &Path) -> Option<PathBuf> {
+    pub(crate) fn long_name(_: &Path) -> Option<PathBuf> {
         None
     }
 }
@@ -932,7 +1098,6 @@ fn mount_points(text: &[u8]) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::finding::Way;
 
     fn home() -> PathBuf {
         std::env::home_dir().expect("a profile")
@@ -983,6 +1148,83 @@ mod tests {
         assert!(places.protected(&other("users/me/Documents/x")), "the old folder too");
         assert!(!places.protected(&other("users/me/cache")), "naming the profile as a library protects nothing more");
         assert!(places.protected(&other("mounted")) && !places.protected(&other("mounted/x")));
+    }
+
+    /// By hand more goes than by a rule, but never what everything else stands on.
+    #[test]
+    fn what_a_person_may_choose() {
+        let places = Places::of(Asked {
+            home: Some(other("users/me")),
+            users: vec![other("users")],
+            exact: vec![other("users/me/.config"), other("data")],
+            libraries: vec![other("My Files/Documents")],
+            programs: vec![other("programs")],
+            system: vec![other("system")],
+            open: vec![other("system/temp")],
+            temp: vec![other("system/temp")],
+            mounts: vec![other("mounted")],
+            ..Asked::default()
+        });
+        let may = |name: &str| places.may_choose(&other(name)).is_ok();
+        for name in [
+            "x.iso",
+            "games",
+            "My Files/Documents/old.pdf",
+            "My Files/Documents/2019",
+            "My Files/Other",
+            "users/me/Downloads/setup.exe",
+            "users/me/Pictures/2019/a.jpg",
+            "users/me/.config/tool",
+            "users/me/.aws/sso/cache",
+            "users/me/project/target",
+            "data/tool",
+            "system/temp/x",
+            "programs/tool/logs/a.txt",
+            "mounted/x",
+        ] {
+            assert!(may(name), "{name}: {:?}", places.may_choose(&other(name)));
+        }
+        for name in [
+            "",
+            "users",
+            "users/me",
+            "users/you",
+            "users/me/Downloads",
+            "users/you/Pictures",
+            "users/me/OneDrive - Company",
+            "users/me/.config",
+            "My Files",
+            "My Files/Documents",
+            "data",
+            "programs",
+            "programs/tool",
+            "programs/tool/tool.exe",
+            "system",
+            "system/x",
+            "system/temp",
+            "mounted",
+            "users/me/.ssh",
+            "users/me/.ssh/known_hosts",
+            "users/me/.aws/credentials",
+            "users/me/keys.kdbx",
+            "users/me/ntuser.dat",
+            "x/../y",
+        ] {
+            assert!(!may(name), "{name}");
+        }
+        assert!(places.may_choose(Path::new("relative")).is_err());
+        for name in
+            if cfg!(windows) { ["C:/pagefile.sys", "D:/$RECYCLE.BIN/x"] } else { ["/swapfile", "/var/lib/dpkg/x"] }
+        {
+            assert!(places.may_choose(Path::new(name)).is_err(), "{name}");
+        }
+        // and with what this computer says
+        assert!(may_choose(&home()).is_err() && may_choose(home().parent().unwrap()).is_err());
+        assert!(may_choose(&home().join("Documents")).is_err());
+        assert!(may_choose(&home().join("Documents").join("x")).is_ok());
+        let system =
+            if cfg!(windows) { from_system("WINDIR").unwrap().join("explorer.exe") } else { "/usr/bin/env".into() };
+        assert!(may_choose(&system).is_err());
     }
 
     #[test]
@@ -1086,6 +1328,15 @@ mod tests {
     }
 
     #[test]
+    fn the_desktop_is_where_the_user_put_it() {
+        let home = Path::new("/home/me");
+        let text = b"XDG_PICTURES_DIR=\"$HOME/Bilder\"\nXDG_DESKTOP_DIR=\"$HOME/Schreibtisch\"\n";
+        assert_eq!(desktop(text, home), home.join("Schreibtisch"));
+        assert_eq!(desktop(b"XDG_DESKTOP_DIR=\"/data/desk\"", home), Path::new("/data/desk"));
+        assert_eq!(desktop(b"", home), home.join("Desktop"));
+    }
+
+    #[test]
     fn without_a_word_about_the_libraries_only_caches_are_free() {
         let home = other("users/me");
         let places = Places::of(Asked {
@@ -1111,6 +1362,12 @@ mod tests {
         assert!(places.guard(only(programs.join("Tool"), "*.log")).is_some());
         assert!(places.guard(FileSet::all(programs.join("Tool"), Way::Bin)).is_none());
         assert!(places.protected(programs.parent().unwrap()) && places.protected(&programs));
+        let left = |folder: PathBuf, way| {
+            let set = FileSet { whole: true, leftover: true, ..FileSet::all(folder, way) };
+            places.guard(set).is_some_and(|set| set.whole)
+        };
+        assert!(left(programs.join("Tool"), Way::Bin) && left(programs.join("Maker/Tool"), Way::Bin));
+        assert!(!left(programs.clone(), Way::Bin) && !left(programs.join("Tool"), Way::ForGood));
         let real = if cfg!(windows) { system::folder("PROGRAMFILES").unwrap() } else { "/opt".into() };
         assert!(protected(&real) && protected(&real.join("Common Files")) && !protected(&real.join("x/cache")));
     }

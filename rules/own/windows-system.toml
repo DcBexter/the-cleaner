@@ -6,7 +6,7 @@
 
 [[rule]]
 id = "temp-user"
-title = "Temporäre Dateien des Benutzers"
+title = ["Temporäre Dateien des Benutzers", "Temporary files of the user"]
 area = "system"
 risk = "safe"
 what = ["Temporäre Dateien von Programmen, die älter als einen Tag sind", "Temporary files of programs that are older than one day"]
@@ -18,7 +18,7 @@ source = "https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi
 
 [[rule]]
 id = "temp-windows"
-title = "Temporäre Dateien von Windows"
+title = ["Temporäre Dateien von Windows", "Temporary files of Windows"]
 area = "system"
 risk = "safe"
 what = ["Temporäre Dateien von Windows und Diensten, älter als einen Tag", "Temporary files of Windows and services, older than one day"]
@@ -32,7 +32,7 @@ source = "https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi
 
 [[rule]]
 id = "wer-report-archive"
-title = "Windows-Fehlerberichte (Archiv, System)"
+title = ["Windows-Fehlerberichte (Archiv, System)", "Windows error reports (archive, system)"]
 area = "system"
 risk = "safe"
 what = ["Gesendete oder gespeicherte Berichte über abgestürzte Programme", "Sent or saved reports about crashed programs"]
@@ -43,7 +43,7 @@ source = "https://learn.microsoft.com/en-us/windows/win32/wer/windows-error-repo
 
 [[rule]]
 id = "wer-report-queue"
-title = "Windows-Fehlerberichte (Warteschlange, System)"
+title = ["Windows-Fehlerberichte (Warteschlange, System)", "Windows error reports (queue, system)"]
 area = "system"
 risk = "safe"
 what = ["Berichte über Abstürze, die noch nicht gesendet wurden", "Crash reports that have not been sent yet"]
@@ -54,7 +54,7 @@ source = "https://learn.microsoft.com/en-us/windows/win32/wer/windows-error-repo
 
 [[rule]]
 id = "wer-user-archive"
-title = "Windows-Fehlerberichte (Archiv, Benutzer)"
+title = ["Windows-Fehlerberichte (Archiv, Benutzer)", "Windows error reports (archive, user)"]
 area = "system"
 risk = "safe"
 what = ["Berichte über abgestürzte Programme dieses Benutzers", "Reports about crashed programs of this user"]
@@ -64,7 +64,7 @@ source = "https://learn.microsoft.com/en-us/windows/win32/wer/windows-error-repo
 
 [[rule]]
 id = "wer-user-queue"
-title = "Windows-Fehlerberichte (Warteschlange, Benutzer)"
+title = ["Windows-Fehlerberichte (Warteschlange, Benutzer)", "Windows error reports (queue, user)"]
 area = "system"
 risk = "safe"
 what = ["Berichte dieses Benutzers, die noch nicht gesendet wurden", "Reports of this user that have not been sent yet"]
@@ -74,7 +74,7 @@ source = "https://learn.microsoft.com/en-us/windows/win32/wer/windows-error-repo
 
 [[rule]]
 id = "wer-user-temp"
-title = "Windows-Fehlerberichte (Zwischenstand, Benutzer)"
+title = ["Windows-Fehlerberichte (Zwischenstand, Benutzer)", "Windows error reports (in progress, user)"]
 area = "system"
 risk = "safe"
 what = ["Zwischenstände von Fehlerberichten", "Intermediate states of error reports"]
@@ -84,7 +84,7 @@ source = "https://learn.microsoft.com/en-us/windows/win32/wer/windows-error-repo
 
 [[rule]]
 id = "crashdumps-user"
-title = "Absturzabbilder dieses Benutzers"
+title = ["Absturzabbilder dieses Benutzers", "Crash dumps of this user"]
 area = "system"
 risk = "safe"
 what = ["Speicherabbilder (Dumps) abgestürzter Programme", "Memory dumps of crashed programs"]
@@ -95,7 +95,7 @@ source = "https://learn.microsoft.com/en-us/windows/win32/wer/collecting-user-mo
 
 [[rule]]
 id = "minidump-system"
-title = "Kleine Absturzabbilder von Windows"
+title = ["Kleine Absturzabbilder von Windows", "Small crash dumps of Windows"]
 area = "system"
 risk = "safe"
 what = ["Kleine Abbilder nach Abstürzen des Systems (Bluescreen)", "Small dumps after system crashes (blue screen)"]
@@ -107,7 +107,7 @@ source = "https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/me
 
 [[rule]]
 id = "memory-dmp"
-title = "Speicherabbild nach Systemabsturz"
+title = ["Speicherabbild nach Systemabsturz", "Memory dump after a system crash"]
 area = "system"
 risk = "safe"
 what = ["Großes Speicherabbild nach einem Systemabsturz", "Large memory image after a system crash"]
@@ -118,7 +118,7 @@ source = "https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/me
 
 [[rule]]
 id = "livekernel-reports"
-title = "Live-Kernel-Berichte von Windows"
+title = ["Live-Kernel-Berichte von Windows", "Live kernel reports of Windows"]
 area = "system"
 risk = "safe"
 what = ["Abbilder von Kernel-Fehlern, die Windows im laufenden Betrieb gesammelt hat", "Kernel error images Windows collected while running"]
@@ -126,142 +126,133 @@ after = ["Windows legt neue an, wenn ein Kernel-Fehler auftritt.", "Windows crea
 windows = ["%WinDir%/LiveKernelReports"]
 only = ["*.dmp"]
 admin = true
-source = "winapp2"
+source = "Winapp2: Windows Error Reporting *"
 
 # --- Caches of Windows and the graphics drivers ---
 
 [[rule]]
 id = "thumbnail-cache"
-title = "Miniaturansichten im Explorer"
+title = ["Miniaturansichten im Explorer", "Thumbnails in Explorer"]
 area = "system"
 risk = "safe"
 what = ["Gespeicherte Vorschaubilder von Dateien und Ordnern", "Saved preview images of files and folders"]
 after = ["Der Explorer erzeugt die Vorschauen beim Öffnen neu.", "Explorer creates the previews again when you open folders."]
 windows = ["%LOCALAPPDATA%/Microsoft/Windows/Explorer"]
 only = ["thumbcache_*.db", "iconcache_*.db"]
-source = "winapp2"
+source = "Winapp2: Windows Shell *"
 
 [[rule]]
 id = "icon-cache-legacy"
-title = "Symbolcache von Windows"
+title = ["Symbolcache von Windows", "Icon cache of Windows"]
 area = "system"
 risk = "safe"
 what = ["Zwischengespeicherte Symbole der Programme", "Cached program icons"]
 after = ["Windows baut den Symbolcache neu auf. Das kann kurz dauern.", "Windows rebuilds the icon cache. This can take a moment."]
 windows = ["%LOCALAPPDATA%/IconCache.db"]
-source = "checked"
+source = "Winapp2: Windows Shell *"
 
 [[rule]]
 id = "directx-shader-cache"
-title = "DirectX-Shader-Cache"
+title = ["DirectX-Shader-Cache", "DirectX shader cache"]
 area = "system"
 risk = "safe"
 what = ["Zwischengespeicherte Grafikprogramme (Shader) von DirectX", "Cached DirectX graphics programs (shaders)"]
 after = ["Spiele und Programme bauen die Shader beim nächsten Start neu. Das dauert manchmal kurz.", "Games and programs rebuild the shaders on the next start. This can take a while."]
 windows = ["%LOCALAPPDATA%/D3DSCache"]
-source = "checked"
+source = "Winapp2: Microsoft DirectX Shader Cache *"
 
 [[rule]]
 id = "nvidia-dx-gl-cache"
-title = "NVIDIA-Shader-Cache"
+title = ["NVIDIA-Shader-Cache", "NVIDIA shader cache"]
 area = "system"
 risk = "safe"
 what = ["Zwischengespeicherte Shader der NVIDIA-Grafikkarte", "Cached shaders of the NVIDIA graphics card"]
 after = ["Der Treiber baut sie beim nächsten Spiel neu auf.", "The driver rebuilds them with the next game."]
 windows = ["%LOCALAPPDATA%/NVIDIA/DXCache", "%LOCALAPPDATA%/NVIDIA/GLCache"]
-source = "checked"
+source = "Winapp2: NVIDIA Shader Cache *"
 
 [[rule]]
 id = "amd-dx-cache"
-title = "AMD-Shader-Cache"
+title = ["AMD-Shader-Cache", "AMD shader cache"]
 area = "system"
 risk = "safe"
 what = ["Zwischengespeicherte Shader der AMD-Grafikkarte", "Cached shaders of the AMD graphics card"]
 after = ["Der Treiber baut sie beim nächsten Spiel neu auf.", "The driver rebuilds them with the next game."]
 windows = ["%LOCALAPPDATA%/AMD/DxCache", "%UserProfile%/AppData/LocalLow/AMD/DxCache"]
-source = "winapp2"
+source = "Winapp2: AMD *"
 
 [[rule]]
 id = "intel-shader-cache"
-title = "Intel-Shader-Cache"
+title = ["Intel-Shader-Cache", "Intel shader cache"]
 area = "system"
 risk = "safe"
 what = ["Zwischengespeicherte Shader der Intel-Grafik", "Cached shaders of the Intel graphics"]
 after = ["Der Treiber baut sie beim nächsten Spiel neu auf.", "The driver rebuilds them with the next game."]
 windows = ["%LOCALAPPDATA%/Intel/ShaderCache"]
-source = "winapp2"
+source = "Winapp2: Intel Graphics Driver *"
 
 [[rule]]
 id = "inetcache-ie"
-title = "Alter Internet-Zwischenspeicher"
+title = ["Alter Internet-Zwischenspeicher", "Old internet cache"]
 area = "system"
 risk = "safe"
 what = ["Zwischengespeicherte Seiten aus dem alten Internet Explorer und von Windows-Komponenten", "Cached pages from old Internet Explorer and Windows components"]
 after = ["Windows legt sie bei Bedarf neu an.", "Windows creates them again when needed."]
-windows = ["%LOCALAPPDATA%/Microsoft/Windows/INetCache"]
-source = "checked"
+# Never the folder above: in Content.Outlook, Content.Word and Content.MSO beside them lie attachments that were opened
+# from a mail, together with the changes somebody saved in them.
+windows = ["%LOCALAPPDATA%/Microsoft/Windows/INetCache/IE", "%LOCALAPPDATA%/Microsoft/Windows/INetCache/Low/IE"]
+source = "Winapp2: Universal Windows Platform *"
 
 [[rule]]
 id = "store-cache-windows"
-title = "Zwischenspeicher des Microsoft Store"
+title = ["Zwischenspeicher des Microsoft Store", "Cache of the Microsoft Store"]
 area = "system"
 risk = "safe"
 what = ["Zwischengespeicherte Seiten und Daten des Microsoft Store", "Cached pages and data of the Microsoft Store"]
 after = ["Der Store lädt sie beim nächsten Öffnen neu.", "The Store loads them again when you open it next."]
 windows = ["%LOCALAPPDATA%/Packages/Microsoft.WindowsStore_8wekyb3d8bbwe/LocalCache"]
-source = "winapp2"
+source = "Winapp2: Microsoft Store *"
 
 # --- Windows Update and installers ---
 
 [[rule]]
 id = "windows-update-downloads"
-title = "Heruntergeladene Windows-Updates"
+title = ["Heruntergeladene Windows-Updates", "Downloaded Windows updates"]
 area = "system"
 risk = "costs"
 what = ["Updates, die Windows schon geladen hat", "Updates Windows has already downloaded"]
 after = ["Windows lädt sie bei der nächsten Suche nach Updates erneut herunter.", "Windows downloads them again at the next update check."]
 windows = ["%WinDir%/SoftwareDistribution/Download"]
 admin = true
-source = "winapp2"
-
-[[rule]]
-id = "delivery-optimization-cache"
-title = "Übermittlungsoptimierung (Zwischenspeicher)"
-area = "system"
-risk = "costs"
-what = ["Teile von Updates, die Windows an andere Geräte weitergibt", "Parts of updates that Windows shares with other devices"]
-after = ["Windows lädt sie bei Bedarf neu.", "Windows loads them again when needed."]
-windows = ["%WinDir%/ServiceProfiles/NetworkService/AppData/Local/Microsoft/Windows/DeliveryOptimization/Cache"]
-admin = true
-source = "https://learn.microsoft.com/en-us/windows/deployment/do/delivery-optimization-overview"
+source = "https://learn.microsoft.com/en-us/troubleshoot/windows-client/installing-updates-features-roles/additional-resources-for-windows-update"
 
 [[rule]]
 id = "nvidia-installer-leftovers"
-title = "NVIDIA-Installer-Reste"
+title = ["NVIDIA-Installer-Reste", "NVIDIA installer leftovers"]
 area = "system"
 risk = "costs"
 what = ["Entpackte Installationsdateien des NVIDIA-Treibers", "Unpacked installation files of the NVIDIA driver"]
 after = ["Zum Neuinstallieren oder Zurückrollen werden sie wieder entpackt.", "They are unpacked again when you reinstall or roll back."]
 windows = ["%SystemDrive%/NVIDIA/DisplayDriver"]
 admin = true
-source = "winapp2"
+source = "https://nvidia.custhelp.com/app/answers/detail/a_id/2985"
 
 [[rule]]
 id = "amd-installer-leftovers"
-title = "AMD-Installer-Reste"
+title = ["AMD-Installer-Reste", "AMD installer leftovers"]
 area = "system"
 risk = "touchy"
 what = ["Entpackte Installationsdateien des AMD-Treibers", "Unpacked installation files of the AMD driver"]
 after = ["Zum Neuinstallieren werden sie wieder entpackt.", "They are unpacked again when you reinstall."]
 windows = ["%SystemDrive%/AMD"]
 admin = true
-source = "winapp2"
+source = "Winapp2: AMD *"
 
 # --- Logs of Windows setup and updates (only *.log, never the folder itself) ---
 
 [[rule]]
 id = "logs-cbs"
-title = "Protokolle der Komponentenwartung (CBS)"
+title = ["Protokolle der Komponentenwartung (CBS)", "Logs of component servicing (CBS)"]
 area = "system"
 risk = "safe"
 what = ["Protokolle von Windows-Updates und Reparaturen", "Logs of Windows updates and repairs"]
@@ -269,11 +260,11 @@ after = ["Windows schreibt neue Protokolle bei der nächsten Wartung.", "Windows
 windows = ["%WinDir%/Logs/CBS"]
 only = ["*.log", "*.cab"]
 admin = true
-source = "winapp2"
+source = "Winapp2: Windows Logs *"
 
 [[rule]]
 id = "logs-dism"
-title = "Protokolle von DISM"
+title = ["Protokolle von DISM", "Logs of DISM"]
 area = "system"
 risk = "safe"
 what = ["Protokolle des Reparaturwerkzeugs DISM", "Logs of the repair tool DISM"]
@@ -281,11 +272,11 @@ after = ["DISM schreibt neue Protokolle, wenn es läuft.", "DISM writes new logs
 windows = ["%WinDir%/Logs/DISM"]
 only = ["*.log"]
 admin = true
-source = "winapp2"
+source = "Winapp2: Windows Logs *"
 
 [[rule]]
 id = "logs-mosetup"
-title = "Protokolle von Versionsupdates (MoSetup)"
+title = ["Protokolle von Versionsupdates (MoSetup)", "Logs of feature updates (MoSetup)"]
 area = "system"
 risk = "safe"
 what = ["Protokolle von Windows-Versionsupdates", "Logs of Windows feature updates"]
@@ -297,7 +288,7 @@ source = "https://learn.microsoft.com/en-us/windows/deployment/windows-setup-log
 
 [[rule]]
 id = "logs-panther"
-title = "Protokolle der Windows-Installation (Panther)"
+title = ["Protokolle der Windows-Installation (Panther)", "Logs of the Windows setup (Panther)"]
 area = "system"
 risk = "safe"
 what = ["Protokolle der Windows-Installation und Updates", "Logs of the Windows setup and updates"]
@@ -305,11 +296,11 @@ after = ["Neue Protokolle entstehen bei der nächsten Installation.", "New logs 
 windows = ["%WinDir%/Panther"]
 only = ["*.log"]
 admin = true
-source = "winapp2"
+source = "Winapp2: Windows Logs *"
 
 [[rule]]
 id = "logs-windowsupdate"
-title = "Protokolle von Windows Update"
+title = ["Protokolle von Windows Update", "Logs of Windows Update"]
 area = "system"
 risk = "safe"
 what = ["Alte Protokolle der Update-Suche und Installation", "Old logs of the update search and installation"]
@@ -319,90 +310,80 @@ only = ["*.etl", "*.log"]
 admin = true
 source = "https://learn.microsoft.com/en-us/windows/deployment/windows-setup-log-files-and-event-logs"
 
-[[rule]]
-id = "logs-softwaredist-logs"
-title = "Protokolle des Update-Speichers"
-area = "system"
-risk = "safe"
-what = ["Protokolle des Update-Speichers (SoftwareDistribution)", "Logs of the update store (SoftwareDistribution)"]
-after = ["Windows schreibt neue Protokolle bei der nächsten Suche.", "Windows writes new logs at the next search."]
-windows = ["%WinDir%/SoftwareDistribution/DataStore/Logs"]
-only = ["*.log", "*.jfm"]
-admin = true
-source = "winapp2"
-
 # --- Papierkorb (never checked by default) ---
 
 [[rule]]
 id = "recycle-bin"
-title = "Papierkorb"
+title = ["Papierkorb", "Recycle bin"]
 area = "system"
 risk = "costs"
 what = ["Dateien, die im Papierkorb liegen", "Files in the Recycle Bin"]
 after = ["Sie sind endgültig weg und lassen sich nicht zurückholen.", "They are gone for good and cannot be restored."]
-windows = ["%SystemDrive%/$Recycle.Bin/*"]
-source = "winapp2"
+windows = ["%RecycleBin%"]
+source = "Winapp2: Windows Recycle Bin *"
 
 # --- Traces: what Windows remembers about you (area traces, never checked by default) ---
 
 [[rule]]
 id = "trace-recent-files"
-title = "Zuletzt geöffnete Dateien im Explorer"
+title = ["Zuletzt geöffnete Dateien im Explorer", "Recently opened files in Explorer"]
 area = "traces"
 risk = "safe"
 what = ["Liste der zuletzt geöffneten Dateien", "List of recently opened files"]
 after = ["Die Liste füllt sich wieder mit neuen Dateien.", "The list fills again with new files."]
 windows = ["%APPDATA%/Microsoft/Windows/Recent"]
 only = ["*.lnk"]
-source = "winapp2"
+source = "Winapp2: Windows Taskbar *"
 
 [[rule]]
 id = "trace-jump-lists"
-title = "Sprunglisten der Programme"
+title = ["Sprunglisten der Programme", "Jump lists of programs"]
 area = "traces"
 risk = "safe"
 what = ["Zuletzt geöffnete Dateien, die Programme in der Taskleiste zeigen", "Recent files that programs show in the taskbar"]
-after = ["Die Listen füllen sich wieder mit neuen Dateien.", "The lists fill again with new files."]
+after = ["Die Listen füllen sich wieder mit neuen Dateien. Was Sie in Sprunglisten angeheftet haben, verschwindet auch. Im Explorer Angeheftetes bleibt.", "The lists fill again with new files. What you have pinned in jump lists goes as well. What is pinned in Explorer stays."]
 windows = ["%APPDATA%/Microsoft/Windows/Recent/AutomaticDestinations", "%APPDATA%/Microsoft/Windows/Recent/CustomDestinations"]
-source = "winapp2"
+# The quick access of Explorer: folders somebody pinned
+keep = ["f01b4d95cf55d32a.automaticDestinations-ms"]
+source = "Winapp2: Windows Taskbar *"
 
 # Run dialog history (Explorer/RunMRU) is not in this file yet: no verified source found.
 
 [[rule]]
 id = "trace-explorer-address"
-title = "Adressleiste des Explorers"
+title = ["Adressleiste des Explorers", "Address bar of Explorer"]
 area = "traces"
 risk = "safe"
 what = ["Ordner, die in die Adressleiste getippt wurden", "Folders typed into the Explorer address bar"]
 after = ["Die Vorschläge beginnen wieder leer.", "The suggestions start empty again."]
 registry = ["HKCU/Software/Microsoft/Windows/CurrentVersion/Explorer/TypedPaths"]
-source = "checked"
+source = "Winapp2: Windows Shell *"
 
 [[rule]]
 id = "trace-explorer-search"
-title = "Suchverlauf im Explorer"
+title = ["Suchverlauf im Explorer", "Search history in Explorer"]
 area = "traces"
 risk = "safe"
 what = ["Begriffe, die im Explorer gesucht wurden", "Terms searched in Explorer"]
 after = ["Die Vorschläge beginnen wieder leer.", "The suggestions start empty again."]
 registry = ["HKCU/Software/Microsoft/Windows/CurrentVersion/Explorer/WordWheelQuery"]
-source = "winapp2"
+source = "Winapp2: Windows Search *"
 
 [[rule]]
 id = "trace-open-dialog"
-title = "Zuletzt genutzte Ordner im Öffnen-Dialog"
+title = ["Zuletzt genutzte Ordner im Öffnen-Dialog", "Recently used folders in the Open dialog"]
 area = "traces"
 risk = "safe"
 what = ["Ordner und Dateien aus dem Öffnen- und Speichern-Dialog", "Folders and files from the Open and Save dialog"]
 after = ["Die Dialoge beginnen wieder ohne Verlauf.", "The dialogs start again without history."]
 registry = ["HKCU/Software/Microsoft/Windows/CurrentVersion/Explorer/ComDlg32/OpenSavePidlMRU", "HKCU/Software/Microsoft/Windows/CurrentVersion/Explorer/ComDlg32/LastVisitedPidlMRU"]
-source = "winapp2"
+source = "Winapp2: Windows Shell - Folder/Dialog Box View Settings *"
 
 # --- More Windows parts (found in winapp2.ini) ---
 
 [[rule]]
 id = "font-cache-service"
-title = "Windows (Schriften-Zwischenspeicher des Dienstes)"
+title = ["Windows (Schriften-Zwischenspeicher des Dienstes)", "Windows (font cache of the service)"]
 area = "system"
 risk = "safe"
 what = ["Zwischenspeicher der Schriften für Dienste", "Font cache for services"]
@@ -410,36 +391,36 @@ after = ["Windows baut ihn beim nächsten Start neu auf.", "Windows rebuilds it 
 windows = ["%WinDir%/ServiceProfiles/LocalService/AppData/Local/FontCache"]
 only = ["*FontCache*.dat"]
 admin = true
-source = "winapp2"
+source = "Winapp2: Windows Font Cache *"
 
 [[rule]]
 id = "wer-system-temp"
-title = "Windows-Fehlerberichte (Zwischenablage des Systems)"
+title = ["Windows-Fehlerberichte (Zwischenablage des Systems)", "Windows error reports (in progress, system)"]
 area = "system"
 risk = "safe"
 what = ["Zwischenablage der Windows-Fehlerberichte des Systems", "Staging folder of Windows error reports of the system"]
 after = ["Windows legt neue Berichte bei Bedarf an.", "Windows creates new reports when needed."]
 windows = ["%ProgramData%/Microsoft/Windows/WER/Temp"]
 admin = true
-source = "winapp2"
+source = "Winapp2: Windows Error Reporting *"
 
 [[rule]]
 id = "pchealth-errorrep"
-title = "Windows-Fehlerberichte (Hilfe-Ordner)"
+title = ["Windows-Fehlerberichte (Hilfe-Ordner)", "Windows error reports (help folder)"]
 area = "system"
 risk = "safe"
 what = ["Alte Fehlerberichte für die Windows-Hilfe", "Old error reports for the Windows help"]
 after = ["Windows legt neue Berichte bei Bedarf an.", "Windows creates new reports when needed."]
 windows = ["%WinDir%/pchealth/ERRORREP"]
 admin = true
-source = "winapp2"
+source = "Winapp2: Windows Error Reporting *"
 
 [[rule]]
 id = "notification-db"
-title = "Windows (Benachrichtigungs-Verlauf)"
+title = ["Bilder aus Benachrichtigungen", "Pictures from notifications"]
 area = "system"
 risk = "safe"
-what = ["Verlauf der Benachrichtigungen aus dem Infobereich", "History of the notifications from the tray"]
-after = ["Der alte Verlauf ist weg. Windows legt einen neuen an.", "The old history is gone. Windows creates a new one."]
+what = ["Bilder, die in alten Benachrichtigungen standen", "Pictures from old notifications"]
+after = ["Alte Benachrichtigungen zeigen kein Bild mehr. Neue bringen ihre Bilder mit.", "Old notifications show no picture any more. New ones bring their own."]
 windows = ["%LOCALAPPDATA%/Microsoft/Windows/Notifications/wpnidm"]
-source = "winapp2"
+source = "Winapp2: Windows Notifications *"

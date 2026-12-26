@@ -5,9 +5,9 @@ pub(super) use none::{definition, is_on, may_switch, remove, restore, switch};
 #[cfg(windows)]
 pub(super) use win::{definition, is_on, may_switch, remove, restore, switch};
 
-/// COM for a thread, for everybody who needs it.
+/// COM, for everybody who needs it.
 #[cfg(windows)]
-pub(crate) use win::Com;
+pub(crate) use win::{Com, com, connect};
 
 /// Puts a task there, for the system tests of others. `definition` as [`definition`] gives it out.
 #[cfg(all(test, windows))]
@@ -24,6 +24,10 @@ const OPTIONAL: &[&str] = &[
     r"\Microsoft\Windows\Autochk\Proxy",
     r"\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector",
     r"\Microsoft\Windows\Feedback\Siuf\*",
+    r"\Microsoft\Windows\Flighting\FeatureConfig\BootstrapUsageDataReporting",
+    r"\Microsoft\Windows\Flighting\FeatureConfig\UsageData*",
+    r"\Microsoft\Windows\PerformanceTrace\ShowFeedbackToast",
+    r"\Microsoft\Windows\Sustainability\SustainabilityTelemetry",
     r"\Microsoft\Windows\Windows Error Reporting\QueueReporting",
     r"\Microsoft\Windows\Power Efficiency Diagnostics\AnalyzeSystem",
     r"\Microsoft\Windows\Maintenance\WinSAT",
@@ -86,9 +90,10 @@ mod win {
     use crate::sweep::{failed, rights};
     use crate::text::{Text, t};
     use serde::{Deserialize, Serialize};
+    use std::sync::Once;
     use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
     use windows::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+        CLSCTX_INPROC_SERVER, COINIT, CoCreateInstance, CoIncrementMTAUsage, CoInitializeEx, CoUninitialize,
     };
     use windows::Win32::System::TaskScheduler::{
         IExecAction, IRegisteredTask, ITaskService, TASK_ACTION_EXEC, TASK_ACTION_TYPE, TASK_CREATE,
@@ -101,15 +106,22 @@ mod win {
     /// Owner, group and access list, for `GetSecurityDescriptor`
     const RIGHTS: i32 = 1 | 2 | 4;
 
-    /// COM for this thread. Goes last, after everything that was created with it.
+    /// Whoever asks for tasks, WMI or the apps of the Store calls this first. From then on COM is there for every thread
+    /// that says nothing else, and it stays until the program ends.
+    ///
+    /// It is never given back: the end of the last thread that uses COM unloads the libraries, also under threads that
+    /// never asked for it and are still at work in them. That ended the whole program while it read the apps.
+    pub(crate) fn com() {
+        static ONCE: Once = Once::new();
+        // SAFETY: nothing is passed. Should it fail, the first question to COM says so.
+        ONCE.call_once(|| _ = unsafe { CoIncrementMTAUsage() });
+    }
+
+    /// COM for a thread that works with the shell, which wants one of its own kind. Goes last, after everything that was
+    /// created with it.
     pub(crate) struct Com(bool);
 
     impl Com {
-        pub(crate) fn start() -> Self {
-            Self::of(COINIT_MULTITHREADED)
-        }
-
-        /// The shell wants a thread of its own kind.
         pub(crate) fn of(kind: COINIT) -> Self {
             // SAFETY: nothing is passed. If the thread already runs COM another way that is fine too, then it is not
             // ours to end.
@@ -126,8 +138,9 @@ mod win {
         }
     }
 
-    fn connect() -> windows::core::Result<ITaskService> {
-        // SAFETY: COM runs on this thread. Empty values mean this computer and this user.
+    pub(crate) fn connect() -> windows::core::Result<ITaskService> {
+        com();
+        // SAFETY: COM runs. Empty values mean this computer and this user.
         unsafe {
             let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
             let none = VARIANT::default();
@@ -138,7 +151,6 @@ mod win {
 
     /// Finds the task and does something with it. `None` when there is no such task.
     fn with<T>(path: &str, work: impl FnOnce(&IRegisteredTask) -> Result<T, Text>) -> Result<Option<T>, Text> {
-        let _com = Com::start();
         let service = connect().map_err(|e| failed(&e))?;
         // SAFETY: `service` is connected.
         let task = unsafe { service.GetFolder(&BSTR::from("\\")).and_then(|root| root.GetTask(&BSTR::from(path))) };
@@ -156,7 +168,18 @@ mod win {
     }
 
     pub(crate) fn may_switch(path: &str) -> Result<(), Text> {
-        check(path, false)
+        // SAFETY: `task` is a task of the scheduler, valid during the call.
+        let owner = |task: &IRegisteredTask| unsafe { task.GetSecurityDescriptor(1) }.map_err(|e| failed(&e));
+        check(path, false).or_else(|why| match with(path, |task| Ok(is_of_a_user(&owner(task)?.to_string())))? {
+            Some(true) => Ok(()),
+            _ => Err(why),
+        })
+    }
+
+    /// Windows makes its tasks as an administrator or as itself. One that a user made has nothing to do with it, even
+    /// when it hides between them. `owner` is the short form, `O:` and an account.
+    fn is_of_a_user(owner: &str) -> bool {
+        ["O:S-1-5-21-", "O:S-1-12-1-"].iter().any(|user| owner.starts_with(user))
     }
 
     fn check(path: &str, remove: bool) -> Result<(), Text> {
@@ -173,7 +196,7 @@ mod win {
     }
 
     pub(crate) fn switch(path: &str, on: bool) -> Result<(), Text> {
-        check(path, false)?;
+        may_switch(path)?;
         // SAFETY: as above.
         with(path, |task| unsafe { task.SetEnabled(on.into()) }.map_err(|e| failed(&e)))?.ok_or_else(|| no_such(path))
     }
@@ -248,7 +271,6 @@ mod win {
 
     pub(crate) fn remove(path: &str) -> Result<(), Text> {
         check(path, true)?;
-        let _com = Com::start();
         let service = connect().map_err(|e| failed(&e))?;
         let (folder, name) = path.rsplit_once('\\').unwrap_or_default();
         let folder = if folder.is_empty() { "\\" } else { folder };
@@ -268,7 +290,6 @@ mod win {
     pub(crate) fn restore(path: &str, definition: &str) -> Result<(), Text> {
         check(path, true)?;
         let old: Saved = serde_json::from_str(definition).map_err(|e| failed(&e))?;
-        let _com = Com::start();
         let service = connect().map_err(|e| failed(&e))?;
         let none = VARIANT::default();
         // SAFETY: `service` is connected, all values live during the call. The XML says who it runs as.
@@ -305,6 +326,14 @@ mod win {
         fn rights_from_the_folder_are_left_out() {
             let all = "O:BAG:SYD:AI(A;;FA;;;BA)(A;ID;0x1f019f;;;BA)(A;OICIID;FA;;;SY)(A;;FR;;;SY)";
             assert_eq!(own_rights(all), "O:BAG:SYD:AI(A;;FA;;;BA)(A;;FR;;;SY)");
+        }
+
+        #[test]
+        fn a_task_of_a_user_is_not_part_of_windows() {
+            assert!(is_of_a_user("O:S-1-5-21-1-2-3-1001") && is_of_a_user("O:S-1-12-1-1-2-3-4"));
+            for ours in ["O:BA", "O:SY", "O:LA", "O:S-1-5-80-1-2-3-4-5", ""] {
+                assert!(!is_of_a_user(ours), "{ours}");
+            }
         }
 
         /// Only reads. This task is part of every Windows.

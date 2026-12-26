@@ -3,12 +3,14 @@
 
 use super::{Outcome, rights};
 use crate::context::{self, Context};
-use crate::finding::{FileSet, Part, Way};
+use crate::finding::{Built, FileSet, Part, Way};
 use crate::places::{self, Places};
+use crate::programs::holds_program;
 use crate::progress::Progress;
 use crate::text::{Text, t};
 use rust_bausteine::files::{self, Entry, Go, Gone, HardLinks, Place, Skip, Why};
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,7 +25,16 @@ pub(crate) struct Measured {
     pub bytes: u64,
     pub count: u64,
     pub parts: Vec<Part>,
+    /// The [`LOCK`] of every program whose data lies in the sets, or below them
+    pub locks: Vec<PathBuf>,
 }
+
+/// Chromium, and with it Electron and WebView2, holds this file for as long as it runs. It lies beside [`STATE`].
+pub(crate) const LOCK: &str = if cfg!(windows) { "lockfile" } else { "SingletonLock" };
+pub(crate) const STATE: &str = "Local State";
+
+/// So many kinds [`measure_split`] tells apart.
+pub(crate) const KINDS: usize = 3;
 
 /// The way every source measures: bytes and number of the files that `sweep` would delete. A file that several sets
 /// take counts once, for the first of them. The bytes of a file with several names count when all of them go.
@@ -32,15 +43,83 @@ pub(crate) fn measure_all(cx: &Context, sets: Vec<FileSet>) -> Measured {
     Work::new(&places::now(), context::is_elevated(), now()).measure_all(sets, &cx.stop())
 }
 
+/// Like [`measure_all`] for one large folder, and `each` sees every entry on the way, also those that stay. So whoever has
+/// to know more about a folder (is a repository in it?) does not walk through it a second time. `None` also when `stop`
+/// ended it early.
+pub(crate) fn measure_watched(
+    set: FileSet,
+    now: i64,
+    stop: &AtomicBool,
+    each: &(dyn Fn(&Entry) + Sync),
+) -> Option<(FileSet, u64, u64)> {
+    let (set, bytes, count) = measure_split(set, now, stop, each, &|_| 0)?;
+    Some((set, bytes.iter().sum(), count))
+}
+
+/// The same, with the bytes by kind. A file with several names counts once here too, so the kinds add up to the whole.
+pub(crate) fn measure_split(
+    set: FileSet,
+    now: i64,
+    stop: &AtomicBool,
+    each: &(dyn Fn(&Entry) + Sync),
+    kind: &(dyn Fn(&Entry) -> usize + Sync),
+) -> Option<(FileSet, [u64; KINDS], u64)> {
+    let places = places::now();
+    let work = Work::new(&places, context::is_elevated(), now);
+    let (_, real) = work.open(&set).ok()??;
+    let names = Names::default();
+    let (mut bytes, count, _) = work.measure(&real, &[], &names, stop, each, kind);
+    // As in `measure_all`: a file with several names turned up late.
+    if names.guessed() {
+        (bytes, ..) = work.measure(&real, &[], &Names::exact(), stop, &|_| {}, kind);
+    }
+    (!stop.load(Relaxed)).then_some((FileSet { folder: set.folder, ..real }, bytes, count))
+}
+
 /// Deletes what all sets take. What stays is the reason in the outcome.
 pub(super) fn clean(sets: &[FileSet], progress: &Progress) -> Outcome {
     Work::new(&places::now(), context::is_elevated(), now()).clean(sets, progress)
+}
+
+/// The same for sets of a worktree. `linked` knows the files with several names. `to_the_end`: whoever cancels has to wait.
+pub(super) fn clean_proven(sets: &[FileSet], linked: &Linked, to_the_end: bool, progress: &Progress) -> Outcome {
+    let places = places::now();
+    let work = Work { linked: Some(linked), to_the_end, ..Work::new(&places, context::is_elevated(), now()) };
+    work.clean(sets, progress)
+}
+
+/// Would everything that is left in this folder go with the set, and has nobody opened anything in it?
+pub(crate) fn all_goes(set: &FileSet, linked: &Linked) -> bool {
+    let places = places::now();
+    let work = Work { linked: Some(linked), ..Work::new(&places, context::is_elevated(), now()) };
+    let Ok(Some((_, real))) = work.open(set) else { return false };
+    let (untimed, all) = (untimed(&real), AtomicBool::new(!is_held(&real.folder)));
+    files::walk(&real.folder, &|entry: &Entry| {
+        let is_plain_folder = entry.is_folder && !entry.is_link && !entry.is_cloud;
+        let goes = is_plain_folder || work.judge(&real, &untimed, entry).fits(entry, work.now);
+        if goes && !is_held(&entry.folder.join(entry.name)) {
+            return Go::Into;
+        }
+        all.store(false, Relaxed);
+        Go::Stop
+    });
+    all.into_inner()
+}
+
+/// Deletes one file or folder a person has chosen by hand, with all that is in it.
+pub(super) fn clean_chosen(path: &Path, way: Way, progress: &Progress) -> Outcome {
+    Work::new(&places::now(), context::is_elevated(), now()).clean_chosen(path, way, progress)
 }
 
 /// From here ages are counted. For tests it is a month later: the system notes when a file was created, and nobody can
 /// change that, so there are no old files to test with. One that has to be young gets a date after this one.
 pub(crate) fn now() -> i64 {
     crate::journal::now() + if cfg!(test) { 30 * 24 * 60 * 60 } else { 0 }
+}
+
+/// So many of these bytes still take up room.
+fn in_bin(way: Way, bytes: u64) -> u64 {
+    if way == Way::Bin { bytes } else { 0 }
 }
 
 /// What does not change while a finding is measured or deleted.
@@ -51,11 +130,24 @@ struct Work<'a> {
     /// The recycle bin only takes paths. With administrator rights that is only safe where nobody else can exchange a
     /// folder on the way. The answers of [`Work::closed`], asked for only with these rights.
     closed: RwLock<HashMap<PathBuf, (bool, bool)>>,
+    /// The answers of [`Work::in_copy`]
+    copies: RwLock<HashMap<PathBuf, bool>>,
+    /// See [`Linked`], only for worktrees
+    linked: Option<&'a Linked>,
+    /// Cancelling does not stop it.
+    to_the_end: bool,
 }
 
 impl<'a> Work<'a> {
     fn new(places: &'a Places, elevated: bool, now: i64) -> Self {
-        Self { places, elevated, now, closed: RwLock::default() }
+        let (closed, copies) = Default::default();
+        Self { places, elevated, now, closed, copies, linked: None, to_the_end: false }
+    }
+
+    /// The set to ask about this entry: `untimed` when it only looks new because another name of the file went.
+    fn judge<'s>(&self, set: &'s FileSet, untimed: &'s FileSet, entry: &Entry) -> &'s FileSet {
+        let is_new = || set.built.as_ref().is_some_and(|built| entry.touched() > built.newest);
+        if self.linked.is_some_and(|linked| is_new() && linked.has(entry)) { untimed } else { set }
     }
 
     /// Does this file go with this set? The one question for measuring and for deleting. `set` comes from
@@ -91,6 +183,24 @@ impl<'a> Work<'a> {
         answer
     }
 
+    /// Tools put working copies of Git among the temporary files, and age says nothing about whether somebody still needs
+    /// what is in there. A finished worktree is a finding of its own, and so are build folders. What a person has chosen
+    /// by hand goes: only `places` gives a set from a temp folder an age.
+    fn spares_copies(&self, set: &FileSet) -> bool {
+        set.built.is_none() && set.older_than_days.is_some() && self.places.meets_temp(set)
+    }
+
+    /// Lies this folder in a working copy, below `top`? Every folder is asked about once.
+    fn in_copy(&self, top: &Path, folder: &Path) -> bool {
+        if let Some(known) = self.copies.read().unwrap_or_else(|e| e.into_inner()).get(folder) {
+            return *known;
+        }
+        let answer =
+            (folder != top && folder.parent().is_some_and(|above| self.in_copy(top, above))) || is_copy(folder);
+        self.copies.write().unwrap_or_else(|e| e.into_inner()).insert(folder.to_path_buf(), answer);
+        answer
+    }
+
     fn measure_all(&self, sets: Vec<FileSet>, stop: &AtomicBool) -> Measured {
         let names = Names::default();
         let found = self.measure_each(sets.clone(), &names, stop);
@@ -103,7 +213,7 @@ impl<'a> Work<'a> {
         let mut before: Vec<FileSet> = Vec::new();
         for set in sets {
             let Ok(Some((_, real))) = self.open(&set) else { continue };
-            let (bytes, count) = self.measure(&real, &before, names, stop);
+            let ([bytes, ..], count, locks) = self.measure(&real, &before, names, stop, &|_| {}, &|_| 0);
             if stop.load(Relaxed) {
                 return Measured::default();
             }
@@ -113,6 +223,7 @@ impl<'a> Work<'a> {
             all.parts.push(Part::new(set.name(), bytes));
             all.bytes += bytes;
             all.count += count;
+            all.locks.extend(locks);
             all.sets.push(FileSet { folder: set.folder, ..real.clone() });
             before.push(real);
         }
@@ -121,24 +232,48 @@ impl<'a> Work<'a> {
 
     /// Bytes and number of the files `set` takes and none of `before` does, in one walk. Large folders are read by
     /// several threads. All sets come from [`Work::open`]. With `stop` it ends early, and the numbers mean nothing.
-    fn measure(&self, set: &FileSet, before: &[FileSet], names: &Names, stop: &AtomicBool) -> (u64, u64) {
+    /// On the way the locks of all programs show whose data lies below, and `each` sees every entry. `kind` says where the
+    /// bytes of a file count.
+    fn measure(
+        &self,
+        set: &FileSet,
+        before: &[FileSet],
+        names: &Names,
+        stop: &AtomicBool,
+        each: &(dyn Fn(&Entry) + Sync),
+        kind: &(dyn Fn(&Entry) -> usize + Sync),
+    ) -> ([u64; KINDS], u64, Vec<PathBuf>) {
         // Almost always empty, so nothing is asked for every file.
         let before: Vec<_> =
             before.iter().filter(|b| b.folder.starts_with(&set.folder) || set.folder.starts_with(&b.folder)).collect();
-        let (bytes, count) = (AtomicU64::new(0), AtomicU64::new(0));
+        let (bytes, count): ([AtomicU64; KINDS], _) = (Default::default(), AtomicU64::new(0));
+        let locks = Mutex::new(Vec::new());
+        // In a temp folder lie the leftovers of many programs, and one that runs must not hold up all of them.
+        let is_temp = self.places.temp_root(&set.folder);
+        let spares = self.spares_copies(set);
+        if spares && is_copy(&set.folder) {
+            return Default::default();
+        }
         files::walk(&set.folder, &|entry: &Entry| {
             if stop.load(Relaxed) {
                 return Go::Stop;
+            }
+            each(entry);
+            if spares && entry.is_folder && is_copy(&entry.folder.join(entry.name)) {
+                return Go::Over;
             }
             if self.takes(set, entry)
                 && !before.iter().any(|b| entry.folder.starts_with(&b.folder) && self.takes(b, entry))
             {
                 count.fetch_add(1, Relaxed);
-                bytes.fetch_add(names.freed(entry), Relaxed);
+                bytes[kind(entry)].fetch_add(names.freed(entry), Relaxed);
+            }
+            if !is_temp && entry.name == STATE {
+                lock(&locks).push(entry.folder.join(LOCK));
             }
             if entry.is_folder && !set.deep { Go::Over } else { Go::Into }
         });
-        (bytes.into_inner(), count.into_inner())
+        (bytes.map(AtomicU64::into_inner), count.into_inner(), locks.into_inner().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Opens the folder of a set and asks `places` twice: about the folder as it was named and about the place where the
@@ -154,10 +289,7 @@ impl<'a> Work<'a> {
         // A link somewhere on the way. With administrator rights that is never allowed: whoever placed it may not have
         // any.
         if self.elevated && !places::same(&set.folder, place.real()) {
-            return Err(t(
-                "Der Weg zum Ordner führt über eine Verknüpfung",
-                "The way to the folder leads through a link",
-            ));
+            return Err(through_a_link());
         }
         let real = self.places.guard(FileSet { folder: place.real().to_path_buf(), ..set }).ok_or_else(refused)?;
         Ok(Some((place, real)))
@@ -166,58 +298,160 @@ impl<'a> Work<'a> {
     fn clean(&self, sets: &[FileSet], progress: &Progress) -> Outcome {
         let mut total = Outcome::default();
         let (mut skipped, mut why) = (Vec::new(), Vec::new());
+        let never = AtomicBool::new(false);
+        let stop = if self.to_the_end { &never } else { progress.flag() };
         for set in sets {
-            if progress.cancelled() {
+            if stop.load(Relaxed) {
                 break;
             }
             match self.open(set) {
+                Ok(Some((_, real))) if real.leftover && holds_program(&real.folder) => {
+                    why.push(t("Dort liegt wieder ein Programm", "There is a program in it again"));
+                }
                 Ok(Some((place, real))) => {
-                    let (gone, all_reached) = self.remove(place, &real, progress);
+                    let (gone, all_reached) = self.remove(place, &real, None, progress, stop);
                     total.bytes += gone.bytes;
+                    total.in_bin += in_bin(set.way, gone.bytes);
                     total.count += gone.files;
                     skipped.extend(gone.skipped);
                     if !all_reached {
-                        why.push(t(
-                            "Mit Adminrechten geht das nicht in den Papierkorb, bitte ohne Adminrechte starten",
-                            "With administrator rights this cannot go into the recycle bin, please start without them",
-                        ));
+                        why.push(not_as_admin());
                     }
                 }
                 Ok(None) => {}
                 Err(reason) => why.push(reason),
             }
         }
-        if progress.cancelled() {
+        if stop.load(Relaxed) {
             why = vec![t("Abgebrochen", "Cancelled")];
         } else {
             why.extend(reasons(&skipped));
             why.dedup();
         }
-        let list = |pick: fn(&Text) -> &str| why.iter().map(pick).collect::<Vec<_>>().join("; ");
-        total.open = (!why.is_empty()).then(|| t(&list(|why| &why.de), &list(|why| &why.en)));
+        total.open = joined(&why);
         total
     }
 
+    /// The same for what a person has chosen by hand. It takes the way of everything else here: `places` is asked about
+    /// the path and about the place where it really is, and what goes is decided right before. A folder goes with all in
+    /// it, a file or a link out of the folder it is in.
+    fn clean_chosen(&self, path: &Path, way: Way, progress: &Progress) -> Outcome {
+        let about = match fs::symlink_metadata(path) {
+            Ok(about) => about,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Outcome::default(),
+            Err(e) => return Outcome::stuck(super::failed(&e)),
+        };
+        if let Err(why) = self.places.may_choose(path) {
+            return Outcome::stuck(why);
+        }
+        let (folder, name) = match (path.parent(), path.file_name()) {
+            (Some(folder), Some(name)) if !about.is_dir() => (folder, Some(name)),
+            _ => (path, None),
+        };
+        let place = match Place::open_if(folder, &|_| true) {
+            Ok(place) => place,
+            Err(_) if name.is_some() && is_top(folder) => return self.clean_on_top(path, &about, way),
+            Err(_) => return Outcome::stuck(t("Der Ordner lässt sich nicht öffnen", "The folder cannot be opened")),
+        };
+        let real = name.map_or_else(|| place.real().to_path_buf(), |name| place.real().join(name));
+        if self.elevated && !places::same(path, &real) {
+            return Outcome::stuck(through_a_link());
+        }
+        if let Err(why) = self.places.may_choose(&real) {
+            return Outcome::stuck(why);
+        }
+        let set = FileSet { whole: true, ..FileSet::all(place.real().to_path_buf(), way) };
+        let place = if name.is_some() { place.flat() } else { place };
+        let (gone, all_reached) = self.remove(place, &set, name, progress, progress.flag());
+        let stays = fs::symlink_metadata(path).is_ok();
+        let mut why = Vec::new();
+        if progress.cancelled() {
+            why.extend(stays.then(|| t("Abgebrochen", "Cancelled")));
+        } else {
+            why.extend((!all_reached).then(not_as_admin));
+            why.extend(reasons(&gone.skipped));
+            if why.is_empty() && stays {
+                why.push(t(
+                    "Darin bleibt, was hier nie gelöscht wird, etwa Kennwörter, Schlüssel oder Dateien einer Cloud",
+                    "What is never deleted here stays in it, such as passwords, keys or files of a cloud",
+                ));
+            }
+        }
+        // An empty folder counts too, otherwise nobody would hear that it is gone.
+        let count = (gone.files + gone.links).max(u64::from(!stays));
+        Outcome { bytes: gone.bytes, in_bin: in_bin(way, gone.bytes), count, open: joined(&why), backup: None }
+    }
+
+    /// A file right at the top of a drive. `files` holds the folder open while it deletes and never does that with a
+    /// whole drive. Here there is no folder on the way that somebody could exchange, so the path is enough. The recycle
+    /// bin takes files only by way of `files`.
+    fn clean_on_top(&self, path: &Path, about: &fs::Metadata, way: Way) -> Outcome {
+        if way == Way::Bin {
+            return Outcome::stuck(t(
+                "Was direkt auf dem Laufwerk liegt, geht hier nicht in den Papierkorb, nur endgültig weg",
+                "What lies right on the drive cannot go into the recycle bin here, only for good",
+            ));
+        }
+        // Unless it is mounted in a folder
+        let swapped = |folder: &Path| {
+            let real = fs::canonicalize(folder);
+            real.is_ok_and(|real| places::same(folder, &real))
+                && folder.parent().is_none_or(|above| self.closed(above).1)
+        };
+        if self.elevated && !path.parent().is_some_and(swapped) {
+            return Outcome::stuck(through_a_link());
+        }
+        match fs::remove_file(path) {
+            Ok(()) => {
+                Outcome { bytes: if about.is_symlink() { 0 } else { about.len() }, count: 1, ..Outcome::default() }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Outcome::default(),
+            Err(e) => Outcome::stuck(super::failed(&e)),
+        }
+    }
+
     /// Deletes through the open folder. Every file is looked at again right before it goes. `set` comes from
-    /// [`Work::open`]. `false` when files had to stay because of [`Work::reaches`].
-    fn remove(&self, place: Place, set: &FileSet, progress: &Progress) -> (Gone, bool) {
+    /// [`Work::open`]. With `only` nothing but the entry of exactly this name. `false` when files had to stay because of
+    /// [`Work::reaches`].
+    fn remove(
+        &self,
+        place: Place,
+        set: &FileSet,
+        only: Option<&OsStr>,
+        progress: &Progress,
+        stop: &AtomicBool,
+    ) -> (Gone, bool) {
         let way = match set.way {
             Way::Bin => files::Way::Bin,
             Way::ForGood => files::Way::ForGood,
         };
         let empty_folders = set.whole || (set.only.is_empty() && set.keep.is_empty());
         // Asked before anything in it changes
-        let itself = set.whole && set.rested(touched(&set.folder), self.now);
+        let itself = set.whole && only.is_none() && set.rested(touched(&set.folder), self.now);
         let all_reached = AtomicBool::new(true);
+        let spares = self.spares_copies(set);
+        let untimed = untimed(set);
 
         let which = |entry: &Entry| {
+            if spares
+                && (self.in_copy(&set.folder, entry.folder)
+                    || (entry.is_folder && self.in_copy(&set.folder, &entry.folder.join(entry.name))))
+            {
+                return false;
+            }
+            if only.is_some_and(|name| name != entry.name) {
+                return false;
+            }
             if entry.is_link {
-                return set.whole && set.fits(entry, self.now);
+                return set.whole && self.judge(set, &untimed, entry).fits(entry, self.now);
             }
             if entry.is_folder {
-                return empty_folders && !entry.is_cloud && set.rested(entry.touched(), self.now);
+                return empty_folders
+                    && !entry.is_cloud
+                    && set.rested(entry.touched(), self.now)
+                    && !set.spares(&entry.folder.join(entry.name), None);
             }
-            if !set.accepts(entry, self.now) {
+            if !self.judge(set, &untimed, entry).accepts(entry, self.now) {
                 return false;
             }
             if !self.reaches(set, entry.folder) {
@@ -230,13 +464,78 @@ impl<'a> Work<'a> {
             true
         };
         let place = if set.deep { place } else { place.flat() };
-        let gone = files::remove(&place, &which, way, progress.flag());
-        if itself && !progress.cancelled() {
+        let gone = files::remove(&place, &which, way, stop);
+        if itself && !stop.load(Relaxed) {
             // Only works when it is empty, and that is all we want.
             let _ = place.remove_empty();
         }
         (gone, all_reached.into_inner())
     }
+}
+
+/// A working copy of Git, or a worktree of one
+fn is_copy(folder: &Path) -> bool {
+    fs::symlink_metadata(folder.join(".git")).is_ok()
+}
+
+/// Several reasons as one sentence. `None` when there is none.
+fn joined(why: &[Text]) -> Option<Text> {
+    let list = |pick: fn(&Text) -> &str| why.iter().map(pick).collect::<Vec<_>>().join("; ");
+    (!why.is_empty()).then(|| t(&list(|why| &why.de), &list(|why| &why.en)))
+}
+
+fn not_as_admin() -> Text {
+    t(
+        "Mit Adminrechten geht das nicht in den Papierkorb, bitte ohne Adminrechte starten",
+        "With administrator rights this cannot go into the recycle bin, please start without them",
+    )
+}
+
+fn through_a_link() -> Text {
+    t("Der Weg zum Ordner führt über eine Verknüpfung", "The way to the folder leads through a link")
+}
+
+/// Is this the top of a drive, or of one that is mounted there?
+fn is_top(folder: &Path) -> bool {
+    let Some(above) = folder.parent() else { return true };
+    #[cfg(unix)]
+    {
+        let drive = |path: &Path| fs::metadata(path).map(|about| std::os::unix::fs::MetadataExt::dev(&about)).ok();
+        drive(folder) != drive(above)
+    }
+    #[cfg(windows)]
+    {
+        let _ = above;
+        false
+    }
+}
+
+/// The files with several names in a worktree, as they were when it was checked. When one name goes, the system says the
+/// file was touched, and the others would look like something that came later. Cargo gives most of its files two names,
+/// uv shares its files among all projects.
+#[derive(Default)]
+pub(crate) struct Linked(Mutex<HashMap<(u64, u64), (i64, u64)>>);
+
+impl Linked {
+    pub fn note(&self, entry: &Entry) {
+        // On Linux the listing says already that it has only this name.
+        let about = entry.file().and_then(|_| names_of(&entry.folder.join(entry.name)));
+        if let Some(OneFile { file, names: 2.., changed, bytes }) = about {
+            lock(&self.0).insert(file, (changed, bytes));
+        }
+    }
+
+    /// Is this one of them, with the same content?
+    fn has(&self, entry: &Entry) -> bool {
+        let about = names_of(&entry.folder.join(entry.name));
+        about.is_some_and(|about| lock(&self.0).get(&about.file) == Some(&(about.changed, about.bytes)))
+    }
+}
+
+/// The same set for files of any age
+fn untimed(set: &FileSet) -> FileSet {
+    let built = set.built.clone().map(|built| Built { newest: i64::MAX, ..built });
+    FileSet { built, ..set.clone() }
 }
 
 /// Keeps count of files with several names (hard links). Their bytes are free once the last name is gone, and some names
@@ -283,7 +582,7 @@ impl Names {
             self.skipped.store(true, Relaxed);
             return if self.seen.first(entry) { entry.bytes } else { 0 };
         }
-        let Some((file, names)) = names_of(&entry.folder.join(entry.name)).filter(|(_, names)| *names > 1) else {
+        let Some(OneFile { file, names: names @ 2.., .. }) = names_of(&entry.folder.join(entry.name)) else {
             return entry.bytes;
         };
         if small {
@@ -296,12 +595,21 @@ impl Names {
     }
 }
 
-/// Drive and number of a file, and how many names it has. `None` when the drive does not say: those with FAT know no
-/// second names.
+/// What all names of a file have in common.
+struct OneFile {
+    /// Drive and number
+    file: (u64, u64),
+    names: u64,
+    /// When the content changed, as exactly as the system knows it
+    changed: i64,
+    bytes: u64,
+}
+
+/// `None` when the drive does not say: those with FAT know no second names.
 ///
 /// A listing does not have this on Windows. Asking by name takes a few microseconds, opening the file ten times that.
 #[cfg(windows)]
-fn names_of(path: &Path) -> Option<((u64, u64), u64)> {
+fn names_of(path: &Path) -> Option<OneFile> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
     use windows::Wdk::Storage::FileSystem::{FILE_STAT_INFORMATION, FileStatInformation, NtQueryInformationByName};
@@ -326,14 +634,17 @@ fn names_of(path: &Path) -> Option<((u64, u64), u64)> {
     .ok()
     .ok()?;
     // Two files on two drives may have the same number, the letter tells them apart.
-    Some(((text.first().copied().unwrap_or_default().into(), about.FileId as u64), about.NumberOfLinks.into()))
+    let file = (text.first().copied().unwrap_or_default().into(), about.FileId as u64);
+    let (changed, bytes) = (about.LastWriteTime, about.EndOfFile as u64);
+    Some(OneFile { file, names: about.NumberOfLinks.into(), changed, bytes })
 }
 
 #[cfg(unix)]
-fn names_of(path: &Path) -> Option<((u64, u64), u64)> {
+fn names_of(path: &Path) -> Option<OneFile> {
     use std::os::unix::fs::MetadataExt;
     let about = fs::symlink_metadata(path).ok()?;
-    Some(((about.dev(), about.ino()), about.nlink()))
+    let changed = about.mtime().saturating_mul(1_000_000_000).saturating_add(about.mtime_nsec());
+    Some(OneFile { file: (about.dev(), about.ino()), names: about.nlink(), changed, bytes: about.len() })
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -406,6 +717,24 @@ pub(crate) fn may_delete_in(folder: &Path) -> bool {
     }
 }
 
+/// Does somebody work in this folder? Windows keeps the current folder of every program open and lets nobody delete it,
+/// so asking for that is enough, and it also shows programs with more rights than ours.
+#[cfg(windows)]
+pub(crate) fn is_held(folder: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    use windows::Win32::Storage::FileSystem::{DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
+    let mut options = fs::OpenOptions::new();
+    options.access_mode(DELETE.0).custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0);
+    options.open(folder).is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32))
+}
+
+/// Linux lets everybody delete it. `dev::running` knows who works where.
+#[cfg(unix)]
+pub(crate) fn is_held(_: &Path) -> bool {
+    false
+}
+
 /// May this process delete in this folder? Windows and Linux are asked, nothing is changed.
 #[cfg(unix)]
 pub(crate) fn may_delete_in(folder: &Path) -> bool {
@@ -458,6 +787,48 @@ mod tests {
         #[cfg(unix)]
         options.read(true);
         options.open(path).unwrap().set_modified(new).unwrap();
+    }
+
+    /// Chosen by hand: read-only files go, of a link only the link, and with administrator rights nothing by way of one.
+    #[test]
+    fn of_a_chosen_link_only_the_link_goes() {
+        let (dir, root) = tree();
+        let other = root.with_file_name("other");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("precious"), b"1").unwrap();
+        point_at(&root.join("sub").join("link"), &other);
+        point_at(&root.join("link"), &other);
+        let mut rights = fs::metadata(root.join("sub/c.log")).unwrap().permissions();
+        rights.set_readonly(true);
+        fs::set_permissions(root.join("sub/c.log"), rights).unwrap();
+        let places = Places::of(Asked::default());
+        let choose = |path: &Path, elevated| {
+            Work::new(&places, elevated, now()).clean_chosen(path, Way::ForGood, &Progress::new())
+        };
+        assert!(choose(&root.join("link").join("precious"), true).open.is_some());
+        assert!(other.join("precious").exists());
+        for (name, bytes, count) in [("link", 0, 1), ("sub", 120, 3), ("a.log", 10, 1), ("gone", 0, 0)] {
+            let outcome = choose(&root.join(name), false);
+            assert_eq!((outcome.bytes, outcome.count, outcome.open), (bytes, count, None), "{name}");
+            assert!(fs::symlink_metadata(root.join(name)).is_err(), "{name}");
+        }
+        assert!(other.join("precious").exists() && root.join("b.txt").exists());
+        let cancelled = Progress::new();
+        cancelled.cancel();
+        let work = Work::new(&places, false, now());
+        assert!(work.clean_chosen(&root.join("b.txt"), Way::ForGood, &cancelled).open.is_some());
+
+        // Right at the top of a drive there is no folder to hold open. The same call works anywhere.
+        let file = root.join("b.txt");
+        let mut rights = fs::metadata(&file).unwrap().permissions();
+        rights.set_readonly(true);
+        fs::set_permissions(&file, rights).unwrap();
+        let about = fs::symlink_metadata(&file).unwrap();
+        assert!(work.clean_on_top(&file, &about, Way::Bin).open.is_some() && file.exists());
+        let gone = work.clean_on_top(&file, &about, Way::ForGood);
+        assert_eq!((gone.bytes, gone.count, gone.open), (20, 1, None));
+        assert!(is_top(Path::new(if cfg!(windows) { "C:\\" } else { "/" })) && !is_top(&root));
+        drop(dir);
     }
 
     fn measure_in(places: &Places, elevated: bool, sets: Vec<FileSet>) -> Measured {
@@ -573,6 +944,30 @@ mod tests {
         assert!(!root.join("empty").exists() && !root.join("sub").join("deep").exists(), "old and empty");
     }
 
+    /// However old: nobody can tell whether something in it has no commit yet.
+    #[test]
+    fn working_copies_in_temp_folders_stay() {
+        let (_dir, root) = tree();
+        for (name, text) in [("sub/.git", "gitdir: x"), ("main/.git/HEAD", "x"), ("main/a/b.txt", "x")] {
+            fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            fs::write(root.join(name), text).unwrap();
+        }
+        fs::create_dir_all(root.join("main/a/empty")).unwrap();
+        let sets = [FileSet { whole: true, ..all(&root) }];
+        let places = Places::of(Asked { temp: vec![root.clone()], ..Asked::default() });
+        assert_eq!(measure_in(&places, false, sets.to_vec()).count, 2);
+        let gone = clean_in(&places, false, &sets, &Progress::new());
+        assert_eq!((gone.count, gone.open), (2, None));
+        assert!(root.join("sub/deep/d.txt").is_file() && root.join("main/.git/HEAD").is_file());
+        assert!(root.join("main/a/empty").is_dir() && !root.join("a.log").exists() && !root.join("empty").exists());
+        // A rule may also name the copy itself. Anywhere else such a folder is what the rule says it is.
+        assert_eq!(measure_in(&places, false, vec![all(&root.join("main"))]).count, 0);
+        assert_eq!(measure_in(&Places::default(), false, vec![all(&root.join("main"))]).count, 2);
+        // And whoever chooses it by hand means it.
+        let chosen = Work::new(&places, false, now()).clean_chosen(&root.join("main"), Way::ForGood, &Progress::new());
+        assert!(chosen.open.is_none() && !root.join("main").exists());
+    }
+
     #[test]
     fn what_was_unpacked_just_now_is_young_whatever_its_date_says() {
         let (_dir, root) = tree();
@@ -661,8 +1056,20 @@ mod tests {
         let places = Places::default();
         assert_eq!(measure_in(&places, elevated, vec![set.clone()]).count, 1);
         let gone = clean_in(&places, elevated, &[set], &Progress::new());
-        assert_eq!((gone.count, gone.bytes, gone.open), (1, 5, None));
+        assert_eq!((gone.count, gone.bytes, gone.in_bin, gone.open), (1, 5, 5, None));
         assert!(!root.join("a.log").exists());
+
+        // The same by hand: a folder with all in it, and a single file.
+        for name in ["go/deep/b", "go/c", "one"] {
+            fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+            fs::write(root.join(name), b"123").unwrap();
+        }
+        let work = Work::new(&places, elevated, now());
+        for (name, count) in [("go", 2), ("one", 1)] {
+            let gone = work.clean_chosen(&root.join(name), Way::Bin, &Progress::new());
+            assert_eq!((gone.count, gone.open), (count, None), "{name}");
+            assert!(!root.join(name).exists(), "{name}");
+        }
     }
 
     #[test]
@@ -846,6 +1253,21 @@ mod tests {
     }
 
     #[test]
+    fn measuring_finds_the_locks_of_programs_further_down() {
+        let (_dir, root) = tree();
+        fs::write(root.join("sub").join(STATE), "{}").unwrap();
+        let measured = |set: FileSet, temp: Vec<PathBuf>| {
+            let places = Places::of(Asked { temp, ..Asked::default() });
+            Work::new(&places, false, now()).measure_all(vec![set], &AtomicBool::new(false)).locks
+        };
+        assert_eq!(measured(all(&root), vec![]), [root.join("sub").join(LOCK)]);
+        let logs = FileSet { only: vec!["*.log".into()], ..all(&root) };
+        assert_eq!(measured(logs.clone(), vec![]).len(), 1);
+        assert!(measured(FileSet { deep: false, ..logs }, vec![]).is_empty(), "it does not get there");
+        assert!(measured(all(&root), vec![root.clone()]).is_empty(), "a temp folder belongs to everybody");
+    }
+
+    #[test]
     fn cancelling_the_search_stops_measuring() {
         const FILES: u64 = 3000;
         let dir = tempfile::tempdir().unwrap();
@@ -860,7 +1282,7 @@ mod tests {
             let (names, progress, cx) = (Names::default(), Progress::new(), Context::default());
             cx.watch(&progress);
             let count = std::thread::scope(|scope| {
-                let measuring = scope.spawn(|| work.measure(&set, &[], &names, &cx.stop()).1);
+                let measuring = scope.spawn(|| work.measure(&set, &[], &names, &cx.stop(), &|_| {}, &|_| 0).1);
                 while names.small.load(Relaxed) == 0 && !measuring.is_finished() {
                     std::hint::spin_loop();
                 }

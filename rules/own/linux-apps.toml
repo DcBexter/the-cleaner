@@ -4,7 +4,7 @@
 
 [[rule]]
 id = "linux-thumbnails"
-title = "Miniaturansichten"
+title = ["Miniaturansichten", "Thumbnails"]
 area = "programs"
 risk = "safe"
 what = ["Vorschaubilder des Dateimanagers", "Preview images of the file manager"]
@@ -14,7 +14,7 @@ source = "https://specifications.freedesktop.org/thumbnail/latest/directory.html
 
 [[rule]]
 id = "linux-mesa-shader-cache"
-title = "Mesa-Shader-Cache"
+title = ["Mesa-Shader-Cache", "Mesa shader cache"]
 area = "programs"
 risk = "safe"
 what = ["Vorab übersetzte Grafik-Shader für Mesa-Treiber", "Pre-compiled graphics shaders for Mesa drivers"]
@@ -25,7 +25,7 @@ source = "https://docs.mesa3d.org/envvars.html"
 
 [[rule]]
 id = "linux-nvidia-gl-cache"
-title = "NVIDIA-Shader-Cache"
+title = ["NVIDIA-Shader-Cache", "NVIDIA shader cache"]
 area = "programs"
 risk = "safe"
 what = ["Vorab übersetzte Grafik-Shader für NVIDIA-Treiber", "Pre-compiled graphics shaders for NVIDIA drivers"]
@@ -35,17 +35,19 @@ source = "https://download.nvidia.com/XFree86/Linux-x86_64/550.54.14/README/open
 
 [[rule]]
 id = "linux-flatpak-caches"
-title = "Flatpak-Caches"
+title = ["Flatpak-Caches", "Flatpak caches"]
 area = "programs"
-risk = "safe"
-what = ["Zwischenspeicher aller Flatpak-Programme", "Temporary files of all Flatpak apps"]
-after = ["Die Programme legen sie beim Start neu an.", "The apps make them again when they start."]
+risk = "costs"
+what = ["Zwischenspeicher aller Flatpak-Programme", "Caches of all Flatpak apps"]
+after = ["Die Programme legen sie neu an. Manches müssen sie erst wieder laden.", "The apps make them again. Some of it has to be downloaded first."]
 linux = ["~/.var/app/*/cache"]
+# Eigenes, das nicht wiederkommt, siehe linux-xdg-cache in generic.toml / own things that do not come back
+keep = ["JetBrains", "Google", "rclone", "vim", "nvim", "emacs", "zsh", "cliphist"]
 source = "https://docs.flatpak.org/en/latest/conventions.html"
 
 [[rule]]
 id = "linux-trash"
-title = "Papierkorb"
+title = ["Papierkorb", "Recycle bin"]
 area = "traces"
 risk = "costs"
 what = ["Dateien, die im Dateimanager gelöscht wurden", "Files you deleted in the file manager"]
@@ -55,7 +57,7 @@ source = "https://specifications.freedesktop.org/trash-spec/latest/"
 
 [[rule]]
 id = "linux-xsession-errors"
-title = "Sitzungs-Fehlerprotokoll"
+title = ["Sitzungs-Fehlerprotokoll", "Error log of the session"]
 area = "traces"
 risk = "safe"
 what = ["Fehlermeldungen der grafischen Sitzung", "Error messages of the graphical session"]
@@ -65,7 +67,7 @@ source = "https://lists.debian.org/debian-user/2020/10/msg00907.html"
 
 [[rule]]
 id = "linux-recently-used"
-title = "Zuletzt geöffnete Dateien"
+title = ["Zuletzt geöffnete Dateien", "Recently opened files"]
 area = "traces"
 risk = "safe"
 what = ["Liste der zuletzt geöffneten Dateien im Dateimanager", "List of recently opened files in the file manager"]
@@ -75,7 +77,7 @@ source = "https://www.freedesktop.org/specifications/desktop-bookmark-spec/"
 
 [[rule]]
 id = "linux-kde-kio-cache"
-title = "KDE-Webcache"
+title = ["KDE-Webcache", "KDE web cache"]
 area = "programs"
 risk = "safe"
 what = ["Zwischenspeicher von Webseiten in KDE-Programmen", "Cache of web pages in KDE programs"]
@@ -85,7 +87,7 @@ source = "https://docs.kde.org/stable5/en/konqueror/konqueror/faq.html"
 
 [[rule]]
 id = "linux-steam-shadercache"
-title = "Steam-Shader-Cache"
+title = ["Steam-Shader-Cache", "Steam shader cache"]
 area = "programs"
 risk = "costs"
 what = ["Vorab übersetzte Shader der Steam-Spiele unter Linux", "Pre-compiled shaders of Steam games on Linux"]
@@ -95,7 +97,7 @@ source = "https://steamcommunity.com/app/1203620/discussions/0/41428164602006360
 
 [[rule]]
 id = "linux-spotify-cache"
-title = "Spotify-Zwischenspeicher"
+title = ["Spotify-Zwischenspeicher", "Spotify cache"]
 area = "programs"
 risk = "costs"
 what = ["Zwischenspeicher von Spotify, auch offline gespeicherte Lieder", "Spotify cache, including songs saved for offline use"]
@@ -105,7 +107,7 @@ source = "https://community.spotify.com/t5/Desktop-Linux/Default-location-of-cac
 
 [[rule]]
 id = "linux-lutris-cache"
-title = "Lutris-Zwischenspeicher"
+title = ["Lutris-Zwischenspeicher", "Lutris cache"]
 area = "programs"
 risk = "costs"
 what = ["Installationsskripte, Downloads und Protokoll von Lutris", "Installer scripts, downloads and log of Lutris"]
@@ -115,7 +117,7 @@ source = "https://forums.lutris.net/t/rockstar-launcher-installation-doesnt-work
 
 [[rule]]
 id = "linux-bottles-temps"
-title = "Bottles: temporäre Dateien"
+title = ["Bottles: temporäre Dateien", "Bottles: temporary files"]
 area = "programs"
 risk = "costs"
 what = ["Temporäre Dateien von Bottles beim Einrichten", "Temporary files of Bottles during setup"]
@@ -124,18 +126,8 @@ linux = ["~/.local/share/bottles/temps"]
 source = "https://docs.usebottles.com/flatpak/migrate-bottles-to-flatpak"
 
 [[rule]]
-id = "linux-thunderbird-cache"
-title = "Thunderbird-Cache"
-area = "programs"
-risk = "safe"
-what = ["Zwischenspeicher von Thunderbird", "Cache of Thunderbird"]
-after = ["Thunderbird baut ihn beim nächsten Start neu auf.", "Thunderbird rebuilds it at the next start."]
-linux = ["~/.cache/thunderbird"]
-source = "https://sources.debian.org/src/bleachbit/5.0.2-1/cleaners/thunderbird.xml"
-
-[[rule]]
 id = "linux-baloo-index"
-title = "KDE-Suchindex (Baloo)"
+title = ["KDE-Suchindex (Baloo)", "KDE search index (Baloo)"]
 area = "programs"
 risk = "costs"
 what = ["Suchindex der Dateisuche in KDE", "Search index of the file search in KDE"]

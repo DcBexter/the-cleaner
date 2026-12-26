@@ -121,12 +121,11 @@ fn goes_unread(change: &Change) -> bool {
 
 /// The change under the condition that everything is still as it is now, and that all of `missing` are still missing. An
 /// error when it is not allowed anyway.
-#[allow(dead_code, reason = "the areas orphans and background make their changes with it")]
 pub(crate) fn if_still(change: Change, missing: impl IntoIterator<Item = PathBuf>) -> Result<Change, Text> {
     if_still_with(change, missing, Vec::new())
 }
 
-/// The same, and these other keys must be as they are now too, or gone.
+/// The same, and these other keys or files must be as they are now too, or gone.
 pub(crate) fn if_still_with(
     change: Change,
     missing: impl IntoIterator<Item = PathBuf>,
@@ -145,8 +144,14 @@ pub(crate) fn if_still_with(
     })
 }
 
-/// A key with everything below it as a fingerprint, `None` when it is not there.
+/// A key with everything below it, or the text of a file, as a fingerprint. `None` when it is not there.
 fn key_state(key: &str) -> Result<Option<String>, Text> {
+    if Path::new(key).is_absolute() {
+        return match fs::read(key) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            bytes => bytes.map(|bytes| Some(fingerprint(&String::from_utf8_lossy(&bytes)))).map_err(|e| failed(&e)),
+        };
+    }
     let values = |tree: Vec<SavedKey>| tree.into_iter().map(|key| (key.key, key.values)).collect::<Vec<_>>();
     Ok(registry::tree(key)?.map(|tree| fingerprint(&format!("{:?}", values(tree)))))
 }
@@ -1208,7 +1213,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn registry_values_and_whole_keys_go_and_come_back() {
-        let key = format!(r"HKCU\Software\The Cleaner Test\{}", crate::journal::new_run());
+        let key = format!(r"HKCU\Software\The Cleaner Test\whole {}", crate::journal::new_run());
         let sub = format!(r"{key}\Recent\1");
         let data = RegData { kind: 3, data: vec![1, 2, 3] };
         registry::set_value(&sub, "File", &data).unwrap();

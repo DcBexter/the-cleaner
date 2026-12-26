@@ -217,8 +217,14 @@ fn split(key: &str) -> Option<Vec<String>> {
     Some(parts)
 }
 
-/// `HKU\.DEFAULT\Software\…` as `HKCU\Software\…`
-fn of_a_system_account(key: &str) -> Option<String> {
+/// Where Windows puts what an old program without rights wrote to `HKLM\Software`.
+const VIRTUAL_STORE: &str = r"HKCU\Software\Classes\VirtualStore\MACHINE\";
+
+/// `HKU\.DEFAULT\Software\…` as `HKCU\Software\…`, and so for a program in the virtual store.
+fn seen_as_user(key: &str) -> Option<String> {
+    if key.get(..VIRTUAL_STORE.len()).is_some_and(|start| start.eq_ignore_ascii_case(VIRTUAL_STORE)) {
+        return Some(format!(r"HKCU\{}", &key[VIRTUAL_STORE.len()..]));
+    }
     let mut parts = key.splitn(3, '\\');
     let hive = parts.next()?.eq_ignore_ascii_case("HKU");
     let known = SYSTEM_ACCOUNTS.contains(&parts.next()?.to_lowercase().as_str());
@@ -311,7 +317,7 @@ fn may_set(key: &str, name: &str, before: Option<&RegData>, after: &RegData) -> 
 
 fn may_delete_value(key: &str, name: &str) -> bool {
     let name = name.to_lowercase();
-    if let Some(key) = of_a_system_account(key) {
+    if let Some(key) = seen_as_user(key) {
         let ours = |parts: Vec<String>| of_a_program(&parts, false) || is_trace(&parts, Some(&name));
         return !name.is_empty() && !name.contains('\0') && split(&key).is_some_and(ours);
     }
@@ -326,7 +332,7 @@ fn may_delete_value(key: &str, name: &str) -> bool {
 }
 
 fn may_delete_key(key: &str) -> bool {
-    if let Some(key) = of_a_system_account(key) {
+    if let Some(key) = seen_as_user(key) {
         return split(&key).is_some_and(|parts| of_a_program(&parts, true) || is_trace(&parts, None));
     }
     let Some(parts) = split(key) else { return false };
@@ -619,11 +625,22 @@ mod win {
         Ok(Some(hkey))
     }
 
-    /// Opens a key level by level. `create`: makes what is missing. The bool says whether the last one is new.
-    ///
+    /// Opens a key level by level. `create`: makes what is missing. The bool says whether the last one is new. Another
+    /// program can make or delete a key above it at the same moment, then it works the next time.
+    fn reach(key: &str, access: REG_SAM_FLAGS, create: Option<Rights>) -> Result<Option<(Hkey, bool)>, Text> {
+        let mut found = walk(key, access, create);
+        for _ in 0..3 {
+            if found.is_ok() || create.is_none() {
+                break;
+            }
+            found = walk(key, access, create);
+        }
+        found
+    }
+
     /// On the way two links are followed: the classes of the user, and those of the computer that only administrators
     /// can change, such as `CurrentControlSet`. Everything else is somebody's trap or a mistake.
-    fn reach(key: &str, access: REG_SAM_FLAGS, create: Option<Rights>) -> Result<Option<(Hkey, bool)>, Text> {
+    fn walk(key: &str, access: REG_SAM_FLAGS, create: Option<Rights>) -> Result<Option<(Hkey, bool)>, Text> {
         let (root, path) = split(key)?;
         let of_computer = root != HKEY_CURRENT_USER;
         let mut here: Option<Hkey> = None;
@@ -1185,6 +1202,7 @@ mod tests {
             r"HKCU\Software\Some Viewer",
             r"HKCU\Software\Microsoft\Office\16.0\Word\File MRU",
             r"HKU\.DEFAULT\Software\Some Viewer",
+            r"HKCU\Software\Classes\VirtualStore\MACHINE\Software\WOW6432Node\Some Vendor\App\Recent",
         ] {
             assert!(allowed(&value_in(place)).is_ok(), "{place}");
         }
@@ -1216,6 +1234,9 @@ mod tests {
             r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
             r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\SharedDLLs",
             r"HKU\.DEFAULT\Environment",
+            r"HKCU\Software\Classes\VirtualStore\MACHINE\Software",
+            r"HKCU\Software\Classes\VirtualStore\MACHINE\Software\Microsoft",
+            r"HKCU\Software\Classes\VirtualStore",
             r"HKU\S-1-5-21-1-2-3-1001\Software\Some Viewer",
             "HKCU",
             "",
@@ -1369,7 +1390,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn trees_come_back_with_type_and_bytes() {
-        let branch = format!(r"HKCU\Software\The Cleaner Test\{}", crate::journal::new_run());
+        let branch = format!(r"HKCU\Software\The Cleaner Test\tree {}", crate::journal::new_run());
         let sub = format!(r"{branch}\Sub ä\Deep");
         let saved = |key: &str, values: Vec<(&str, u32, Vec<u8>)>| SavedKey {
             key: key.into(),

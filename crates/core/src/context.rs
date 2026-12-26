@@ -27,6 +27,7 @@ pub struct Context {
     listings: Mutex<HashMap<PathBuf, Cell>>,
     running: OnceLock<HashSet<String>>,
     stop: Mutex<Arc<AtomicBool>>,
+    asked: OnceLock<Vec<String>>,
 }
 
 impl Context {
@@ -50,7 +51,18 @@ impl Context {
             listings: Mutex::default(),
             running: OnceLock::from(running.iter().map(|name| plain_name(name)).collect::<HashSet<_>>()),
             stop: Mutex::default(),
+            asked: OnceLock::new(),
         }
+    }
+
+    /// The helper with administrator rights says here which findings it was asked for. Nothing else is measured then.
+    pub(crate) fn only(&self, ids: Vec<String>) {
+        let _ = self.asked.set(ids);
+    }
+
+    /// Is a finding with such an ID wanted? Asked before the work for it. Always, unless [`Context::only`] was called.
+    pub(crate) fn wants(&self, such: impl Fn(&str) -> bool) -> bool {
+        self.asked.get().is_none_or(|ids| ids.iter().any(|id| such(id)))
     }
 
     /// `scan` says here who may cancel this run.
@@ -227,6 +239,25 @@ fn ask_elevated() -> bool {
 fn ask_elevated() -> bool {
     // SAFETY: geteuid takes nothing and cannot fail.
     unsafe { libc::geteuid() == 0 }
+}
+
+/// A search needs a lot of memory for a moment, and the allocators keep it for the next one. A window that stays open
+/// gives it back.
+pub fn give_back_memory() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+        // HEAP_OPTIMIZE_RESOURCES_INFORMATION: the version is 1, and there are no flags.
+        let how = [1u32, 0];
+        // SAFETY: the structure goes along with its size, and no heap means all of them. Nothing in use is touched.
+        let _ =
+            unsafe { HeapSetInformation(None, HeapOptimizeResources, Some(how.as_ptr().cast()), size_of_val(&how)) };
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: takes a number and changes nothing that is in use.
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 #[cfg(test)]

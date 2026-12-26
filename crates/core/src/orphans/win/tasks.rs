@@ -4,18 +4,16 @@ use super::{Computer, Hit, System};
 use crate::finding::Change;
 use crate::orphans::command::missing_file;
 use crate::sweep::rights;
-use crate::sweep::tasks::Com;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use crate::sweep::tasks::connect;
 use windows::Win32::System::TaskScheduler::{
-    IExecAction, IRegisteredTask, ITaskFolder, ITaskService, TASK_ACTION_EXEC, TASK_ACTION_TYPE, TASK_ENUM_HIDDEN,
-    TASK_LOGON_INTERACTIVE_TOKEN_OR_PASSWORD, TASK_LOGON_PASSWORD, TASK_LOGON_TYPE, TaskScheduler,
+    IExecAction, IRegisteredTask, ITaskFolder, TASK_ACTION_EXEC, TASK_ACTION_TYPE, TASK_ENUM_HIDDEN,
+    TASK_LOGON_INTERACTIVE_TOKEN_OR_PASSWORD, TASK_LOGON_PASSWORD, TASK_LOGON_TYPE,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BSTR, Interface, Result};
 
 /// Without administrator rights Windows only shows the tasks this user may see. That is fine, they are just fewer.
 pub fn find(computer: &Computer) -> Vec<Hit> {
-    let _com = Com::start();
     let mut hits = Vec::new();
     let _ = tasks(&mut |task| {
         if let Ok(Some(hit)) = check(task, computer) {
@@ -26,13 +24,9 @@ pub fn find(computer: &Computer) -> Vec<Hit> {
 }
 
 fn tasks(each: &mut dyn FnMut(&IRegisteredTask)) -> Result<()> {
-    // SAFETY: COM runs on this thread. Empty values mean this computer and this user.
-    let root = unsafe {
-        let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
-        let none = VARIANT::default();
-        service.Connect(&none, &none, &none, &none)?;
-        service.GetFolder(&BSTR::from("\\"))?
-    };
+    let service = connect()?;
+    // SAFETY: `service` is connected.
+    let root = unsafe { service.GetFolder(&BSTR::from("\\")) }?;
     walk(&root, each)
 }
 
@@ -113,7 +107,6 @@ mod tests {
     /// Only reads. Every Windows has tasks, but those below \Microsoft are never asked about.
     #[test]
     fn the_tasks_of_windows_are_left_out() {
-        let _com = Com::start();
         let mut paths = Vec::new();
         // SAFETY: `task` is a task of the scheduler.
         tasks(&mut |task| paths.extend(unsafe { task.Path() }.map(|path| path.to_string()))).unwrap();

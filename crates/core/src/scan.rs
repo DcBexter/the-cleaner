@@ -2,14 +2,14 @@
 //! Nothing is counted twice: a folder belongs to one finding, and who gets it depends on the source, never on the time.
 
 use crate::browsers::Browsers;
+use crate::claims::Claims;
 use crate::context::Context;
-use crate::finding::{Area, FileSet, Finding};
+use crate::finding::{Area, Finding};
 use crate::progress::Progress;
-use crate::{browsers, dev, orphans, rules, system};
+use crate::{browsers, dev, orphans, programs, rules, system};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::thread;
 
@@ -18,7 +18,37 @@ pub type Source = fn(&Context, &(dyn Fn(Finding) + Sync));
 
 /// Who comes first gets a folder that two of them want. The rules sort this out among themselves. Before all of them come
 /// the browsers: they say at once which folders are theirs. They need the list of kept sites, so they are not here.
-const SOURCES: &[Source] = &[rules::find, system::find, orphans::find, dev::find];
+const SOURCES: &[Entry] = &[
+    Entry {
+        names: &["own:", "generic:", "winapp2:"],
+        areas: &[Area::Programs, Area::System, Area::Developer, Area::Traces],
+        find: rules::find,
+    },
+    Entry { names: &["system:"], areas: &[Area::System], find: system::find },
+    Entry { names: &["orphan:"], areas: &[Area::Orphans], find: orphans::find },
+    Entry { names: &[], areas: &[Area::Developer], find: dev::find },
+    Entry { names: &["leftover:"], areas: &[Area::Orphans], find: programs::find_leftovers },
+];
+const BROWSER: &str = "browser:";
+const BROWSERS: &[Area] = &[Area::Programs, Area::Traces];
+
+struct Entry {
+    /// What the IDs of its findings begin with, so the helper with administrator rights starts only those it needs. The
+    /// one without a name has all others.
+    names: &'static [&'static str],
+    /// The areas of its findings: when nobody wants any of them, it is not asked at all.
+    areas: &'static [Area],
+    find: Source,
+}
+
+impl Entry {
+    fn has(&self, id: &str) -> bool {
+        if self.names.is_empty() {
+            return !id.starts_with(BROWSER) && !SOURCES.iter().any(|other| !other.names.is_empty() && other.has(id));
+        }
+        self.names.iter().any(|name| id.starts_with(name))
+    }
+}
 
 /// What to search for. Also what the helper with administrator rights gets, so it finds the same again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,71 +70,9 @@ impl Wanted {
     pub fn has(&self, area: Area) -> bool {
         self.areas.is_empty() || self.areas.contains(&area)
     }
-}
 
-/// What was reported already. A folder belongs to the first finding. A folder inside of another one, either way round,
-/// counts as taken too, otherwise its size would count twice.
-#[derive(Default)]
-struct Claims {
-    ids: HashSet<String>,
-    folders: Vec<Claim>,
-    /// Folders of the browsers. Only the browser module may report them, it knows which program has to be closed.
-    browsers: Vec<Claim>,
-}
-
-#[derive(Clone)]
-struct Claim {
-    folder: PathBuf,
-    /// With everything below it
-    deep: bool,
-    /// Only files with these names, empty means all
-    only: Vec<String>,
-}
-
-impl Claim {
-    fn new(set: &FileSet) -> Self {
-        // On Windows case does not matter
-        let folder =
-            if cfg!(windows) { PathBuf::from(set.folder.to_string_lossy().to_lowercase()) } else { set.folder.clone() };
-        Self { folder, deep: set.deep, only: set.only.clone() }
-    }
-
-    /// Could the same file belong to both?
-    fn meets(&self, other: &Self) -> bool {
-        let near = self.folder == other.folder
-            || self.deep && other.folder.starts_with(&self.folder)
-            || other.deep && self.folder.starts_with(&other.folder);
-        let all = self.only.is_empty() || other.only.is_empty();
-        near && (all || self.only.iter().any(|a| other.only.iter().any(|b| !apart(a, b))))
-    }
-}
-
-/// Can no name fit both patterns? `*.log` and `*.pma` are apart, `a*` and `*b` are not.
-fn apart(a: &str, b: &str) -> bool {
-    let (a, b) = (a.to_lowercase(), b.to_lowercase());
-    let wild = ['*', '?'];
-    let (start, other) = (a.split(wild).next().unwrap_or_default(), b.split(wild).next().unwrap_or_default());
-    let (end, last) = (a.rsplit(wild).next().unwrap_or_default(), b.rsplit(wild).next().unwrap_or_default());
-    !(start.starts_with(other) || other.starts_with(start)) || !(end.ends_with(last) || last.ends_with(end))
-}
-
-impl Claims {
-    /// `true` when the finding is new. Its ID and its folders are taken then.
-    fn take(&mut self, finding: &Finding) -> bool {
-        if self.ids.contains(&finding.id) {
-            return false;
-        }
-        let sets = finding.plan_files().into_iter().flatten();
-        let folders: Vec<Claim> = sets.map(Claim::new).collect();
-        // The browsers share out their folders among themselves, single files in one folder can belong to several findings
-        let is_browser = finding.id.starts_with("browser:");
-        let reserved: &[Claim] = if is_browser { &[] } else { &self.browsers };
-        if self.folders.iter().chain(reserved).any(|claim| folders.iter().any(|folder| folder.meets(claim))) {
-            return false;
-        }
-        self.ids.insert(finding.id.clone());
-        if is_browser { &mut self.browsers } else { &mut self.folders }.extend(folders);
-        true
+    fn any(&self, areas: &[Area]) -> bool {
+        areas.iter().any(|area| self.has(*area))
     }
 }
 
@@ -139,7 +107,8 @@ impl Queue {
 /// Searches for everything that is wanted. Returns when all sources are done; when cancelled they stop reading and
 /// measuring and have nothing more to report. A source that crashes keeps what it has reported, and the others go on.
 pub fn scan(cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(Finding) + Sync)) {
-    scan_with(SOURCES, cx, wanted, progress, found);
+    let asked = SOURCES.iter().filter(|source| wanted.any(source.areas) && cx.wants(|id| source.has(id)));
+    scan_with(&asked.map(|source| source.find).collect::<Vec<_>>(), cx, wanted, progress, found);
 }
 
 fn scan_with(sources: &[Source], cx: &Context, wanted: &Wanted, progress: &Progress, found: &(dyn Fn(Finding) + Sync)) {
@@ -150,8 +119,8 @@ fn scan_with(sources: &[Source], cx: &Context, wanted: &Wanted, progress: &Progr
     // Looked for once, by whoever needs them first. The others go on searching in the meantime.
     let browsers = LazyLock::new(|| Browsers::new(cx));
     let claims = LazyLock::new(|| {
-        let browsers = browsers.sets().map(|set| Claim::new(&set)).collect();
-        Mutex::new(Claims { browsers, ..Claims::default() })
+        let sets: Vec<_> = browsers.sets().collect();
+        Mutex::new(Claims::new(&sets))
     });
     let emit = |finding: Finding| {
         if !wanted.has(finding.area) || progress.cancelled() {
@@ -172,7 +141,9 @@ fn scan_with(sources: &[Source], cx: &Context, wanted: &Wanted, progress: &Progr
     let lock = || queue.lock().unwrap_or_else(PoisonError::into_inner);
     let (emit, lock, browsers) = (&emit, &lock, &browsers);
     thread::scope(|scope| {
-        scope.spawn(move || catch_unwind(AssertUnwindSafe(|| browsers.find(cx, &wanted.keep, emit))));
+        if wanted.any(BROWSERS) && cx.wants(|id| id.starts_with(BROWSER)) {
+            scope.spawn(move || catch_unwind(AssertUnwindSafe(|| browsers.find(cx, &wanted.keep, emit))));
+        }
         for (index, source) in sources.iter().enumerate() {
             scope.spawn(move || {
                 // Handed on while the queue is locked, otherwise a later source could overtake what was just let go
@@ -191,8 +162,9 @@ fn scan_with(sources: &[Source], cx: &Context, wanted: &Wanted, progress: &Progr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::finding::Way;
+    use crate::finding::{FileSet, Way};
     use crate::text::{Text, t};
+    use std::path::PathBuf;
 
     fn files_at(id: &str, folder: &str) -> Finding {
         let set = FileSet::all(folder.into(), Way::Bin);
@@ -207,25 +179,20 @@ mod tests {
         )
     }
 
+    /// Otherwise it searches everything before it says that something is gone.
     #[test]
-    fn the_first_claim_on_a_folder_wins() {
-        let mut claims = Claims::default();
-        assert!(claims.take(&files_at("own:a", "/x/cache")));
-        assert!(!claims.take(&files_at("winapp2:b", "/x/cache")), "the same folder, another finding");
-        assert!(!claims.take(&files_at("own:a", "/y")), "the same ID");
-        assert!(claims.take(&files_at("winapp2:c", "/z")));
-    }
-
-    #[test]
-    fn a_folder_is_claimed_once_whatever_its_case_or_depth() {
-        let mut claims = Claims::default();
-        assert!(claims.take(&files_at("own:a", "/x/cache")));
-        if cfg!(windows) {
-            assert!(!claims.take(&files_at("own:b", "/x/Cache")), "case does not matter on Windows");
-        }
-        assert!(!claims.take(&files_at("own:c", "/x/cache/inner")), "a subfolder of a taken one");
-        assert!(!claims.take(&files_at("own:d", "/x")), "a folder above a taken one");
-        assert!(claims.take(&files_at("own:e", "/x/cachey")), "the same beginning, another folder");
+    fn the_helper_starts_only_the_sources_it_was_asked_for() {
+        let started = |ids: &[&str]| {
+            let cx = Context::default();
+            cx.only(ids.iter().map(|id| (*id).to_owned()).collect());
+            let wants = |source: &&Entry| cx.wants(|id| source.has(id));
+            SOURCES.iter().filter(wants).map(|source| *source.names.first().unwrap_or(&"dev")).collect::<Vec<_>>()
+        };
+        assert_eq!(started(&["winapp2:7-Zip *#1"]), ["own:"]);
+        assert_eq!(started(&["orphan:services:all", "system:previous"]), ["system:", "orphan:"]);
+        assert_eq!(started(&["leftover:x|y"]), ["leftover:"]);
+        assert_eq!(started(&["version:x", "browser:x:cache"]), ["dev"], "whatever has no name here");
+        assert!(SOURCES.iter().all(|source| Context::default().wants(|id| source.has(id))), "nobody asked");
     }
 
     #[test]
@@ -234,35 +201,6 @@ mod tests {
         progress.cancel();
         scan(&cx, &Wanted::all(), &progress, &|_| panic!("it was cancelled"));
         assert!(cx.stop().load(std::sync::atomic::Ordering::Relaxed));
-    }
-
-    #[test]
-    fn folders_of_browsers_are_left_to_their_own_module() {
-        let ours = Claim::new(&FileSet::all("/x/chrome/cache".into(), Way::Bin));
-        let mut claims = Claims { browsers: vec![ours], ..Claims::default() };
-        assert!(!claims.take(&files_at("generic:chromium:chrome", "/x/chrome/cache")));
-        assert!(!claims.take(&files_at("generic:cache:chrome", "/x/chrome")), "also a folder above");
-        assert!(claims.take(&files_at("winapp2:Chrome Logs", "/x/chrome/logs")), "the rest is free");
-        assert!(claims.take(&files_at("browser:chrome:config:Default:cache", "/x/chrome/cache")));
-    }
-
-    #[test]
-    fn single_files_of_a_folder_are_shared_out_by_name() {
-        let some = |id: &str, only: &str| {
-            let set = FileSet { only: vec![only.into()], deep: false, ..FileSet::all("/x/chrome".into(), Way::Bin) };
-            Finding { plan: crate::finding::Plan::Files(vec![set]), ..files_at(id, "/x") }
-        };
-        let ours = Claim::new(&some("", "*.pma").plan_files().unwrap()[0]);
-        // Whoever is quicker: both are there, unless they could mean the same file
-        for swap in [false, true] {
-            let mut claims = Claims { browsers: vec![ours.clone()], ..Claims::default() };
-            let mut both = [some("browser:chrome:config:metrics", "*.pma"), some("winapp2:x", "*.log")];
-            both[..].rotate_left(usize::from(swap));
-            assert!(both.iter().all(|finding| claims.take(finding)));
-            assert!(!claims.take(&some("winapp2:y", "BrowserMetrics*")));
-        }
-        assert!(apart("*.log", "*.pma") && apart("a*", "b*") && apart("a.txt", "b.txt") && apart("a.txt", "*.log"));
-        assert!(!apart("a*", "*b") && !apart("*.LOG", "x.log") && !apart("*", "x"));
     }
 
     /// `first` is slow and `second` quick. Both want the same folder.

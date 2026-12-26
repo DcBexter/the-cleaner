@@ -27,11 +27,6 @@ pub fn t(de: &str, en: &str) -> Text {
     Text { de: de.to_owned(), en: en.to_owned() }
 }
 
-/// The honest answer of everything that has a contract but no code yet. Gone once every area is done.
-pub(crate) fn not_built() -> Text {
-    t("Noch nicht eingebaut", "Not built yet")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

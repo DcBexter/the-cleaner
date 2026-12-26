@@ -1,14 +1,21 @@
 //! Invented sample data for every view: `--demo` in window and terminal, pictures for the README, tests of the
 //! interfaces. Nothing here comes from a real computer, and nothing here ever deletes: the plans are empty.
 
-use crate::background::{Advice, Item, Kind};
-use crate::finding::{Area, Done, Finding, Open, Part, Plan, Report, Risk};
+use crate::background::{Advice, DEMO, Item, Kind};
+use crate::finding::{Area, Done, Finding, Open, Part, Plan, Report, Risk, WayBack};
 use crate::journal::{Entry, Run};
+use crate::places::{Asked, Places};
 use crate::programs::{self, Program};
 use crate::progress::Progress;
+use crate::space;
 use crate::speed::{Card, Help, Level};
 use crate::text::{Text, t};
-use std::path::PathBuf;
+use rust_bausteine::files;
+use rust_bausteine::space::dups::Group;
+use rust_bausteine::space::scan::Drive;
+use rust_bausteine::space::tree::{Builder, CLOUD, DENIED, HIDDEN, JUNCTION, Kind as Entered, Tree};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const KB: u64 = 1024;
@@ -18,7 +25,7 @@ const DAY: i64 = 24 * 60 * 60;
 pub const NOW: i64 = 1_796_119_200;
 
 /// A path as this system writes it, below an invented user.
-fn path(rest: &str) -> PathBuf {
+pub fn path(rest: &str) -> PathBuf {
     if cfg!(windows) {
         PathBuf::from(format!(r"C:\Users\Alex\{}", rest.replace('/', r"\")))
     } else {
@@ -28,7 +35,9 @@ fn path(rest: &str) -> PathBuf {
 
 /// What a finding is and what is different afterwards, for a kind of file.
 fn sentences(kind: &str, name: &Text) -> (Text, Text) {
-    let (de, en) = (&name.de, &name.en);
+    // "Chrome: Zwischenspeicher" is the cache of Chrome
+    let program = |title: &str| title.split(':').next().unwrap_or(title).to_owned();
+    let (de, en) = (program(&name.de), program(&name.en));
     match kind {
         "cache" => (
             t(&format!("Zwischenspeicher von {de}"), &format!("Cache of {en}")),
@@ -56,6 +65,23 @@ fn sentences(kind: &str, name: &Text) -> (Text, Text) {
         "build" => (
             t("Ergebnisse vom Bauen, seit Wochen unberührt", "Build results, untouched for weeks"),
             t("Der nächste Bau dauert einmal länger.", "The next build takes longer once."),
+        ),
+        "worktree" => (
+            t(
+                "Eine weitere Arbeitskopie. Alles davon ist schon im Hauptzweig. Seit 23 Tagen wurde nicht daran gearbeitet.",
+                "Another working copy. All of it is in the main branch already. Nobody has worked on it for 23 days.",
+            ),
+            t("Der Branch bleibt mit allen Commits.", "The branch stays with all its commits."),
+        ),
+        "entry" => (
+            t(
+                "Einträge von Git für Arbeitskopien, deren Ordner es nicht mehr gibt.",
+                "Entries of Git for working copies whose folders are gone.",
+            ),
+            t(
+                "Die Branches bleiben und lassen sich wieder überall auschecken.",
+                "The branches stay, and can be checked out anywhere again.",
+            ),
         ),
         "old" => (
             t("Alte Fassung, die kein Projekt mehr festlegt", "Old version that no project asks for any more"),
@@ -106,7 +132,13 @@ fn build(area: Area, risk: Risk, rows: &[Row]) -> Vec<Finding> {
     let one = |&(id, de, en, kind, kb, count, place, flags): &Row| {
         let title = t(de, en);
         let (what, after) = sentences(kind, &title);
-        let plan = if area == Area::Orphans { Plan::Changes(Vec::new()) } else { Plan::Files(Vec::new()) };
+        // Without any files a plan counts as one for the recycle bin, a command is for good.
+        let plan = match id.split(':').next() {
+            Some("orphan") => Plan::Changes(Vec::new()),
+            Some("winapp2" | "version") => Plan::Files(Vec::new()),
+            Some("own") if risk == Risk::Touchy => Plan::Files(Vec::new()),
+            _ => Plan::Command(Vec::new()),
+        };
         let folder = path(place);
         // Three examples that add up to the whole
         let bytes = kb * KB;
@@ -186,6 +218,7 @@ pub fn findings() -> Vec<Finding> {
             ("project:rust:wetterstation", "wetterstation (Rust)", "wetterstation (Rust)", "build", 6_800_000, 12_650, "Projekte/wetterstation/target", "tick"),
             ("project:node:vereinsseite", "vereinsseite (Node)", "vereinsseite (Node)", "build", 1_460_000, 38_122, "Projekte/vereinsseite/node_modules", "tick"),
             ("project:rust:schachuhr", "schachuhr (Rust)", "schachuhr (Rust)", "build", 3_900_000, 8_004, "Projekte/schachuhr/target", ""),
+            ("worktree:schachuhr#gone", "schachuhr, 4 Worktrees: nur noch die Einträge", "schachuhr, 4 worktrees: only the entries are left", "entry", 0, 4, "Projekte/schachuhr/.git/worktrees", "tick"),
         ]),
         build(Developer, Costs, &[
             ("own:gradle-cache", "Gradle", "Gradle", "packages", 5_200_000, 27_604, ".gradle/caches", "busy=java"),
@@ -193,6 +226,7 @@ pub fn findings() -> Vec<Finding> {
             ("version:rust:1.88", "Rust 1.88", "Rust 1.88", "old", 1_350_000, 9_310, ".rustup/toolchains/1.88", ""),
             ("version:node:20", "Node.js 20", "Node.js 20", "old", 182_000, 4_902, ".nvm/versions/node/v20", ""),
             ("version:python:3.11", "Python 3.11", "Python 3.11", "old", 240_000, 7_015, ".pyenv/versions/3.11", ""),
+            ("worktree:wetterstation-fix-7", "wetterstation, Worktree fix-7", "wetterstation, Worktree fix-7", "worktree", 214_000, 1_322, "Projekte/wetterstation-fix-7", ""),
             ("image:docker", "Docker: Festplatte verkleinern", "Docker: shrink the disk", "image", 24_000_000, 1, "AppData/Local/Docker/wsl", ""),
             ("image:ubuntu", "Ubuntu in WSL: Festplatte verkleinern", "Ubuntu in WSL: shrink the disk", "image", 11_000_000, 1, "AppData/Local/wsl/ubuntu", ""),
         ]),
@@ -368,11 +402,12 @@ pub fn background() -> Vec<Item> {
             Unknown => (Text::default(), None),
         };
         Item {
-            id: format!("background:{}:{en}", format!("{kind:?}").to_lowercase()),
+            id: format!("{DEMO}{}:{en}", format!("{kind:?}").to_lowercase()),
             kind,
             title: t(de, en),
             publisher: (!publisher.is_empty()).then(|| publisher.to_owned()),
             path: Some(path(&format!("Programs/{}.exe", en.replace([':', '(', ')'], "")))),
+            program: Some(en.split([' ', ':']).next().unwrap_or(en).to_lowercase()),
             on: kind != Process && !flags.contains("off"),
             running: cpu > 0,
             cpu: Duration::from_secs(cpu),
@@ -481,7 +516,7 @@ pub fn runs() -> Vec<Run> {
     // days ago, IDs, undoable, undone
     let rows: [(i64, &[&str], usize, bool); 6] = [
         (0, &["own:temp", "browser:chrome:cache", "own:npm-cache", "orphan:links"], 7, false),
-        (6, &["own:temp", "generic:chromium:Teams", "own:crash-dumps", "own:system-temp"], 0, false),
+        (6, &["own:temp", "winapp2:Kastanie Foto *#cache", "own:crash-dumps", "own:system-temp"], 0, false),
         (14, &["orphan:open-with", "orphan:path-dead"], 0, true),
         (27, &["project:rust:wetterstation", "own:gradle-cache", "image:docker"], 0, false),
         (41, &["browser:firefox:history", "browser:firefox:cookies"], 0, false),
@@ -493,6 +528,7 @@ pub fn runs() -> Vec<Run> {
         let entry = |id: &&str| {
             let finding = all.iter().find(|f| f.id == **id)?;
             let open = finding.admin.then(|| t("Braucht Adminrechte", "Needs administrator rights"));
+            let changed = finding.way_back() == WayBack::History && open.is_none();
             Some(Entry {
                 time,
                 run,
@@ -500,8 +536,12 @@ pub fn runs() -> Vec<Run> {
                 title: finding.title.clone(),
                 path: finding.parts.first().map(|part| part.name.clone()).unwrap_or_default(),
                 bytes: if open.is_some() { 0 } else { finding.bytes },
+                in_bin: if open.is_some() { 0 } else { in_bin(finding) },
                 count: if open.is_some() { 0 } else { finding.count },
                 open,
+                back: finding.way_back(),
+                backup: changed.then_some(1),
+                undoable: if changed { undoable } else { 0 },
             })
         };
         let entries: Vec<Entry> = ids.iter().filter_map(entry).collect();
@@ -509,6 +549,194 @@ pub fn runs() -> Vec<Run> {
         Run { run, time, bytes, count, entries, undoable, undone, admin: false }
     };
     rows.iter().map(run).collect()
+}
+
+fn in_bin(finding: &Finding) -> u64 {
+    if finding.way_back() == WayBack::Bin { finding.bytes } else { 0 }
+}
+
+/// The folder of a sample finding and what goes from it. The plans of the samples are empty, so its parts tell.
+pub fn folders(finding: &Finding) -> Vec<(PathBuf, u64)> {
+    let folder = finding.parts.first().and_then(|part| Path::new(&part.name).parent());
+    folder.map(|folder| (folder.to_owned(), finding.bytes)).into_iter().collect()
+}
+
+fn top() -> &'static str {
+    if cfg!(windows) { r"C:\" } else { "/" }
+}
+
+/// Folders of the invented drive by their paths, and the files in them.
+struct Disk {
+    build: Builder,
+    known: HashMap<PathBuf, u32>,
+}
+
+impl Disk {
+    fn folder(&mut self, path: &Path) -> u32 {
+        let (Some(above), Some(name)) = (path.parent(), path.file_name()) else { return 0 };
+        if let Some(id) = self.known.get(path) {
+            return *id;
+        }
+        let above = self.folder(above);
+        let id = self.build.add(above, &name.to_string_lossy(), Entered::Folder, (NOW - 200 * DAY) as u32);
+        self.known.insert(path.to_owned(), id);
+        id
+    }
+
+    /// So many files, the larger the earlier, the first of `largest` MB.
+    fn fill(&mut self, path: PathBuf, name: &str, ending: &str, many: u64, largest: u64) -> u32 {
+        let folder = self.folder(&path);
+        for i in 0..many {
+            let size = largest * MB * 10 / (10 + i * 3) + i * 7919 % 4096;
+            let time = (NOW - (i * 37 % 900) as i64 * DAY) as u32;
+            self.build.add(folder, &format!("{name}{}.{ending}", 1000 + i * 7), Entered::File(size), time);
+        }
+        folder
+    }
+
+    /// So many files that make up all these bytes, the larger the earlier.
+    fn share(&mut self, folder: &Path, ending: &str, bytes: u64, many: u64) {
+        let parts: u64 = (0..many).map(|i| 1_000 / (i + 3)).sum();
+        let mut left = bytes;
+        for i in (0..many).rev() {
+            let size = if i == 0 { left } else { bytes / parts.max(1) * (1_000 / (i + 3)) };
+            left -= size;
+            self.file(&folder.join(format!("{:x}.{ending}", 0xF_3A7C + i * 4_099)), size, 40 + i as i64);
+        }
+    }
+
+    /// A single file, by its path.
+    fn file(&mut self, path: &Path, bytes: u64, days: i64) -> u32 {
+        let folder = path.parent().map_or(0, |folder| self.folder(folder));
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        self.build.add(folder, &name, Entered::File(bytes), (NOW - days * DAY) as u32)
+    }
+}
+
+/// What the files of a sample finding end with, so that the drive looks like a real one.
+fn ending(id: &str) -> &'static str {
+    let endings = [
+        ("project:rust", "rlib"),
+        ("project:node", "js"),
+        ("own:npm", "tgz"),
+        ("own:cargo", "crate"),
+        ("own:gradle", "jar"),
+        ("own:nuget", "nupkg"),
+        ("own:pip", "whl"),
+        ("own:ai-models", "gguf"),
+        ("own:old-installers", "exe"),
+        ("version:", "dll"),
+        ("image:", "vhdx"),
+        ("own:docker", "img"),
+        ("system:", "cab"),
+        ("own:temp", "tmp"),
+        ("winapp2:Filmrolle", "mov"),
+    ];
+    endings.iter().find(|(start, _)| id.starts_with(start)).map_or("bin", |(_, ending)| ending)
+}
+
+/// Invented drives, and one of them read, with the folders of [`findings`] in it.
+pub fn space() -> (Vec<Drive>, Tree) {
+    let win = cfg!(windows);
+    let mut disk = Disk { build: Builder::new(top()), known: HashMap::new() };
+    let root = |rest: &str| Path::new(top()).join(rest);
+    for (name, ending, many, largest) in [
+        (if win { "Windows/System32" } else { "usr/lib" }, if win { "dll" } else { "so" }, 900, 38),
+        (if win { "Windows/WinSxS" } else { "usr/share" }, if win { "manifest" } else { "mo" }, 700, 22),
+        (if win { "Program Files/Kastanie Foto" } else { "opt/kastanie-foto" }, "bin", 60, 410),
+        (if win { "Program Files/Filmrolle" } else { "opt/filmrolle" }, "bin", 140, 230),
+    ] {
+        disk.fill(root(name), "teil", ending, many, largest);
+    }
+    let pictures = if win { "Pictures" } else { "Bilder" };
+    disk.fill(path("Videos/Sommer 2026"), "GX01", "mp4", 34, 3_900);
+    disk.fill(path("Videos"), "Mitschnitt ", "mkv", 9, 2_300);
+    disk.fill(path(&format!("{pictures}/2025 Garten")), "IMG_", "jpg", 260, 14);
+    disk.fill(path(&format!("{pictures}/2026 Hochzeit")), "IMG_", "cr3", 610, 41);
+    disk.fill(path("OneDrive/Scans"), "Seite ", "pdf", 90, 6);
+    disk.fill(path("Projekte/wetterstation/src"), "modul", "rs", 24, 1);
+    let mut files = vec![
+        ("Downloads/ubuntu-26.04-desktop-amd64.iso", 5_900, 140),
+        ("Downloads/Kastanie-Foto-14.2.1-Setup.exe", 640, 32),
+        ("Downloads/Handbuch Kamera.pdf", 88, 410),
+        ("Downloads/Steuer 2025.zip", 31, 260),
+    ];
+    files.extend(COPIES.map(|(name, days)| (name, 2_100, days)));
+    for (name, mb, days) in files {
+        disk.file(&path(name), mb * MB, days);
+    }
+    for finding in findings().iter().filter(|finding| finding.bytes > MB) {
+        let (folder, ending) = (folders(finding).remove(0).0, ending(&finding.id));
+        disk.share(&folder, ending, finding.bytes, finding.count.min(60));
+    }
+    let cloud = disk.folder(&path("OneDrive"));
+    let scans = disk.folder(&path("OneDrive/Scans"));
+    [cloud, scans].iter().for_each(|&id| disk.build.flag(id, CLOUD));
+    let locked = disk.folder(&root(if win { "System Volume Information" } else { "lost+found" }));
+    disk.build.flag(locked, DENIED | HIDDEN);
+    let link = disk.folder(&root(if win { "Dokumente und Einstellungen" } else { "medien" }));
+    disk.build.flag(link, JUNCTION | HIDDEN);
+    if win {
+        let page = disk.file(&root("pagefile.sys"), 8_192 * MB, 0);
+        disk.build.flag(page, HIDDEN);
+    }
+
+    let drive = |path: &str, label: &str, system: &str, total: u64, free: u64, local| Drive {
+        path: path.into(),
+        label: label.into(),
+        system: system.into(),
+        total: total << 30,
+        free: free << 30,
+        local,
+    };
+    let drives = if win {
+        vec![
+            drive(r"C:\", "System", "NTFS", 476, 239, true),
+            drive(r"D:\", "Archiv", "NTFS", 1_863, 902, true),
+            drive(r"E:\", "Kamera", "exFAT", 119, 97, true),
+            drive(r"Z:\", "NAS", "NTFS", 7_452, 2_210, false),
+        ]
+    } else {
+        vec![
+            drive("/", "System", "ext4", 476, 239, true),
+            drive("/mnt/archiv", "Archiv", "btrfs", 1_863, 902, true),
+            drive("/mnt/nas", "", "nfs4", 7_452, 2_210, false),
+        ]
+    };
+    (drives, disk.build.build())
+}
+
+/// Three times the same file, and how many days ago it was changed.
+const COPIES: [(&str, i64); 3] = [
+    ("Downloads/Fotos von Oma.zip", 90),
+    ("Downloads/Fotos von Oma (1).zip", 88),
+    ("Videos/Kopie/Fotos von Oma.zip", 300),
+];
+
+/// The duplicates on the invented drive. Nothing is compared for them.
+pub fn duplicates(tree: &Tree) -> Vec<Group> {
+    let paths = COPIES.map(|(name, _)| path(name));
+    let ids: Vec<u32> = tree.find(&paths).into_iter().flatten().collect();
+    if ids.len() > 1 { vec![Group { size: 2_100 * MB, ids }] } else { Vec::new() }
+}
+
+/// What must stay on the invented drive, decided by the same rules as on a real one.
+pub fn stays(tree: &Tree, ids: &[u32]) -> Vec<Option<Text>> {
+    let root = |rest: &str| Path::new(top()).join(rest);
+    let places = Places::of(Asked {
+        home: Some(path("")),
+        users: vec![root(if cfg!(windows) { "Users" } else { "home" })],
+        exact: ["AppData", "AppData/Local", "AppData/Roaming", ".config", ".cache"].map(path).into(),
+        programs: vec![root(if cfg!(windows) { "Program Files" } else { "opt" })],
+        system: vec![root(if cfg!(windows) { "Windows" } else { "usr" })],
+        ..Asked::default()
+    });
+    space::refused(tree, ids, &|path| places.may_choose(path), &|_| None)
+}
+
+/// What a person has chosen on the invented drive. Nothing can be deleted by it.
+pub fn chosen(paths: &[PathBuf], way: files::Way) -> Vec<Finding> {
+    space::named(paths, |_| if way == files::Way::Bin { Plan::Files(Vec::new()) } else { Plan::Command(Vec::new()) })
 }
 
 /// Looks like `crate::sweep` and does nothing: everything worked, except what needs administrator rights.
@@ -521,7 +749,8 @@ pub fn sweep(findings: &[Finding], progress: &Progress) -> Report {
         } else {
             progress.start(&finding.id);
             progress.advance(finding.bytes, finding.count);
-            report.done.push(Done { id: finding.id.clone(), bytes: finding.bytes, count: finding.count });
+            let Finding { id, bytes, count, .. } = finding;
+            report.done.push(Done { id: id.clone(), bytes: *bytes, in_bin: in_bin(finding), count: *count });
         }
     }
     report
@@ -590,16 +819,38 @@ mod tests {
     }
 
     #[test]
+    fn the_invented_drive_has_every_sample_and_keeps_what_is_needed() {
+        let (drives, tree) = space();
+        assert!(drives.len() > 2 && drives[0].path == tree.path && drives[0].used() > tree.node(tree.root).alloc);
+        for finding in findings().iter().filter(|finding| finding.bytes > MB) {
+            let folder = folders(finding).remove(0).0;
+            assert!(tree.find(&[folder])[0].is_some(), "{}", finding.id);
+        }
+        let groups = duplicates(&tree);
+        assert_eq!(groups[0].ids.len(), 3);
+        let id = |path: PathBuf| tree.find(&[path])[0].unwrap();
+        let why = |path| stays(&tree, &[id(path)]).remove(0);
+        assert!(
+            why(path("Downloads")).is_some() && why(path("OneDrive/Scans")).is_some() && why(top().into()).is_some()
+        );
+        assert_eq!((why(path("Downloads/Steuer 2025.zip")), why(path("Videos/Sommer 2026"))), (None, None));
+    }
+
+    #[test]
     fn no_sample_can_ever_delete_anything() {
         let mut all = findings();
         all.extend(programs().iter().flat_map(|p| remove(p).into_iter().chain(leftovers(p))));
         all.extend(background().iter().filter_map(|item| switch(item, !item.on)));
+        all.extend(chosen(&[path("x")], files::Way::Bin));
+        all.extend(chosen(&[path("x")], files::Way::ForGood));
         for finding in &all {
             let empty = match &finding.plan {
                 Plan::Files(sets) => sets.is_empty(),
+                Plan::Chosen(..) => false,
                 Plan::Command(list) => list.is_empty(),
+                Plan::DiskCleanup(list) => list.is_empty(),
                 Plan::Changes(list) => list.is_empty(),
-                Plan::Rows(_) => false,
+                _ => false,
             };
             assert!(empty, "{}", finding.id);
         }

@@ -1,19 +1,21 @@
 #![windows_subsystem = "windows"]
-//! The Cleaner. `--screenshot bild.png` speichert ein Bild des Fensters und beendet das Programm, das braucht release.yml.
-//! Aussehen, Einstellungen und Updates kommen aus https://github.com/DcBexter/rust-bausteine.
+//! The Cleaner, the window. `--screenshot picture.png` saves a picture of it with sample data and ends the program;
+//! release.yml needs that. Look, settings and updates come from https://github.com/DcBexter/rust-bausteine.
+mod fetch;
 #[cfg(unix)]
 mod launcher;
+mod ui;
+mod world;
 
+use cleaner_core::settings::Settings;
 use eframe::egui;
-use rust_bausteine::update::{Event, Program, TEXTS, Updater};
-use rust_bausteine::{look, settings, update};
-use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use rust_bausteine::update::{Program, TEXTS};
+use ui::{App, Start, say};
 
 const ABOUT: &str = "Cleans up your computer and explains first what can go and why";
 
-/// Die Dateinamen nie ändern: Veröffentlichte Versionen suchen genau danach.
-const PROGRAM: Program = Program {
+/// Never change the names of the files: published versions look for exactly these.
+pub const PROGRAM: Program = Program {
     name: "The Cleaner",
     about: ABOUT,
     repo: env!("CARGO_PKG_REPOSITORY"),
@@ -26,212 +28,85 @@ const PROGRAM: Program = Program {
     licences: "LIZENZEN.txt",
     in_archive: "bin/the-cleaner",
     packaged: "/usr/bin/the-cleaner",
-    companions: &[],
-    start_args: &[],
+    // The helper with administrator rights is the program for the terminal, so both always have the same version.
+    companions: &[("the-cleaner-cli.exe", "bin/the-cleaner-cli")],
+    // on Linux it would otherwise go on in the terminal it may have been started from
+    start_args: &["--window"],
     terminal: false,
     special: || None,
-    translate: german,
+    translate,
 };
 
-/// Die deutsche Fassung der Texte aus dem Update-Fenster.
-fn german(english: &'static str) -> &'static str {
+/// The texts of the update window in the language of the person.
+fn translate(english: &'static str) -> &'static str {
+    if !say::german() {
+        return english;
+    }
     if english == ABOUT {
         return "Räumt den Computer auf und erklärt vorher, was weg kann und warum";
     }
     TEXTS.iter().find(|text| text.0 == english).map_or(english, |text| text.1)
 }
 
-/// Was das Programm behält. Eigene Felder kommen dazu, ältere Dateien lassen sich trotzdem laden.
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-struct Conf {
-    #[serde(flatten)]
-    update: update::Settings,
-}
-
-struct App {
-    file: PathBuf,
-    conf: Conf,
-    updater: Updater,
-    logo: egui::TextureHandle,
-    /// eine Meldung, bis sie jemand schließt
-    note: Option<String>,
-    shot: Option<PathBuf>,
-    frames: u32,
-    started: Instant,
-}
-
-const UNREAD_HELP: &str = "Meist hilft es, andere Programme zu schließen oder die Rechte der Datei zu prüfen \
-    und das Programm dann neu zu starten.";
-
-/// Die Meldung, wenn die Einstellungen nicht zu laden sind.
-fn problem_text(problem: &settings::Problem, file: &Path) -> String {
-    match problem {
-        settings::Problem::Damaged { kept } => format!(
-            "Die Einstellungen waren beschädigt. Sie liegen jetzt in {}, das Programm beginnt mit neuen.",
-            kept.display()
-        ),
-        settings::Problem::Unreadable(error) => format!(
-            "Die Einstellungen ließen sich nicht lesen. Die Datei bleibt unverändert, und Änderungen werden erst wieder \
-            gespeichert, wenn sie sich beim Start lesen lässt.\n{UNREAD_HELP}\n{}\n{error}",
-            file.display()
-        ),
-    }
-}
-
-/// Die Meldung, wenn die Einstellungen nicht zu speichern sind.
-fn save_text(error: &std::io::Error, file: &Path) -> String {
-    // so lehnt settings::save ab, wenn die Datei beim Start nicht zu lesen war, der Text dazu ist englisch
-    if error.kind() == std::io::ErrorKind::Other {
-        return format!(
-            "Die Änderung wurde nicht gespeichert, weil sich die Einstellungen beim Start nicht lesen ließen.\n\
-            {UNREAD_HELP}\n{}",
-            file.display()
-        );
-    }
-    format!(
-        "Die Einstellungen ließen sich nicht speichern. Ist auf dem Laufwerk noch Platz, und sind Ordner und Datei \
-        beschreibbar?\n{}\n{error}",
-        file.display()
-    )
-}
-
-fn save_image(path: &Path, img: &egui::ColorImage) -> image::ImageResult<()> {
-    let [w, h] = img.resolution();
-    image::save_buffer(path, img.as_raw(), w as u32, h as u32, image::ExtendedColorType::Rgba8)
-}
-
-impl App {
-    fn new(ctx: &egui::Context, shot: Option<PathBuf>, icon: &egui::IconData) -> Self {
-        look::set_up(ctx, look::Density::Normal);
-        let logo = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
-        let mut app = App {
-            file: settings::folder("The Cleaner", "the-cleaner").unwrap_or_default().join("settings.json"),
-            conf: Conf::default(),
-            updater: Updater::new(PROGRAM),
-            logo: ctx.load_texture("logo", logo, egui::TextureOptions::LINEAR),
-            note: None,
-            shot,
-            frames: 0,
-            started: Instant::now(),
-        };
-        // das Bild für release.yml sieht immer gleich aus
-        if app.shot.is_none() {
-            match settings::load(&app.file) {
-                Ok(found) => {
-                    app.conf = found.unwrap_or_default();
-                    app.updater.start(ctx, &app.conf.update);
-                }
-                // ohne start: Vielleicht ist die Suche nach Updates in der Datei abgeschaltet
-                Err(problem) => app.note = Some(problem_text(&problem, &app.file)),
-            }
-        }
-        app
-    }
-
-    fn store(&mut self) {
-        if let Err(e) = settings::save(&self.file, &self.conf) {
-            self.note = Some(save_text(&e, &self.file));
-        }
-    }
-
-    fn windows(&mut self, ctx: &egui::Context) {
-        if let Some(note) = &self.note {
-            let answer = look::dialog(ctx, "Einstellungen", 420.0, |ui| {
-                ui.label(note);
-                look::buttons(ui, |ui| look::main_button(ui, "OK").clicked())
-            });
-            // verbraucht, sonst schließt Enter auch das Über-Fenster dahinter
-            let enter = answer.is_top_modal
-                && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-            if answer.inner || enter || answer.should_close() {
-                self.note = None;
-            }
-        }
-        match self.updater.show(ctx, self.logo.id(), &mut self.conf.update) {
-            Some(Event::Save) => self.store(),
-            Some(Event::Install(version)) => {
-                self.store();
-                self.updater.install(ctx, version);
-            }
-            None => {}
-        }
-    }
-
-    fn screenshot(&mut self, ctx: &egui::Context) {
-        let Some(path) = &self.shot else { return };
-        self.frames += 1;
-        // die ersten Bilder sind noch nicht fertig aufgebaut
-        if self.frames == 30 {
-            let path = path.clone();
-            ctx.request_screenshot(move |img: std::sync::Arc<egui::ColorImage>| {
-                std::process::exit(if save_image(&path, &img).is_ok() { 0 } else { 1 });
-            });
-        }
-        if self.started.elapsed() > Duration::from_secs(40) {
-            eprintln!("Kein Bild nach 40 Sekunden");
-            std::process::exit(2);
-        }
-        ctx.request_repaint();
-    }
-}
-
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        self.screenshot(&ctx);
-        egui::Panel::top("menu").show(ui, |ui| {
-            look::menu_bar(ui, |ui| {
-                ui.menu_button("Hilfe", |ui| {
-                    if ui.button("Über The Cleaner").clicked() {
-                        self.updater.open_about();
-                        // mit der Tastatur bleibt das Menü sonst offen
-                        ui.close();
-                    }
-                });
-                self.updater.button(ui, &self.conf.update);
-            })
-        });
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("The Cleaner");
-            ui.label("Hier entsteht das Programm.");
-        });
-        self.windows(&ctx);
-    }
-}
-
-/// Der Pfad hinter `--screenshot`.
-fn shot_path(args: &[String]) -> Option<PathBuf> {
-    let at = args.iter().position(|a| a == "--screenshot")?;
-    args.get(at + 1).map(PathBuf::from)
+/// What the command line wants, and how large the window is.
+fn read_args(args: &[String]) -> (Start, [f32; 2]) {
+    let after = |name: &str| args.iter().position(|arg| arg == name).and_then(|at| args.get(at + 1));
+    let has = |name: &str| args.iter().any(|arg| arg == name);
+    let shot = after("--screenshot").map(Into::into);
+    let size = after("--size").and_then(|size| {
+        let (w, h) = size.split_once('x')?;
+        Some([w.parse().ok()?, h.parse().ok()?])
+    });
+    let start = Start {
+        // a picture never shows what is on a real computer
+        demo: has("--demo") || shot.is_some(),
+        tab: after("--tab").cloned().unwrap_or_default(),
+        dark: has("--dark"),
+        language: after("--lang").cloned().unwrap_or_else(|| if shot.is_some() { "de".into() } else { String::new() }),
+        scale: after("--scale").and_then(|scale| scale.parse().ok()).filter(|scale| (0.5..=4.0).contains(scale)),
+        shot,
+    };
+    (start, size.unwrap_or([1060.0, 700.0]))
 }
 
 fn main() -> eframe::Result {
     cleaner_core::libraries::only_from_the_system();
-    // Aus einem Terminal gestartet, ist dort das Terminalprogramm gemeint, siehe launcher.rs
+    // Started from a terminal, the program for the terminal is meant, see launcher.rs.
     #[cfg(unix)]
     launcher::go_on_in_terminal();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into()).collect();
+    // The helper with administrator rights and the scheduled run are this program too: on Windows it has no console that
+    // flashes up, and without an installation there is no other one.
+    let newer_rules = |settings: &Settings| _ = fetch::rules_if_due(&PROGRAM, settings.update_rules);
+    if cleaner_core::elevate::start(&args).is_some() || cleaner_core::schedule::start(&args, newer_rules) {
+        return Ok(());
+    }
+    let (start, [w, h]) = read_args(&args);
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../packaging/icon.png")).expect("icon.png");
-    // Wayland ordnet das Fenster über diese Kennung der Datei the-cleaner.desktop zu
-    let viewport = egui::ViewportBuilder::default()
-        // so hoch, dass die Knöpfe im Über-Fenster auch bei langem Namen und langer Beschreibung zu sehen sind
-        .with_inner_size([800.0, 600.0])
-        .with_min_inner_size([480.0, 360.0])
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_min_inner_size([760.0, 520.0])
         .with_icon(icon.clone())
+        // Wayland finds the-cleaner.desktop by this name
         .with_app_id("the-cleaner");
-    let shot = shot_path(&args);
-    let options = || eframe::NativeOptions { viewport: viewport.clone(), ..Default::default() };
+    if start.shot.is_some() {
+        // the picture is `--scale` times as large, whatever the screen has
+        let scale = start.scale.unwrap_or(1.0);
+        viewport = viewport.with_inner_size([w * scale, h * scale]).with_min_inner_size([1.0, 1.0]);
+        viewport = viewport.with_active(false).with_window_level(egui::WindowLevel::AlwaysOnBottom);
+    } else {
+        viewport = viewport.with_inner_size([w, h]);
+    }
+    let options = || eframe::NativeOptions { centered: true, viewport: viewport.clone(), ..Default::default() };
     let run = rust_bausteine::window::run(
         PROGRAM.name,
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, shot, &icon)))),
+        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, start, &icon)))),
     );
     if let Err(e) = &run {
-        // ohne Konsole bliebe der Fehler sonst unsichtbar
+        // without a console the error would stay unseen
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
-            .set_title(format!("{} startet nicht", PROGRAM.name))
+            .set_title(format!("{} {}", PROGRAM.name, say::t("startet nicht", "does not start")))
             .set_description(e.to_string())
             .show();
     }
@@ -243,40 +118,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_damaged_file_is_named() {
-        let text = problem_text(&settings::Problem::Damaged { kept: "settings.damaged.json".into() }, Path::new(""));
-        assert!(text.starts_with("Die Einstellungen waren beschädigt"), "{text}");
-        assert!(text.contains("settings.damaged.json"), "{text}");
+    fn the_command_line() {
+        let read = |line: &str| read_args(&line.split_whitespace().map(String::from).collect::<Vec<_>>());
+        let (start, size) = read("");
+        assert!(!start.demo && start.shot.is_none() && start.language.is_empty() && size == [1060.0, 700.0]);
+        let (start, size) = read("--screenshot a.png --tab speed --dark --lang en --size 800x600 --scale 1.5");
+        assert_eq!((start.shot, size, start.scale), (Some("a.png".into()), [800.0, 600.0], Some(1.5)));
+        assert!(start.demo && start.dark && start.tab == "speed" && start.language == "en");
+        // nothing behind it, or nonsense
+        let (start, size) = read("--demo --size big --scale 99 --screenshot");
+        assert!(start.demo && start.shot.is_none() && start.scale.is_none() && size == [1060.0, 700.0]);
     }
 
-    /// Ein Ordner lässt sich auf keinem System als Datei lesen.
-    #[test]
-    fn a_refused_save_is_explained() {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
-        assert!(matches!(settings::load::<Conf>(folder), Err(settings::Problem::Unreadable(_))));
-        let refused = settings::save(folder, &Conf::default()).unwrap_err();
-        let text = save_text(&refused, folder);
-        assert!(text.contains(UNREAD_HELP) && !text.contains(&refused.to_string()), "{text}");
-    }
-
-    #[test]
-    fn a_failed_save_names_the_file_and_the_reason() {
-        let full = std::io::Error::new(std::io::ErrorKind::StorageFull, "voll");
-        let text = save_text(&full, Path::new("settings.json"));
-        assert!(text.contains("settings.json") && text.ends_with("voll"), "{text}");
-    }
-
-    #[test]
-    fn screenshot_path() {
-        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(shot_path(&args(&["--screenshot", "a.png"])), Some("a.png".into()));
-        assert_eq!(shot_path(&args(&["--screenshot"])), None);
-        assert_eq!(shot_path(&args(&[])), None);
-    }
-
-    /// Abstände und Farben kommen aus rust-bausteine.
+    /// Distances and colours come from rust-bausteine.
     #[test]
     fn looks_like_the_others() {
-        look::check::sources(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        rust_bausteine::look::check::sources(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
     }
 }

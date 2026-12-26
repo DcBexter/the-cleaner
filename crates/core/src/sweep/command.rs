@@ -28,7 +28,7 @@ pub(super) fn run_all(list: &[Fixed], bytes: u64, progress: &Progress) -> Outcom
             done.open = Some(why);
             break;
         }
-        done.count += 1;
+        done.count += u64::from(fixed.refused.is_none());
     }
     done.bytes = match (frees.is_empty(), &done.open) {
         (false, _) => before.saturating_sub(size(&frees)),
@@ -58,7 +58,9 @@ fn is_gone(gone: &Gone) -> bool {
 
 fn run_one(fixed: &Fixed, progress: &Progress) -> Result<(), Text> {
     // A program that others can swap must not get our rights.
-    if context::is_elevated() && !rights::only_admins(&fixed.program).map_err(|e| RunError::Spawn(e).text())? {
+    if context::is_elevated()
+        && !(rights::only_admins(&fixed.program).map_err(|e| RunError::Spawn(e).text())? && is_told_by_admins(fixed))
+    {
         return Err(if fixed.interactive {
             t(
                 "Dieses Programm können auch andere ändern. Bitte The Cleaner dafür ohne Adminrechte starten",
@@ -97,14 +99,37 @@ fn run_one(fixed: &Fixed, progress: &Progress) -> Result<(), Text> {
             "Nicht mehr abgewartet, das Programm läuft weiter",
             "No longer waited for, the program keeps running",
         )),
-        (_, false) if !ended_well => Err(reported(&out)),
+        (_, false) if !ended_well => Err(reported(&out, fixed.refused.as_ref())),
         _ => Err(t("Nicht entfernt, abgebrochen oder nicht zu Ende geführt", "Not removed, cancelled or not finished")),
     }
 }
 
+/// Whoever can write the entry an uninstaller is taken from, or the library that rundll32 loads, decides what it does.
+#[cfg(windows)]
+fn is_told_by_admins(fixed: &Fixed) -> bool {
+    let entry = match &fixed.gone {
+        // The branch of the user is open to all of his programs, unless every one of them has these rights anyway.
+        Some(Gone::Key(key)) if key.starts_with(r"HKCU\") => rights::is_always_admin(),
+        // For any other one this is only fine when nobody else can write there.
+        Some(Gone::Key(key)) => registry::is_reachable(key).is_ok(),
+        _ => true,
+    };
+    let library = crate::programs::library(&fixed.program, fixed.args.first().map_or("", String::as_str));
+    entry && library.is_none_or(|library| rights::only_admins(library).unwrap_or(false))
+}
+
+/// Here the program is all there is.
+#[cfg(unix)]
+fn is_told_by_admins(_: &Fixed) -> bool {
+    true
+}
+
 /// What the tool said itself, that explains more than a number.
-fn reported(out: &Output) -> Text {
+fn reported(out: &Output, refused: Option<&Text>) -> Text {
     let said = if out.stdout.is_empty() { String::new() } else { format!(": {}", out.stdout) };
+    if let Some(why) = refused {
+        return Text { de: format!("{}{said}", why.de), en: format!("{}{said}", why.en) };
+    }
     match out.code {
         Some(code) => {
             t(&format!("Der Befehl meldete Fehler {code}{said}"), &format!("The command reported error {code}{said}"))
@@ -134,8 +159,44 @@ mod tests {
         let outcome = run_all(&list, 7, &Progress::new());
         assert_eq!((outcome.count, outcome.bytes), (1, 0));
         assert_eq!(outcome.open.unwrap().en, "The command reported error 3: no space");
+        let question = Fixed { refused: Some(Text::same("Nothing removed")), ..list[1].clone() };
+        assert_eq!(run_all(&[question], 7, &Progress::new()).open, Some(Text::same("Nothing removed: no space")));
         let outcome = run_all(&list[..1], 7, &Progress::new());
         assert_eq!((outcome.count, outcome.bytes, outcome.open), (1, 7, None));
+    }
+
+    /// `rpm -e --test` before `dnf remove`: one program went, not two, and none when only the question was answered.
+    #[test]
+    fn a_check_does_not_count() {
+        let check = |script| shell(script, false).asks();
+        let count = |list: &[Fixed]| run_all(list, 7, &Progress::new()).count;
+        assert_eq!(count(&[check("exit 0"), shell("exit 0", false)]), 1);
+        assert_eq!(count(&[check("exit 0"), shell("exit 1", false)]), 0);
+        assert_eq!(count(&[check("exit 1"), shell("exit 0", false)]), 0);
+    }
+
+    /// rundll32 belongs to Windows, but the library behind it is what runs.
+    #[cfg(windows)]
+    #[test]
+    fn a_library_somebody_else_can_write_does_not_get_our_rights() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("x.dll");
+        fs::write(&library, "").unwrap();
+        let told = |library: &std::path::Path| {
+            let args = vec![format!(r#""{}",Run"#, library.display())];
+            is_told_by_admins(&Fixed { program: r"C:\Windows\System32\rundll32.exe".into(), args, ..Fixed::default() })
+        };
+        assert!(told(std::path::Path::new(r"C:\Windows\System32\shell32.dll")));
+        let from = |key: &str| {
+            let gone = Some(Gone::Key(key.into()));
+            is_told_by_admins(&Fixed { program: r"C:\Windows\System32\msiexec.exe".into(), gone, ..Fixed::default() })
+        };
+        let list = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+        assert!(from(&format!(r"HKLM\{list}")));
+        assert_eq!(from(&format!(r"HKCU\{list}")), rights::is_always_admin(), "every program of the user writes there");
+        if !context::is_elevated() {
+            assert!(!told(&library));
+        }
     }
 
     /// Half of `apt-get autoremove` would be worse than all or nothing.

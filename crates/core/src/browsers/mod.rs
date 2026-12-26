@@ -1167,8 +1167,10 @@ mod tests {
         for part in ["idb", "cache"] {
             old_fixture(&below(&firefox, "storage/default/https+++geheim.example").join(part).join("x"), b"1");
         }
-        let found: Vec<Finding> = computer.search(&[]).into_iter().map(|(_, finding)| finding).collect();
+        let mut found: Vec<Finding> = computer.search(&[]).into_iter().map(|(_, finding)| finding).collect();
         assert_eq!(found.len(), 3);
+        // Somebody may really use Firefox here, or it looks for updates by itself.
+        found.iter_mut().for_each(|finding| finding.busy.clear());
         let folder = computer.home.join("log");
         let report = sweep::sweep(&found, &crate::journal::Journal::at(folder.clone(), true), &crate::Progress::new());
         assert_eq!((report.done.len(), &report.open[..]), (3, &[][..]));

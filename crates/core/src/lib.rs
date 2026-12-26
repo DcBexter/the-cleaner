@@ -5,12 +5,15 @@
 
 pub mod background;
 pub mod browsers;
+mod claims;
 pub mod context;
 pub mod demo;
 pub mod dev;
 pub mod elevate;
 pub mod finding;
 pub mod journal;
+#[cfg(windows)]
+mod key;
 pub mod libraries;
 pub mod orphans;
 pub mod places;
@@ -21,7 +24,9 @@ pub mod run;
 pub mod scan;
 pub mod schedule;
 pub mod settings;
+pub mod space;
 pub mod speed;
+pub mod stop;
 pub mod sweep;
 pub mod system;
 pub mod text;

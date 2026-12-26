@@ -3,7 +3,25 @@
 # Patterns are checked on the reference machine (read-only): counts only, no names.
 # Layout proof: Chromium-style user data folders carry "Local State" next to the cache folders. "Preferences" alone is too common in other programs.
 # Fields beyond the bauplan format: "only" (files in the found folder, instead of the folder itself)
-# and "keep_newest" (skip the newest folder of a series, for Squirrel leftovers).
+# "keep_newest" (skip the newest folder of a series, for Squirrel leftovers), "min_age_days" and "bin" (recycle bin).
+# "folders" may contain "*" for one folder.
+
+# Names of folders that nobody would recognise, in lower case, and what the program is called.
+[names]
+"code" = "Visual Studio Code"
+"code - insiders" = "Visual Studio Code Insiders"
+"discord" = "Discord"
+"com.epicgames.eglv2" = "Epic Games Launcher (EGL2)"
+"com.autodesk.cer-dialog" = "Autodesk (Fehlerberichte)"
+"obs-studio" = "OBS Studio"
+"winsparkle" = "WinSparkle (Updates)"
+
+# What has to be closed is mostly called like its folder. Here are the ones on Linux that are not, folder in lower case.
+[linux_processes]
+"vscodium" = "codium"
+"code - insiders" = "code-insiders"
+"code - oss" = "code-oss"
+"obs-studio" = "obs"
 
 # --- Chromium and Electron programs ---
 # Found on the reference machine: about 13 program folders in AppData\Roaming and about 20 in AppData\Local
@@ -18,8 +36,10 @@ what = ["Zwischenspeicher von {app}", "Cache of {app}"]
 after = ["Entsteht beim nächsten Start neu.", "Is created again at the next start."]
 windows = ["%APPDATA%/*", "%LOCALAPPDATA%/*", "%LOCALAPPDATA%/*/*", "%LOCALAPPDATA%/*/*/*", "%APPDATA%/*/*"]
 proof = ["Local State"]
-folders = ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache", "Service Worker/CacheStorage", "Service Worker/ScriptCache", "Crashpad/reports", "Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/Service Worker/CacheStorage"]
-source = "checked"
+folders = ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache", "Service Worker/CacheStorage", "Service Worker/ScriptCache", "Crashpad/reports", "Partitions/*/Cache", "Partitions/*/Code Cache", "Partitions/*/GPUCache", "Partitions/*/DawnGraphiteCache", "Partitions/*/DawnWebGPUCache", "Partitions/*/Service Worker/CacheStorage", "Partitions/*/Service Worker/ScriptCache", "WebStorage/*/CacheStorage", "CachedData", "CachedExtensionVSIXs", "Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/Service Worker/CacheStorage"]
+# Browsers with their own module (src/browsers/)
+not = ["Google/Chrome/User Data", "Microsoft/Edge/User Data", "BraveSoftware/Brave-Browser/User Data", "Vivaldi/User Data", "Opera Software/Opera Stable", "Chromium/User Data", "Thorium/User Data"]
+source = "https://chromium.googlesource.com/chromium/src/+/main/docs/user_data_dir.md"
 
 # --- WebView2 user data (EBWebView) ---
 # The found folder is EBWebView itself. {app} is the name of the folder above it (see README).
@@ -34,7 +54,7 @@ after = ["Wird beim nächsten Start der App neu aufgebaut.", "Is rebuilt at the 
 windows = ["%LOCALAPPDATA%/*/EBWebView", "%APPDATA%/*/EBWebView", "%LOCALAPPDATA%/Packages/*/LocalState/EBWebView"]
 proof = ["Local State"]
 folders = ["Cache", "Code Cache", "GPUCache", "Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/Service Worker/CacheStorage", "Crashpad/reports"]
-source = "checked"
+source = "https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/user-data-folder"
 
 # --- Qt WebEngine ---
 
@@ -48,13 +68,13 @@ after = ["Wird beim nächsten Start neu aufgebaut.", "Is rebuilt at the next sta
 windows = ["%LOCALAPPDATA%/*/QtWebEngine", "%APPDATA%/*/QtWebEngine"]
 proof = ["Default"]
 folders = ["Default/Cache", "Default/GPUCache", "Default/Code Cache", "Default/Service Worker/CacheStorage"]
-source = "winapp2"
+source = "https://doc.qt.io/qt-6/qwebengineprofile.html"
 
 # --- Unity: player logs only (the product folder holds saves, so only Player*.log files) ---
 
 [[generic]]
 id = "unity-player-log"
-title = "{app} (Unity-Protokolle)"
+title = ["{app} (Unity-Protokolle)", "{app} (Unity logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle des Spiels {app}", "Logs of the game {app}"]
@@ -62,49 +82,78 @@ after = ["Neue Protokolle entstehen beim nächsten Spiel.", "New logs appear wit
 windows = ["%USERPROFILE%/AppData/LocalLow/*/*"]
 proof = ["Player.log"]
 only = ["Player*.log"]
-source = "checked"
+source = "https://docs.unity3d.com/Manual/log-files.html"
 
 # --- Unreal: logs and crash reports of projects (never Saved/SaveGames, Config or autosaves) ---
-# The found folder is Saved/Logs or Saved/Crashes itself, so the whole folder goes. Nothing else of the project is named.
+# The project lies in Documents, so only files with these names go, never a whole folder.
 
 [[generic]]
 id = "unreal-saved"
-title = "Unreal-Projekt: Protokolle und Absturzberichte"
+title = ["{app} (Unreal-Protokolle)", "{app} (Unreal logs)"]
 area = "programs"
 risk = "safe"
 what = ["Protokolle und Absturzberichte eines Unreal-Projekts", "Logs and crash reports of an Unreal project"]
 after = ["Neue entstehen beim nächsten Lauf des Projekts.", "New ones appear with the next run of the project."]
-windows = ["%USERPROFILE%/Documents/Unreal Projects/*/Saved/Logs", "%USERPROFILE%/Documents/Unreal Projects/*/Saved/Crashes"]
-source = "checked"
+windows = ["%USERPROFILE%/Documents/Unreal Projects/*/Saved/Logs", "%USERPROFILE%/Documents/Unreal Projects/*/Saved/Crashes/*"]
+only = ["*.log", "*.dmp", "CrashContext*", "CrashReportClient.ini"]
+source = "https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-engine-directory-structure"
 
 # --- Store apps (packaged): cache folders the package keeps, never its data ---
 
 [[generic]]
 id = "store-ac-inetcache"
-title = "Store-App: Zwischenspeicher"
+title = ["{app} (Store-App)", "{app} (Store app)"]
 area = "programs"
 risk = "safe"
-what = ["Zwischenspeicher einer Store-App", "Cache of a Store app"]
+what = ["Zwischenspeicher der Store-App {app}", "Cache of the Store app {app}"]
 after = ["Die App legt ihn beim nächsten Start neu an.", "The app creates it again at the next start."]
-windows = ["%LOCALAPPDATA%/Packages/*/AC/INetCache", "%LOCALAPPDATA%/Packages/*/AC/Temp", "%LOCALAPPDATA%/Packages/*/TempState"]
-source = "checked"
+windows = ["%LOCALAPPDATA%/Packages/*/AC/INetCache"]
+source = "https://learn.microsoft.com/en-us/windows/apps/design/app-settings/store-and-retrieve-app-data"
+
+# A temp folder like any other: a running app still needs what is new in it.
+[[generic]]
+id = "store-temp"
+title = ["{app} (Store-App, temporär)", "{app} (Store app, temporary)"]
+area = "programs"
+risk = "safe"
+what = ["Temporäre Dateien der Store-App {app}, älter als einen Tag", "Temporary files of the Store app {app}, older than one day"]
+after = ["Die App legt neue an, wenn sie sie braucht.", "The app creates new ones when it needs them."]
+windows = ["%LOCALAPPDATA%/Packages/*/AC/Temp"]
+min_age_days = 1
+source = "https://learn.microsoft.com/en-us/windows/apps/design/app-settings/store-and-retrieve-app-data"
+
+# Windows may empty TempState at any time, but some apps leave things of the user there. The Snipping Tool keeps
+# screenshots and recordings in it, often the only copy.
+[[generic]]
+id = "store-tempstate"
+title = ["{app} (Store-App, TempState)", "{app} (Store app, TempState)"]
+area = "programs"
+risk = "costs"
+what = ["Vorübergehende Dateien der Store-App {app}, älter als eine Woche", "Files the Store app {app} keeps for a while, older than a week"]
+after = ["Die App legt neue an. Was sie dort noch brauchte, liegt im Papierkorb.", "The app creates new ones. What it still needed is in the recycle bin."]
+windows = ["%LOCALAPPDATA%/Packages/*/TempState"]
+not = ["Microsoft.ScreenSketch_8wekyb3d8bbwe/TempState"]
+min_age_days = 7
+bin = true
+source = "https://learn.microsoft.com/en-us/windows/apps/design/app-settings/store-and-retrieve-app-data"
 
 [[generic]]
 id = "store-localcache"
-title = "Store-App: Cache im Paket"
+title = "{app} (LocalCache)"
 area = "programs"
 risk = "touchy"
-what = ["Cache im Ordner LocalCache einer Store-App", "Cache in the LocalCache folder of a Store app"]
+what = ["Zwischenspeicher im Ordner LocalCache der Store-App {app}", "Cache in the LocalCache folder of the Store app {app}"]
 after = ["Die App baut ihn neu auf. Manche Apps speichern dort auch eigene Daten.", "The app rebuilds it. Some apps also keep their own data there."]
 windows = ["%LOCALAPPDATA%/Packages/*/LocalCache"]
 folders = ["Cache"]
-source = "checked"
+bin = true
+source = "https://learn.microsoft.com/en-us/windows/apps/design/app-settings/store-and-retrieve-app-data"
 
 # --- Squirrel leftovers: old app-x.y.z folders (the newest one always stays) ---
 
 [[generic]]
 id = "squirrel-old-versions"
-title = "{app}: alte Programmfassungen"
+title = ["{app} (alte Fassungen)", "{app} (old versions)"]
 area = "programs"
 risk = "touchy"
 what = ["Alte Fassung von {app}, die das Update nicht mehr braucht", "Old version of {app} that the update no longer needs"]
@@ -112,7 +161,8 @@ after = ["Das Programm läuft mit der neuesten Fassung weiter. Ein Zurückrollen
 windows = ["%LOCALAPPDATA%/*/app-*"]
 proof = ["../Update.exe"]
 keep_newest = true
-source = "checked"
+bin = true
+source = "https://github.com/Squirrel/Squirrel.Windows/blob/develop/docs/using/update-process.md"
 
 # --- Linux: generic patterns. Found by layout, not by name. Each rule in own/ or "not" keeps its own folders. ---
 
@@ -120,25 +170,31 @@ source = "checked"
 
 [[generic]]
 id = "linux-xdg-cache"
-title = "{app} (Zwischenspeicher)"
+title = ["{app} (Zwischenspeicher)", "{app} (cache)"]
 area = "programs"
-risk = "safe"
+# Only what a rule of its own knows is safe. Not every program keeps to the specification, so this is never ticked.
+risk = "costs"
 what = ["Zwischenspeicher von {app}", "Cache of {app}"]
-after = ["Entsteht beim nächsten Gebrauch neu.", "Is created again the next time it is used."]
+after = ["Entsteht neu. Manches muss das Programm erst wieder laden.", "Is created again. Some of it the program has to download first."]
 linux = ["$XDG_CACHE_HOME/*"]
-not = ["thumbnails", "mesa_shader_cache", "nvidia", "kio_http", "huggingface", "ms-playwright", "tracker", "tracker3", "baloo", "lutris", "spotify", "thunderbird"]
+# Rules or modules of their own, or not dispensable. The first line holds things of the user that do not come back: the
+# local history of JetBrains and Android Studio, files rclone has not uploaded yet, undo and unsaved texts of editors,
+# the history of zsh and of the clipboard, changed build files of AUR packages, the crontab before the last change.
+not = ["JetBrains", "Google", "rclone", "vim", "nvim", "emacs", "doom", "zsh", "cliphist", "clipman", "yay", "paru", "crontab",
+    "google-chrome", "chromium", "microsoft-edge", "BraveSoftware", "vivaldi", "opera", "thorium", "mozilla", "librewolf", "waterfox", "zen", "floorp", "thumbnails", "mesa_shader_cache", "nvidia", "kio_http", "huggingface", "ms-playwright", "tracker", "tracker3", "baloo", "lutris", "spotify", "thunderbird"]
 source = "https://specifications.freedesktop.org/basedir-spec/latest/"
 
 # Snap: the cache of a snap app lives in its common folder.
 
 [[generic]]
 id = "linux-snap-cache"
-title = "Snap-App: {app}"
+title = ["Snap-App: {app}", "Snap app: {app}"]
 area = "programs"
-risk = "safe"
-what = ["Zwischenspeicher einer Snap-App", "Cache of a Snap app"]
-after = ["Die App legt ihn beim nächsten Start neu an.", "The app creates it again at the next start."]
+risk = "costs"
+what = ["Zwischenspeicher der Snap-App {app}", "Cache of the Snap app {app}"]
+after = ["Die App legt ihn neu an. Manches muss sie erst wieder laden.", "The app creates it again. Some of it has to be downloaded first."]
 linux = ["~/snap/*/common/.cache/*"]
+not = ["JetBrains", "Google", "rclone", "vim", "nvim", "emacs"]
 source = "https://snapcraft.io/docs/environment-variables"
 
 # Electron and Chromium programs in the config folder: the layout proof is "Local State" next to the cache folders.
@@ -152,18 +208,19 @@ what = ["Zwischenspeicher von {app}", "Cache of {app}"]
 after = ["Entsteht beim nächsten Start neu.", "Is created again at the next start."]
 linux = ["$XDG_CONFIG_HOME/*", "~/.var/app/*/config/*", "~/snap/*/current/.config/*"]
 proof = ["Local State"]
-folders = ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache", "Service Worker/CacheStorage", "Service Worker/ScriptCache", "Crashpad/reports", "Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/Service Worker/CacheStorage"]
+folders = ["Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "ShaderCache", "Service Worker/CacheStorage", "Service Worker/ScriptCache", "Crashpad/reports", "Partitions/*/Cache", "Partitions/*/Code Cache", "Partitions/*/GPUCache", "Partitions/*/DawnGraphiteCache", "Partitions/*/DawnWebGPUCache", "Partitions/*/Service Worker/CacheStorage", "Partitions/*/Service Worker/ScriptCache", "WebStorage/*/CacheStorage", "CachedData", "CachedExtensionVSIXs", "Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/Service Worker/CacheStorage"]
+not = ["google-chrome", "chromium", "microsoft-edge", "vivaldi", "opera", "thorium"]
 source = "https://specifications.freedesktop.org/basedir-spec/latest/"
 
 # Logs in the state folder (XDG state spec): only plain and rotated log files.
 
 [[generic]]
 id = "linux-state-logs"
-title = "{app} (Protokolle)"
+title = ["{app} (Protokolle)", "{app} (logs)"]
 area = "traces"
 risk = "safe"
 what = ["Protokolle von {app}", "Logs of {app}"]
 after = ["Neue Protokolle entstehen beim nächsten Gebrauch.", "New logs appear the next time it is used."]
 linux = ["~/.local/state/*"]
-only = ["*.log", "*.log.[0-9]"]
+only = ["*.log", "*.log.?"]
 source = "https://specifications.freedesktop.org/basedir-spec/latest/"
