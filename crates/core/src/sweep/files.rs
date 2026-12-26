@@ -1089,10 +1089,12 @@ mod tests {
             asked.extend(below.filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir())).map(|e| e.path()));
         }
         let quick: Vec<bool> = asked.iter().map(|folder| work.closed(folder).0).collect();
-        let whole: Vec<bool> = asked.iter().map(|folder| rights::only_admins(folder).unwrap_or(false)).collect();
-        assert!(whole.contains(&true) && whole.contains(&false), "both answers are there");
-        let wrong = quick.iter().zip(&whole).position(|(a, b)| a != b);
-        assert_eq!(wrong, None, "number of the folder in the list");
+        let whole: Vec<_> = asked.iter().map(|folder| rights::only_admins(folder).ok()).collect();
+        assert!(whole.contains(&Some(true)) && whole.contains(&Some(false)), "both answers are there");
+        for ((folder, quick), whole) in asked.iter().zip(quick).zip(whole) {
+            // The folders of other tests come and go meanwhile. For one that is gone there is no second answer.
+            assert!(whole.is_none_or(|whole| whole == quick), "{folder:?}: {quick}");
+        }
     }
 
     #[test]
