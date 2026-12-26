@@ -1798,14 +1798,31 @@ mod tests {
     #[test]
     fn only_a_licence_file_is_the_mark_of_a_package() {
         for name in [
-            "LICENSE", "license", "LICENSE-MIT", "LICENSE.txt", "License.md", "LICENSE-APACHE-2.0.txt",
-            "LICENSE_1_0.txt", "COPYING", "COPYING.LESSER", "COPYING.GPLv3",
+            "LICENSE",
+            "license",
+            "LICENSE-MIT",
+            "LICENSE.txt",
+            "License.md",
+            "LICENSE-APACHE-2.0.txt",
+            "LICENSE_1_0.txt",
+            "COPYING",
+            "COPYING.LESSER",
+            "COPYING.GPLv3",
         ] {
             assert!(is_license(name.as_ref()), "{name}");
         }
         for name in [
-            "License agreement.docx", "License agreement.txt", "licensed.pdf", "licenses", "LICENSE.pdf",
-            "LICENSE-MIT.docx", "license.js", "license-server.log", "copying.rs", "copying_notes.txt", "my LICENSE",
+            "License agreement.docx",
+            "License agreement.txt",
+            "licensed.pdf",
+            "licenses",
+            "LICENSE.pdf",
+            "LICENSE-MIT.docx",
+            "license.js",
+            "license-server.log",
+            "copying.rs",
+            "copying_notes.txt",
+            "my LICENSE",
         ] {
             assert!(!is_license(name.as_ref()), "{name}");
         }
