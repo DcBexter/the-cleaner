@@ -4082,6 +4082,7 @@ dependencies = [
  "serde_json",
  "sys-locale",
  "tempfile",
+ "windows",
  "winresource",
 ]
 

@@ -52,6 +52,10 @@ base64 = "0.23"
 egui_kittest = "0.38"
 tempfile = "3"
 
+# Where the taskbar leaves room for the window, see src/screen.rs. In the tree already by way of the core.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
+
 [target.'cfg(windows)'.build-dependencies]
 winresource = { version = "0.1", default-features = false }
 

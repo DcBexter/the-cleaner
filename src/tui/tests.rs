@@ -193,6 +193,43 @@ fn ticks_and_hidden_findings_are_kept_in_the_settings() {
     assert!(tui.found.iter().any(|one| one.finding.id == id));
 }
 
+/// Whatever is kept as somebody's own choice counts for good, also when we would no longer recommend it.
+#[test]
+fn a_tick_we_recommend_anyway_is_not_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    let mut tui = sample();
+    tui.file = Some(file.clone());
+    let ours = tui.ticked.clone();
+    press(&mut tui, "a");
+    assert!(tui.ticked.len() < ours.len() && !Settings::load(&file).unwrap().ticks.is_empty());
+    press(&mut tui, "a");
+    assert_eq!((&tui.ticked, Settings::load(&file).unwrap().ticks), (&ours, Default::default()));
+    // one alone, away and back again
+    press(&mut tui, "↓ ");
+    assert_eq!(Settings::load(&file).unwrap().ticks.len(), 1);
+    tui.key(KeyCode::Up.into());
+    press(&mut tui, " ");
+    assert_eq!((&tui.ticked, Settings::load(&file).unwrap().ticks), (&ours, Default::default()));
+}
+
+/// What an undone run brings back was looked up before, so it has to be looked up again.
+#[test]
+fn after_undoing_nothing_shows_how_it_was_before() {
+    let mut tui = sample();
+    let (id, all) = (tui.found[0].finding.id.clone(), tui.found.len());
+    press(&mut tui, "4/schnellstart\n y");
+    let is_off = |tui: &Tui| tui.items.iter().any(|item| get(&item.title).contains("Schnellstart") && !item.on);
+    assert!(is_off(&tui));
+    // both as after a cleaning
+    tui.found.retain(|one| one.finding.id != id);
+    press(&mut tui, "\x1b6\ny");
+    assert!(small(&mut tui).contains("Zurückgeholt: 7 Änderungen"));
+    assert_eq!(tui.found.len(), all);
+    press(&mut tui, "4");
+    assert!(!is_off(&tui));
+}
+
 #[test]
 fn settings_can_be_changed() {
     let mut tui = sample();

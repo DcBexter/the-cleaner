@@ -1,6 +1,8 @@
 //! Language, numbers and dates, the way the person reads them.
 
 use cleaner_core::background::{Advice, Item, Kind};
+use cleaner_core::finding::WayBack;
+use cleaner_core::journal::Run;
 use cleaner_core::text::Text;
 use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -86,6 +88,34 @@ pub fn clean_up(size: u64) -> String {
 /// For something whose name nobody knows any more. An ID says nothing to anybody.
 pub fn a_change() -> String {
     t("Eine Änderung", "A change").to_owned()
+}
+
+/// "1 Änderung", "7 Änderungen"
+pub fn changes(count: u64) -> String {
+    many(count, t("Änderung", "change"), t("Änderungen", "changes"))
+}
+
+/// What can still be brought back of a run, in the window as in the terminal.
+pub fn back(run: &Run) -> String {
+    if run.undoable > 0 {
+        return format!("{} {}", changes(run.undoable as u64), t("zurückholbar", "can be undone"));
+    }
+    if run.undone {
+        return t("Zurückgeholt", "Undone").to_owned();
+    }
+    let done = || run.entries.iter().filter(|entry| entry.count > 0);
+    let some_in_bin = done().any(|entry| entry.back == WayBack::Bin || entry.in_bin > 0);
+    let some_gone = done().any(|entry| match entry.back {
+        WayBack::History => false,
+        WayBack::Bin => entry.in_bin < entry.bytes,
+        WayBack::None => true,
+    });
+    match (some_in_bin, some_gone) {
+        (true, true) => t("Teils im Papierkorb", "Partly in the recycle bin"),
+        (true, false) => t("Im Papierkorb", "In the recycle bin"),
+        _ => t("Endgültig gelöscht", "Deleted for good"),
+    }
+    .to_owned()
 }
 
 /// How large a finding is. Entries in a database or the registry have no size worth naming, so they are counted.

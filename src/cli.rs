@@ -24,7 +24,7 @@ use cleaner_core::settings::Settings;
 use cleaner_core::speed::{Help, Level};
 use cleaner_core::{Area, Progress, Risk, Wanted, context, elevate, stop};
 use rust_bausteine::update::{self, Program, TEXTS};
-use say::{Clock, amount, bytes, get, many, number, t};
+use say::{Clock, amount, bytes, changes, get, many, number, t};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::cmp::Reverse;
@@ -668,7 +668,7 @@ impl Cli {
         let mut open = world::merged(self.carry_out(&Task::undo(self.world, run), run.undoable));
         if !self.args.json && !open.done.is_empty() {
             let count: u64 = open.done.iter().map(|done| done.count).sum();
-            print(&format!("{} {}", t("Zurückgeholt:", "Undone:"), number_of_changes(count)))?;
+            print(&format!("{} {}", t("Zurückgeholt:", "Undone:"), changes(count)))?;
             if open.open.is_empty() {
                 return Ok(DONE);
             }
@@ -965,10 +965,6 @@ fn warn_of(findings: &[Finding]) {
         );
         eprintln!("{text}");
     }
-}
-
-fn number_of_changes(count: u64) -> String {
-    many(count, t("Änderung", "change"), t("Änderungen", "changes"))
 }
 
 /// The command that shows the same as a tab of the program.

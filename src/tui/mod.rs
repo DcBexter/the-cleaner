@@ -13,7 +13,7 @@ mod tests;
 pub use draw::{every_name, kind_name, level_name, risk_code, risk_name, run_state};
 
 use crate::fetch::{self, Outcome};
-use crate::say::{self, Clock, get, many, t};
+use crate::say::{self, Clock, changes, get, t};
 use crate::work;
 use crate::world::{self, Found, Installed, Task, World};
 use crate::{Extra, PROGRAM, ask_for_admin, harmless, must_be_named, watched};
@@ -918,12 +918,22 @@ impl Tui {
                 self.ticked.remove(id)
             };
         }
-        // What has to be named counts for this time only. Weeks later nobody remembers that tick.
-        let named: HashSet<&String> =
-            self.found.iter().map(|one| &one.finding).filter(|one| must_be_named(one)).map(|one| &one.id).collect();
-        let kept: Vec<(String, bool)> = all.iter().filter(|(id, _)| !named.contains(id)).cloned().collect();
-        if !kept.is_empty() {
-            self.store(|set| set.ticks.extend(kept.iter().cloned()));
+        // What has to be named counts for this time only. Weeks later nobody remembers that tick. What we recommend
+        // anyway is nobody's own choice: kept, it would still count when we no longer recommend it.
+        let new: HashMap<String, bool> = all.into_iter().collect();
+        let own = self.found.iter().map(|one| &one.finding).filter(|one| !must_be_named(one) && !one.fresh);
+        let own: Vec<(String, Option<bool>)> = own
+            .filter_map(|one| new.get(&one.id).map(|&on| (one.id.clone(), (one.ticked != on).then_some(on))))
+            .collect();
+        if !own.is_empty() {
+            self.store(|set| {
+                for (id, own) in &own {
+                    match own {
+                        Some(on) => set.ticks.insert(id.clone(), *on),
+                        None => set.ticks.remove(id),
+                    };
+                }
+            });
         }
     }
 
@@ -1182,14 +1192,23 @@ impl Tui {
                     }
                 }
             },
-            Then::Undo(_) => match first {
-                Some(why) => self.warn(why),
-                None => {
-                    let count = report.done.iter().map(|done| done.count).sum();
-                    let changes = many(count, t("Änderung", "change"), t("Änderungen", "changes"));
-                    self.say(format!("{} {changes}", t("Zurückgeholt:", "Undone:")));
+            Then::Undo(_) => {
+                match first {
+                    Some(why) => self.warn(why),
+                    None => {
+                        let count = report.done.iter().map(|done| done.count).sum();
+                        self.say(format!("{} {}", t("Zurückgeholt:", "Undone:"), changes(count)));
+                    }
                 }
-            },
+                if !report.done.is_empty() {
+                    // what was found since then may be wrong now
+                    self.loaded[Tab::Background as usize] = false;
+                    if self.tab == Tab::Background {
+                        self.load(Tab::Background);
+                    }
+                    self.load(Tab::Clean);
+                }
+            }
             Then::Clear => match first {
                 Some(why) => self.warn(why),
                 None => self.say(t("Der Verlauf ist leer.", "The history is empty.")),

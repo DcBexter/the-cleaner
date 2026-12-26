@@ -4,6 +4,8 @@
 mod fetch;
 #[cfg(unix)]
 mod launcher;
+#[cfg(windows)]
+mod screen;
 mod ui;
 mod world;
 
@@ -88,7 +90,8 @@ fn main() -> eframe::Result {
         .with_icon(icon.clone())
         // Wayland finds the-cleaner.desktop by this name
         .with_app_id("the-cleaner");
-    if start.shot.is_some() {
+    let picture = start.shot.is_some();
+    if picture {
         // the picture is `--scale` times as large, whatever the screen has
         let scale = start.scale.unwrap_or(1.0);
         viewport = viewport.with_inner_size([w * scale, h * scale]).with_min_inner_size([1.0, 1.0]);
@@ -96,7 +99,13 @@ fn main() -> eframe::Result {
     } else {
         viewport = viewport.with_inner_size([w, h]);
     }
-    let options = || eframe::NativeOptions { centered: true, viewport: viewport.clone(), ..Default::default() };
+    let options = || eframe::NativeOptions {
+        centered: true,
+        viewport: viewport.clone(),
+        #[cfg(windows)]
+        window_builder: if picture { None } else { Some(Box::new(screen::fit)) },
+        ..Default::default()
+    };
     let run = rust_bausteine::window::run(
         PROGRAM.name,
         options,

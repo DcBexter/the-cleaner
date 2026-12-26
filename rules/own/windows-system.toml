@@ -339,7 +339,8 @@ source = "Winapp2: Windows Taskbar *"
 id = "trace-jump-lists"
 title = ["Sprunglisten der Programme", "Jump lists of programs"]
 area = "traces"
-risk = "safe"
+# What somebody pinned there does not come back by itself, so the window asks first.
+risk = "costs"
 what = ["Zuletzt geöffnete Dateien, die Programme in der Taskleiste zeigen", "Recent files that programs show in the taskbar"]
 after = ["Die Listen füllen sich wieder mit neuen Dateien. Was Sie in Sprunglisten angeheftet haben, verschwindet auch. Im Explorer Angeheftetes bleibt.", "The lists fill again with new files. What you have pinned in jump lists goes as well. What is pinned in Explorer stays."]
 windows = ["%APPDATA%/Microsoft/Windows/Recent/AutomaticDestinations", "%APPDATA%/Microsoft/Windows/Recent/CustomDestinations"]

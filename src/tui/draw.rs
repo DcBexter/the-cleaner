@@ -2,7 +2,7 @@
 //! nothing is said by colour alone: without colours there is still a sign or a word for it.
 
 use super::{List, Only, Order, Page, Row, TABS, Tab, Then, Tui, ways};
-use crate::say::{self, Clock, amount, bytes, get, many, number, t};
+use crate::say::{self, Clock, amount, back, bytes, get, many, number, t};
 use crate::world::Found;
 use crate::{PROGRAM, explained, harmless, marks, translate, way_back};
 use cleaner_core::background::Kind;
@@ -155,11 +155,7 @@ pub fn every_name(every: Option<Every>) -> &'static str {
 
 /// What can still be done about a run.
 pub fn run_state(run: &Run) -> String {
-    let state = match run.undoable {
-        _ if run.undone => t("zurückgeholt", "undone").to_owned(),
-        0 => t("nicht umkehrbar", "cannot be undone").to_owned(),
-        count => format!("{} {}", number(count as u64), t("umkehrbar", "can be undone")),
-    };
+    let state = back(run);
     if run.admin { format!("{state}, {}", t("mit Adminrechten", "as administrator")) } else { state }
 }
 
@@ -862,7 +858,8 @@ impl Tui {
             }
             Tab::History => {
                 let run = &self.runs[i];
-                lines.push(bold(&self.clock.moment(run.time)));
+                // in the list there may be no room for all of it
+                lines.push(bold(&format!("{} · {}", self.clock.moment(run.time), run_state(run))));
                 if run.entries.is_empty() {
                     lines.push(dim(t("Das Protokoll war aus.", "The log was off.")));
                 }

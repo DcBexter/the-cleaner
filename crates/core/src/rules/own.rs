@@ -416,6 +416,15 @@ mod tests {
         assert!(met > 0, "at least the pinned folders of Explorer");
     }
 
+    /// The folders pinned in Explorer lie among the jump lists. What programs have pinned goes, so nobody may get rid of
+    /// it without a question.
+    #[test]
+    fn what_somebody_pinned_stays_in_explorer_and_is_asked_about_elsewhere() {
+        let rule = rules().iter().find(|rule| rule.id == "trace-jump-lists").unwrap();
+        assert!(rule.keep.iter().any(|name| name == "f01b4d95cf55d32a.automaticDestinations-ms"));
+        assert_eq!(risk(&rule.risk), Some(crate::Risk::Costs));
+    }
+
     /// What CCleaner clears from the start, and `sweep` lets each of them go.
     #[test]
     fn the_traces_of_windows_are_complete_and_may_go() {
