@@ -72,6 +72,7 @@ mod windows {
         if !on_a_runner() {
             return;
         }
+        let _turn = crate::speed::TURNS.lock().unwrap_or_else(|e| e.into_inner());
         let places = [r"HKCU\Environment", r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment"];
         for key in places {
             let real = registry::value(key, "Path").unwrap();
