@@ -13,6 +13,7 @@ mod pins;
 mod projects;
 mod running;
 mod versions;
+pub(crate) mod worktrees;
 
 pub(crate) use builds::unchanged;
 
@@ -32,7 +33,12 @@ pub fn find(cx: &Context, found: &(dyn Fn(Finding) + Sync)) {
         // Asked while the drives are searched, everybody needs it afterwards.
         scope.spawn(used);
         // Which versions are still needed is only known when every project was seen.
-        projects::find(cx, &used, found, &|pins| versions::find(cx, pins, used(), found));
+        projects::find(cx, &used, found, &|pins| {
+            thread::scope(|scope| {
+                scope.spawn(|| worktrees::find(cx, used(), &pins.repositories, &pins.built, found));
+                versions::find(cx, pins, used(), found);
+            });
+        });
     });
 }
 
@@ -74,7 +80,14 @@ mod test {
         println!("in use: {:?}", began.elapsed());
         super::projects::find(&cx, &|| &used, &found, &|pins| {
             println!("searched: {:?}, {} files, not read: {:?}", began.elapsed(), pins.files.len(), pins.denied);
-            super::versions::find(&cx, pins, &used, &found);
+            std::thread::scope(|scope| {
+                // To compare: how long does everything take without them?
+                if std::env::var_os("WITHOUT_WORKTREES").is_none() {
+                    scope.spawn(|| super::worktrees::find(&cx, &used, &pins.repositories, &pins.built, &found));
+                }
+                super::versions::find(&cx, pins, &used, &found);
+            });
+            println!("worktrees and versions: {:?}", began.elapsed());
         });
         println!("all sizes: {:?}", began.elapsed());
         super::containers::find(&cx, &found);

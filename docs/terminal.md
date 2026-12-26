@@ -67,7 +67,7 @@ Mit `--json` antwortet jeder Befehl mit einem JSON-Dokument auf der Standardausg
 
 ```json
 {
-  "bytes": 174316445696,
+  "bytes": 174535581696,
   "findings": [
     {
       "admin": false,
@@ -110,7 +110,7 @@ Mit `--json` antwortet jeder Befehl mit einem JSON-Dokument auf der Standardausg
 - `ticked`: `clean` nimmt es ohne `--only` mit
 - `new`: Die Regel ist neu und noch nicht geprüft.
 - `running`: Dieses Programm läuft und muss vorher geschlossen werden.
-- `way_back`: `history` lässt sich mit `history undo` zurückholen, `bin` liegt im Papierkorb, `none` ist endgültig
+- `way_back`: `history` lässt sich mit `history undo` zurückholen, `bin` liegt im Papierkorb (bei einem Worktree das, was es nur dort gab), `none` ist endgültig
 
 `orphans --json` und `clean --dry-run --json` haben dieselbe Form.
 

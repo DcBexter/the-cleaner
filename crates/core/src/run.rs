@@ -176,6 +176,14 @@ unsafe extern "system" {
     fn NtResumeProcess(process: windows::Win32::Foundation::HANDLE) -> windows::Win32::Foundation::NTSTATUS;
 }
 
+/// What a program is told besides its arguments: of our own variables those that begin with `without` are left out, then
+/// the ones in `with` are added.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Vars<'a> {
+    pub without: &'a str,
+    pub with: &'a [(&'a str, &'a str)],
+}
+
 /// Where the answer of a program comes from
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Heard {
@@ -184,12 +192,18 @@ enum Heard {
 }
 
 /// Starts the program as the root of a tree. `heard`: it answers a question, so it has no window and ends with us.
-fn start(program: &Path, args: &[&str], heard: Option<Heard>) -> Result<(Child, Tree), RunError> {
+fn start(program: &Path, args: &[&str], vars: Vars, heard: Option<Heard>) -> Result<(Child, Tree), RunError> {
     if !program.is_absolute() {
         return Err(RunError::NotAbsolute);
     }
     let bound = heard.is_some();
     let mut command = Command::new(program);
+    let out = |name: &std::ffi::OsString| {
+        let (name, start) = (name.as_encoded_bytes(), vars.without.as_bytes());
+        !start.is_empty() && name.len() >= start.len() && name[..start.len()].eq_ignore_ascii_case(start)
+    };
+    std::env::vars_os().map(|(name, _)| name).filter(out).for_each(|name| _ = command.env_remove(name));
+    command.envs(vars.with.iter().copied());
     let pipe = |from| if heard == Some(from) { Stdio::piped() } else { Stdio::null() };
     command.stdin(Stdio::null()).stdout(pipe(Heard::Output)).stderr(pipe(Heard::Errors));
     #[cfg(unix)]
@@ -258,7 +272,7 @@ impl Family {
     fn start(program: &Path, args: &[&str]) -> Result<Self, RunError> {
         #[cfg(windows)]
         let strangers = processes().into_iter().map(|(id, _)| id).collect();
-        match start(program, args, None) {
+        match start(program, args, Vars::default(), None) {
             Ok((child, tree)) => Ok(Self {
                 #[cfg(windows)]
                 line: Descent::new(strangers, child.id()),
@@ -596,17 +610,35 @@ fn decode(bytes: &[u8]) -> String {
 /// Starts `program` with `args`. When the time is up or `stop` is set, the whole tree ends. Only for questions, never for
 /// something that changes the system.
 pub fn run(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> Result<Output, RunError> {
-    ask(program, args, limits, stop, Heard::Output)
+    ask(program, args, Vars::default(), limits, stop, Heard::Output)
+}
+
+/// [`run`] with other variables than ours.
+pub fn run_with(
+    program: &Path,
+    args: &[&str],
+    vars: Vars,
+    limits: Limits,
+    stop: &AtomicBool,
+) -> Result<Output, RunError> {
+    ask(program, args, vars, limits, stop, Heard::Output)
 }
 
 /// Like [`run`], but the output is what the program writes as errors. For tools that answer that way, such as rpm.
 #[cfg(unix)]
 pub fn run_for_errors(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool) -> Result<Output, RunError> {
-    ask(program, args, limits, stop, Heard::Errors)
+    ask(program, args, Vars::default(), limits, stop, Heard::Errors)
 }
 
-fn ask(program: &Path, args: &[&str], limits: Limits, stop: &AtomicBool, heard: Heard) -> Result<Output, RunError> {
-    let (mut child, tree) = start(program, args, Some(heard))?;
+fn ask(
+    program: &Path,
+    args: &[&str],
+    vars: Vars,
+    limits: Limits,
+    stop: &AtomicBool,
+    heard: Heard,
+) -> Result<Output, RunError> {
+    let (mut child, tree) = start(program, args, vars, Some(heard))?;
     let pipe: Option<Box<dyn Read + Send>> = match heard {
         Heard::Output => child.stdout.take().map(|pipe| Box::new(pipe) as _),
         Heard::Errors => child.stderr.take().map(|pipe| Box::new(pipe) as _),

@@ -39,6 +39,9 @@ pub struct Entry {
     /// The first folder, key or service. Empty for traces: of those only the number is kept.
     pub path: String,
     pub bytes: u64,
+    /// See [`Done::in_bin`]
+    #[serde(default)]
+    pub in_bin: u64,
     #[serde(default)]
     pub count: u64,
     /// Why it was there to delete: the sentence of the finding. Empty in lines of older versions.
@@ -334,6 +337,7 @@ impl Journal {
                                 title,
                                 path,
                                 bytes: 0,
+                                in_bin: 0,
                                 count,
                                 what: Text::default(),
                                 source: None,
@@ -423,7 +427,7 @@ impl Journal {
             }
             if count > 0 {
                 let changes: Vec<Backup> = stuck.into_iter().map(|(backup, _)| backup).collect();
-                report.done.push(Done { id: finding.clone(), bytes: 0, count });
+                report.done.push(Done { id: finding.clone(), bytes: 0, in_bin: 0, count });
                 // If this fails, a second try finds everything as before already.
                 let _ = self.save(run, n, changes.len(), || Saving { finding, title, account, changes });
             }
@@ -629,7 +633,8 @@ pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
-/// The number of a run: the time in milliseconds, so the numbers sort like the runs.
+/// The number of a run: the time in milliseconds, so the numbers sort like the runs. Two threads that ask at the same
+/// moment get the same one. For runs `Journal::begin` takes care of that, a name needs a word of its own beside it.
 pub fn new_run() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
@@ -648,6 +653,7 @@ mod tests {
             title: Text::same("x"),
             path: "p".into(),
             bytes: 3,
+            in_bin: 0,
             count: 2,
             what: Text::default(),
             source: None,

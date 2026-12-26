@@ -15,7 +15,6 @@ use crate::finding::{Change, Start};
 use crate::key::Key;
 use crate::places::known_folder;
 use crate::sweep;
-use crate::sweep::tasks::Com;
 use crate::text::{Text, t};
 use owner::Owner;
 use process::{About, Files, Helpers, PATIENCE, Process, Processes, Usage, is_below, is_file, same};
@@ -227,10 +226,7 @@ pub(super) fn list(cx: &Context, found: &(dyn Fn(Item) + Sync)) {
     thread::scope(|scope| {
         let (running, tasks) = mpsc::channel();
         let services = scope.spawn(|| service::all(parts));
-        let entries = scope.spawn(|| {
-            let _com = Com::start();
-            autostart::all(parts)
-        });
+        let entries = scope.spawn(|| autostart::all(parts));
         scope.spawn(|| task::report(parts, running, &used, found));
 
         let processes = Processes::now();

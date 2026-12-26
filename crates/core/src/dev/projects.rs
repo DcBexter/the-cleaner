@@ -6,7 +6,7 @@ use super::git::{self, Repos, Tracked};
 use super::paths::{below, expand, is_in, is_local, is_plain_folder, key, mounts, read, without_dots};
 use super::pins::{self, Pins};
 use super::running::Used;
-use super::{builds, versions};
+use super::{builds, versions, worktrees};
 use crate::context::Context;
 use crate::finding::{Built, FileSet, Finding, Risk, Way, wildcard};
 use crate::places;
@@ -146,7 +146,7 @@ pub(super) struct Rule {
     marker: Vec<String>,
     pub folders: Vec<String>,
     #[serde(default)]
-    proof: Vec<String>,
+    pub proof: Vec<String>,
     #[serde(default)]
     pub busy: Vec<String>,
     #[serde(default)]
@@ -232,7 +232,7 @@ pub(super) struct Part {
 
 impl Part {
     pub fn set(&self) -> FileSet {
-        let built = Built { newest: i64::MAX, count: u64::MAX, repos: &self.rule.repos };
+        let built = Built { newest: i64::MAX, count: u64::MAX, repos: &self.rule.repos, proven: false };
         FileSet { whole: true, built: Some(built), ..FileSet::all(self.folder.clone(), Way::ForGood) }
     }
 }
@@ -433,17 +433,56 @@ fn search(cx: &Context, starts: &Starts, send: mpsc::Sender<Project>) -> Option<
             if enter { Go::Into } else { Go::Over }
         });
     };
-    for group in [&starts.first, &starts.then] {
+    let look_in = |group: &[PathBuf]| {
         thread::scope(|scope| group.iter().for_each(|start| drop(scope.spawn(|| walk(start)))));
         hunt.settle(!late.load(Relaxed));
-    }
+    };
+    look_in(&starts.first);
+    look_in(&starts.then);
+    // The rule for temp folders leaves working copies alone, so nobody else would look at what was built there.
+    let repositories: Vec<PathBuf> = lock(&hunt.repositories).iter().cloned().collect();
+    look_in(&worktrees::among_temp(&repositories));
     let sorted = |list: Mutex<Vec<PathBuf>>| {
         let mut list = list.into_inner().unwrap_or_else(|e| e.into_inner());
         list.sort();
         list.dedup();
         list
     };
-    (!late.into_inner()).then(|| Pins { files: sorted(pins), denied: sorted(denied) })
+    let built = std::mem::take(&mut *lock(&hunt.offered));
+    (!late.into_inner()).then(|| Pins { files: sorted(pins), denied: sorted(denied), repositories, built })
+}
+
+/// The build folders in a working copy that have to do with these paths: those the paths lie in, and those in them. By
+/// the same rules as in the search, but without asking Git: whoever asks knows already what it keeps track of.
+pub(super) fn built_in(cx: &Context, top: &Path, paths: &[PathBuf]) -> Vec<Part> {
+    let starts = Starts::default();
+    let hunt = Hunt::new(cx, &starts, mpsc::channel().0);
+    let mut parts: Vec<Part> = Vec::new();
+    let mut add = |folder: PathBuf, home: &Path, rule| {
+        if !parts.iter().any(|known| folder.starts_with(&known.folder)) {
+            parts.retain(|known| !known.folder.starts_with(&folder));
+            parts.push(Part { folder, home: home.to_path_buf(), rule, untracked: true, maybe_program: false });
+        }
+    };
+    let mut asked = HashSet::new();
+    for path in paths {
+        for folder in path.ancestors().take_while(|above| above.starts_with(top)) {
+            if !asked.insert(folder.to_path_buf()) {
+                break;
+            }
+            let here = Here::read(cx, folder);
+            hunt.parts(folder, &here).into_iter().for_each(|(part, rule)| add(part, folder, rule));
+            let rule = folder.file_name().and_then(|name| hunt.anywhere.get(&name.to_string_lossy().to_lowercase()));
+            let mut above = folder.ancestors().skip(1).take_while(|above| above.starts_with(top));
+            let marked = |rule: &&&'static Rule| {
+                above.any(|above| Here::read(cx, above).is_marked(&hunt, above, rule)) && is_plain_folder(folder)
+            };
+            if let Some(rule) = rule.filter(marked) {
+                add(folder.to_path_buf(), folder, rule);
+            }
+        }
+    }
+    parts
 }
 
 /// A folder and everything above it, all from [`key`]
@@ -493,6 +532,8 @@ struct Hunt<'a> {
     parts: Mutex<Vec<(PathBuf, Part)>>,
     /// The same as keys. Nobody enters them.
     built: Mutex<HashSet<String>>,
+    /// The ones that went out for measuring
+    offered: Mutex<Vec<PathBuf>>,
     /// The last change of a file directly in a folder. Split, because every file is noted.
     changes: [Mutex<HashMap<PathBuf, i64>>; SHELVES],
     hasher: RandomState,
@@ -532,6 +573,7 @@ impl<'a> Hunt<'a> {
             led: Mutex::default(),
             parts: Mutex::default(),
             built: Mutex::default(),
+            offered: Mutex::default(),
             changes: std::array::from_fn(|_| Mutex::default()),
             hasher: RandomState::new(),
             titles: Mutex::default(),
@@ -656,6 +698,8 @@ impl<'a> Hunt<'a> {
         // What lies in a folder has to come right behind it, before `target-2` comes behind `target`.
         parts.sort_by_cached_key(|(_, part)| key(&part.folder).replace('/', "\0"));
         parts.dedup_by(|(_, inner), (_, outer)| is_in(&key(&inner.folder), &key(&outer.folder)));
+
+        lock(&self.offered).extend(parts.iter().map(|(_, part)| part.folder.clone()));
 
         let (repositories, led) = (lock(&self.repositories), lock(&self.led));
         let with_parts: HashSet<PathBuf> = parts.iter().map(|(project, _)| project.clone()).collect();
@@ -918,6 +962,24 @@ mod tests {
 
     fn all<const N: usize>(list: [(&str, (Risk, bool)); N]) -> Found {
         list.map(|(name, state)| (name.to_owned(), state)).into()
+    }
+
+    /// Nobody walks through temp folders, but the repository says that there is one. The folder of the test is in one.
+    #[test]
+    fn a_worktree_in_a_temp_folder_is_a_project_too() {
+        let (_dir, root) = folder();
+        if !places::temp_root(&root) {
+            return;
+        }
+        make(&root, &["work/app/.git/HEAD", "temp/x/Cargo.toml", "temp/x/target/CACHEDIR.TAG", "temp/x/target/a.rlib"]);
+        let (entry, tree) = (root.join("work/app/.git/worktrees/x"), root.join("temp/x"));
+        plant(&root, "temp/x/.git", &format!("gitdir: {}\n", entry.display()));
+        plant(&entry, "gitdir", &format!("{}\n", tree.join(".git").display()));
+        plant(&entry, "commondir", "../..\n");
+        plant(&entry, "HEAD", "ref: refs/heads/x\n");
+        let found = search_in(&root.join("work"), &fake(&root), month(), &Used::default()).0;
+        let sets: Vec<_> = found.iter().flat_map(|one| one.plan_files().unwrap()).collect();
+        assert!(sets.len() == 1 && key(&sets[0].folder) == key(&tree.join("target")));
     }
 
     #[test]

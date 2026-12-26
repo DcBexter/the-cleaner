@@ -429,6 +429,12 @@ impl Places {
         self.temp.contains(&norm(folder))
     }
 
+    /// Lies the folder of this set in a temp folder, or one in it?
+    pub(crate) fn meets_temp(&self, set: &FileSet) -> bool {
+        let key = norm(&set.folder);
+        self.temp.iter().any(|temp| is_in(&key, temp) || (set.deep && is_in(temp, &key)))
+    }
+
     /// The set as it may be deleted, or `None`. `sweep::files` asks with the folder as it was named and with the
     /// folder as it really is.
     pub(crate) fn guard(&self, mut set: FileSet) -> Option<FileSet> {
@@ -448,8 +454,10 @@ impl Places {
             _ => return None,
         }
         let key = norm(&set.folder);
-        // Also when the temp folder lies somewhere below: the walk would come through it.
-        if self.temp.iter().any(|temp| is_in(&key, temp) || (set.deep && is_in(temp, &key))) {
+        // Also when the temp folder lies somewhere below: the walk would come through it. A worktree was asked about more
+        // than its age, and folders in it look new as soon as something in them is gone.
+        let proven = set.built.as_ref().is_some_and(|built| built.proven);
+        if !proven && self.meets_temp(&set) {
             set.older_than_days = Some(set.older_than_days.unwrap_or(0).max(TEMP_DAYS));
         }
         set.whole &= !self.temp.contains(&key);

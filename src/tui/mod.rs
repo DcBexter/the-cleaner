@@ -1240,9 +1240,7 @@ pub fn not_by_itself() -> &'static str {
 
 /// Is something of what was done in the recycle bin, and can something be undone in the history?
 pub fn ways(report: &Report, findings: &[Finding]) -> (bool, bool) {
-    let way = |way| {
-        let done = |finding: &&Finding| report.done.iter().any(|done| done.id == finding.id);
-        findings.iter().filter(done).any(|finding| finding.way_back() == way)
-    };
-    (way(WayBack::Bin), way(WayBack::History))
+    let done = |finding: &&Finding| report.done.iter().any(|done| done.id == finding.id);
+    let undoable = findings.iter().filter(done).any(|finding| finding.way_back() == WayBack::History);
+    (report.done.iter().any(|done| done.in_bin > 0), undoable)
 }

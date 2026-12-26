@@ -56,6 +56,11 @@ impl Used {
         Self { running: programs(), named, started: plain(&commands.join("\n")) }
     }
 
+    /// Only what runs, for a last look right before deleting.
+    pub fn running() -> Self {
+        Self { running: programs(), ..Self::default() }
+    }
+
     /// Runs a program from this folder, or on Linux in it?
     pub fn runs_in(&self, folder: &str) -> bool {
         self.running.iter().any(|path| is_in(path, folder))
@@ -238,10 +243,8 @@ fn started(_: &Context) -> (Vec<String>, Vec<PathBuf>) {
 /// The scheduled tasks this user may see, each as its description in XML.
 #[cfg(windows)]
 fn tasks() -> Vec<String> {
-    use windows::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
-    };
-    use windows::Win32::System::TaskScheduler::{ITaskFolder, ITaskService, TASK_ENUM_HIDDEN, TaskScheduler};
+    use crate::sweep::tasks::connect;
+    use windows::Win32::System::TaskScheduler::{ITaskFolder, TASK_ENUM_HIDDEN};
     use windows::Win32::System::Variant::VARIANT;
     use windows::core::{BSTR, Result};
 
@@ -266,22 +269,9 @@ fn tasks() -> Vec<String> {
     }
 
     let mut found = Vec::new();
-    // SAFETY: nothing is passed. If the thread already runs COM another way that is fine too, then it is not ours to end.
-    let started = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-    let connect = || {
-        // SAFETY: COM runs on this thread. Empty values mean this computer and this user.
-        unsafe {
-            let service: ITaskService = CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
-            let none = VARIANT::default();
-            service.Connect(&none, &none, &none, &none)?;
-            service.GetFolder(&BSTR::from("\\"))
-        }
-    };
-    let _: Result<()> = connect().and_then(|root| collect(&root, &mut found));
-    if started {
-        // SAFETY: belongs to the successful start above, on the same thread. Everything made with it is gone.
-        unsafe { CoUninitialize() };
-    }
+    // SAFETY: the service is connected.
+    let root = connect().and_then(|service| unsafe { service.GetFolder(&BSTR::from("\\")) });
+    let _ = root.and_then(|root| collect(&root, &mut found));
     found
 }
 

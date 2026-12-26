@@ -1,7 +1,7 @@
 ┌ The Cleaner [1 Aufräumen] 2 Speicherplatz  3 Programme  4 Hintergrund  5 Tempo  6 Verlauf ───────────────────────────┐
-│ Gewählt: 25,6 GB · 22 von 59 Funden, 162,3 GB                                                                        │
+│ Gewählt: 25,6 GB · 23 von 61 Funden, 162,5 GB                                                                        │
 │ ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │
-│   [-] Sicher  22 von 26 gewählt                                                                              29,4 GB │
+│   [-] Sicher  23 von 27 gewählt                                                                              29,4 GB │
 │   [x] wetterstation (Rust)  Ergebnisse vom Bauen, seit Wochen unberührt                 Entwickler            6,5 GB │
 │ ► [ ] schachuhr (Rust)  Ergebnisse vom Bauen, seit Wochen unberührt                     Entwickler            3,7 GB │
 │   [x] Temporäre Dateien  Reste von Installationen und Updates                           System                3,2 GB │
@@ -27,4 +27,4 @@
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
-└ Leer Haken  Enter aufräumen  a alle  d mehr  f Bereich  / suchen  s Einstellungen  ? Hilfe  q Ende ──────────── 3/29 ┘
+└ Leer Haken  Enter aufräumen  a alle  d mehr  f Bereich  / suchen  s Einstellungen  ? Hilfe  q Ende ──────────── 3/30 ┘

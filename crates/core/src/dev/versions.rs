@@ -972,7 +972,7 @@ mod tests {
 
     /// The versions of this tool nobody needs, and the hints, with the given files of projects.
     fn left(cx: &Context, id: &str, files: &[PathBuf]) -> (Vec<String>, Vec<Finding>) {
-        let pins = Pins { files: files.to_vec(), denied: Vec::new() };
+        let pins = Pins { files: files.to_vec(), ..Pins::default() };
         let (old, hints) = unneeded(cx, tool(id), &pins, &Texts::default(), &Used::now(cx));
         let mut names: Vec<String> = old.into_iter().map(|(item, _)| item.name).collect();
         names.sort();
@@ -1012,7 +1012,7 @@ mod tests {
 
     #[test]
     fn what_was_not_searched_is_named() {
-        let pins = |denied: &[&str]| Pins { files: Vec::new(), denied: denied.iter().map(PathBuf::from).collect() };
+        let pins = |denied: &[&str]| Pins { denied: denied.iter().map(PathBuf::from).collect(), ..Pins::default() };
         assert_eq!(unseen(&pins(&[])), None);
         assert!(unseen(&pins(&["/a"])).unwrap().de.ends_with(": /a."));
         assert!(unseen(&pins(&["/a", "/b"])).unwrap().en.contains("2 folders"));

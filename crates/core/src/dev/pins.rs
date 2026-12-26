@@ -17,6 +17,9 @@ pub(super) struct Pins {
     pub files: Vec<PathBuf>,
     /// Folders nobody let us look into. There may be projects in them.
     pub denied: Vec<PathBuf>,
+    /// Folders with a version control, and the build folders in them that have a finding of their own
+    pub repositories: Vec<PathBuf>,
+    pub built: Vec<PathBuf>,
 }
 
 /// What a file says about a tool. `None` when the file is there but cannot be read: then nobody knows.

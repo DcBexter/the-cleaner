@@ -297,24 +297,23 @@ mod tests {
         assert!(found.findings.is_empty() && found.open[0].why.en.contains("Cancelled"));
     }
 
-    /// A source that goes on for a minute after it found something.
+    /// A source that goes on for a minute after it found something. It cancels too, so its thread may start late.
     #[test]
     fn nobody_waits_for_the_rest_of_the_search() {
-        let slow = || -> Vec<Source> {
-            vec![Box::new(|tell| {
+        let found = |count| {
+            let progress = Arc::new(Progress::new());
+            let cancel = Arc::clone(&progress);
+            let slow: Source = Box::new(move |tell| {
                 tell("own:x", Ok(finding(Plan::Changes(Vec::new()))));
+                thread::sleep(TICK);
+                cancel.cancel();
                 thread::sleep(Duration::from_secs(60));
-            })]
+            });
+            gather(vec![slow], count, &progress).len()
         };
         let started = Instant::now();
-        assert!(gather(slow(), 1, &Progress::new()).contains_key("own:x"));
-        let progress = Arc::new(Progress::new());
-        let cancel = Arc::clone(&progress);
-        thread::spawn(move || {
-            thread::sleep(TICK);
-            cancel.cancel();
-        });
-        assert_eq!(gather(slow(), 2, &progress).len(), 1, "cancelled with one still missing");
+        assert_eq!(found(1), 1);
+        assert_eq!(found(2), 1, "cancelled with one still missing");
         assert!(started.elapsed() < Duration::from_secs(20));
     }
 

@@ -99,7 +99,7 @@ fn remedy(id: &str, title: Text, what: Text, after: Text, admin: bool, plan: Pla
     Help::Finding(Box::new(finding))
 }
 
-/// The system tests that slow down the computer on purpose take turns.
+/// The system tests that change what a computer has only once take turns: how fast it is, or its `Path`.
 #[cfg(test)]
 pub(crate) static TURNS: Mutex<()> = Mutex::new(());
 

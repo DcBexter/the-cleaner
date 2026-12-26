@@ -1121,7 +1121,7 @@ mod tests {
         let all = demo::findings();
         let half = |run, id: &str| Report {
             run,
-            done: vec![cleaner_core::finding::Done { id: id.into(), bytes: 0, count: 1 }],
+            done: vec![cleaner_core::finding::Done { id: id.into(), bytes: 0, in_bin: 0, count: 1 }],
             open: Vec::new(),
         };
         let halves = [half(7, "orphan:firewall"), half(9, "orphan:path-dead"), half(8, "own:npm-cache")];

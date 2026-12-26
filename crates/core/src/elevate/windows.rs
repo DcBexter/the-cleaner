@@ -523,6 +523,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::thread;
+    use windows::Win32::UI::Shell::CreateProfile;
 
     /// Set in a copy of this program that runs one test as the helper
     const HELPER: &str = "CLEANER_TEST_HELPER";
@@ -650,7 +651,7 @@ mod tests {
             while !progress.cancelled() {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            Report { run, done: vec![Done { id: id.clone(), bytes: 7, count: 1 }], open: Vec::new() }
+            Report { run, done: vec![Done { id: id.clone(), bytes: 7, in_bin: 0, count: 1 }], open: Vec::new() }
         };
         let _ = serve(link, || Ok(()), check);
     }
@@ -718,7 +719,7 @@ mod tests {
             return;
         }
         let _shared = crate::journal::REAL.read();
-        let name = format!("The Cleaner Test {}", crate::journal::new_run());
+        let name = format!("The Cleaner Test helper {}", crate::journal::new_run());
         let mut task = vec!["/Create", "/TN", &name, "/TR", "cmd.exe /c exit", "/SC", "ONCE", "/ST", "00:00", "/F"];
         task.extend(["/RU", "SYSTEM"]);
         assert!(tool("schtasks.exe", &task).success());
@@ -789,6 +790,11 @@ mod tests {
         let word = format!("Aa1!{}", &random().unwrap()[..8]);
         let start = format!("\"{}\" elevate::system::tests::another_account --exact caller {id}", own.display());
         assert!(done("net.exe", &["user", &name, &word, "/add"]), "an account for the test");
+        // His profile comes first. When the scheduler has to make it for his program, and somebody asks at that moment what
+        // runs, as the list of the background does, its service stands still until the next restart.
+        let sid = rights::sid_of(&name).unwrap();
+        // SAFETY: both texts live through the call, the buffer is passed with its length.
+        unsafe { CreateProfile(&HSTRING::from(sid), &HSTRING::from(&name), &mut [0; 260]) }.unwrap();
         // Without it Windows starts no task for an ordinary user.
         assert!(done("net.exe", &["localgroup", "Performance Log Users", &name, "/add"]), "the right for tasks");
         let folder = own.parent().unwrap().to_str().unwrap();

@@ -530,7 +530,7 @@ mod tests {
     fn an_entry_that_changed_since_the_search_stays() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("app.exe");
-        let branch = format!(r"HKCU\Software\The Cleaner Test\{}", crate::journal::new_run());
+        let branch = format!(r"HKCU\Software\The Cleaner Test\entry {}", crate::journal::new_run());
         let class = format!(r"{branch}\class");
         plant(&class, "", "old.dll");
         plant(&branch, "Tool", "app.exe");
@@ -572,6 +572,7 @@ mod tests {
         if std::env::var_os("CLEANER_SYSTEM_TESTS").is_none() {
             return;
         }
+        let _turn = crate::speed::TURNS.lock().unwrap_or_else(|e| e.into_inner());
         const GONE: &str = r"C:\Cleaner Test Gone\app.exe";
         const CLASS: &str = "{C1EA7E57-0000-4000-8000-000000000001}";
         const OTHER: &str = "{C1EA7E57-0000-4000-8000-000000000002}";

@@ -144,6 +144,16 @@ fn elsewhere(root: &Path) -> Option<PathBuf> {
     is_local(&folder).then_some(folder)
 }
 
+/// The name people know a repository by, from the folder Git keeps it in: `/x/shop/.git`, or `/x/shop.git` and
+/// `/x/shop/.bare` without a checkout
+pub(super) fn owner(repository: &Path) -> Option<String> {
+    let name = |path: &Path| path.file_name().map(|name| name.to_string_lossy().into_owned());
+    match name(repository)?.as_str() {
+        ".git" | ".bare" => name(repository.parent()?),
+        bare => Some(bare.trim_end_matches(".git").to_owned()),
+    }
+}
+
 /// A name people know this checkout by: `shop`, for a worktree `shop, Worktree fix-7`, for a submodule `shop: sub`.
 pub(super) fn title(root: &Path) -> String {
     let name = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
@@ -151,10 +161,6 @@ pub(super) fn title(root: &Path) -> String {
     // `/x/shop/.git/worktrees/fix-7`, or `/x/shop.git/worktrees/fix-7` without a checkout
     let Some(folder) = elsewhere(root) else { return own };
     let above: Vec<&Path> = folder.ancestors().collect();
-    let owner = |repository: &Path| match name(repository) {
-        dot if dot == ".git" => repository.parent().map(name),
-        bare => Some(bare.trim_end_matches(".git").to_owned()),
-    };
     for (at, part) in above.iter().enumerate() {
         let Some(owner) = above.get(at + 1).and_then(|repository| owner(repository)) else { break };
         match name(part).as_str() {

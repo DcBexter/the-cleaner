@@ -88,8 +88,8 @@ impl View {
         super::body(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(step::S);
-                let mut freed = Freed::default();
-                self.runs.iter().flat_map(|run| &run.entries).for_each(|entry| freed.add(entry.bytes, entry.back));
+                let entries = self.runs.iter().flat_map(|run| &run.entries);
+                let freed = Freed::of(entries.map(|entry| (entry.bytes, entry.in_bin)));
                 let days = number(KEEP_DAYS as u64);
                 let text = t("In {} Tagen {} frei geworden", "In {} days {} became free");
                 let text = text.replacen("{}", &days, 1).replacen("{}", &bytes(freed.free), 1);
@@ -192,6 +192,9 @@ pub fn name(entry: &Entry, found: &clean::View) -> String {
 fn state(entry: &Entry) -> Option<(&'static str, String)> {
     let (sign, word) = match entry.back {
         _ if entry.count == 0 && entry.bytes == 0 => return None,
+        _ if (1..entry.bytes).contains(&entry.in_bin) => {
+            (icon::TRASH, t("teils im Papierkorb", "partly in the recycle bin"))
+        }
         WayBack::History if entry.undoable as u64 >= entry.count => {
             (icon::ARROW_COUNTER_CLOCKWISE, t("lässt sich zurückholen", "can be undone"))
         }
@@ -216,8 +219,14 @@ fn back(run: &Run) -> String {
     } else if run.undone {
         t("Zurückgeholt", "Undone").to_owned()
     } else {
-        let gone = |to| run.entries.iter().any(|entry| entry.back == to && entry.count > 0);
-        match (gone(WayBack::Bin), gone(WayBack::None)) {
+        let done = || run.entries.iter().filter(|entry| entry.count > 0);
+        let some_in_bin = done().any(|entry| entry.back == WayBack::Bin || entry.in_bin > 0);
+        let some_gone = done().any(|entry| match entry.back {
+            WayBack::History => false,
+            WayBack::Bin => entry.in_bin < entry.bytes,
+            WayBack::None => true,
+        });
+        match (some_in_bin, some_gone) {
             (true, true) => t("Teils im Papierkorb", "Partly in the recycle bin"),
             (true, false) => t("Im Papierkorb", "In the recycle bin"),
             _ => t("Endgültig gelöscht", "Deleted for good"),

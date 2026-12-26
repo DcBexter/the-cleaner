@@ -25,6 +25,7 @@ pub(crate) mod tasks;
 pub(crate) mod units;
 #[cfg(unix)]
 mod unlock;
+mod worktrees;
 
 #[cfg(test)]
 pub(crate) use changes::Before;
@@ -54,6 +55,8 @@ const LOG_EVERY: Duration = Duration::from_secs(1);
 #[derive(Default)]
 struct Outcome {
     bytes: u64,
+    /// So many of them went into the recycle bin.
+    in_bin: u64,
     count: u64,
     open: Option<Text>,
     /// The number of its backup in this run, when one was needed
@@ -93,10 +96,10 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
         } else {
             apply(finding, journal, report.run, &mut backups, progress)
         };
-        let Outcome { bytes, count, open, backup } = outcome;
+        let Outcome { bytes, in_bin, count, open, backup } = outcome;
         progress.advance(bytes, count);
         if count > 0 || bytes > 0 {
-            report.done.push(Done { id: finding.id.clone(), bytes, count });
+            report.done.push(Done { id: finding.id.clone(), bytes, in_bin, count });
         }
         // Cancelling is not in the log, it was no decision about this finding
         if !cancelled {
@@ -108,6 +111,7 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
                 // Of traces only the number stays, not even where they were.
                 path: if finding.area == Area::Traces { String::new() } else { first_path(finding) },
                 bytes,
+                in_bin,
                 count,
                 what: finding.what.clone(),
                 source: finding.source.clone().filter(|_| finding.area != Area::Traces),
@@ -177,6 +181,7 @@ fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, pr
         Plan::Command(list) => command::run_all(list, finding.bytes, progress),
         Plan::DiskCleanup(parts) => disk_cleanup::run(parts, progress),
         Plan::Rows(list) => rows::clean(list, progress),
+        Plan::Worktrees(list) => worktrees::clean(list, progress),
         // Such as a job of cron: the finding explains what to do by hand.
         Plan::Changes(list) if list.is_empty() => Outcome::stuck(t(
             "Nur ein Hinweis, hier ändert The Cleaner nichts",
@@ -239,6 +244,7 @@ fn first_path(finding: &Finding) -> String {
         Plan::DiskCleanup(parts) => parts.first().map(|part| (*part).to_owned()),
         Plan::Rows(list) => list.first().map(|rows| rows.db.display().to_string()),
         Plan::Changes(list) => list.first().map(changes::name_of),
+        Plan::Worktrees(list) => list.first().map(|one| one.folder.display().to_string()),
         #[cfg(windows)]
         Plan::App(name) => Some(name.clone()),
         #[cfg(windows)]
