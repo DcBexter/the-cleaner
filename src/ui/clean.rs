@@ -6,7 +6,7 @@ use super::say::{amount, bytes, clean_up, get, many, number, t};
 use super::work::{self, Freed, Stream};
 use super::{Act, Cleaning, Env, Tab};
 use crate::world::{Found, World};
-use cleaner_core::close::Program;
+use cleaner_core::close::{Program, shown};
 use cleaner_core::finding::{Area, Finding, Open, Report, Risk, WayBack};
 use cleaner_core::settings::Settings;
 use cleaner_core::text::Text;
@@ -283,7 +283,7 @@ impl View {
         self.stale |= !new.is_empty() || end || done;
         self.lines.extend(new.into_iter().map(|Found { finding, running }| {
             let (ticked, open) = (settings.ticked(&finding), self.reasons.remove(&finding.id));
-            Line { finding, ticked, running: running.as_deref().map(capital), open }
+            Line { finding, ticked, running: running.as_deref().map(shown), open }
         }));
         if end {
             self.end = if scan.whole() { End::Whole } else { End::Crashed };
@@ -1254,12 +1254,6 @@ impl Outcome {
             parts::marked(ui, icon::WARNING_CIRCLE, &text, p.warn);
         }
     }
-}
-
-/// Names of processes are written small: chrome → Chrome
-pub fn capital(name: &str) -> String {
-    let mut letters = name.chars();
-    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
 }
 
 fn tick_rect(rect: Rect) -> Rect {

@@ -15,7 +15,12 @@ pub(super) fn run(parts: &[&'static str], progress: &Progress) -> Outcome {
     // The parts want a thread of their own kind of COM, whatever the caller uses.
     std::thread::scope(|scope| {
         let work = scope.spawn(|| win::run(parts, progress));
-        work.join().unwrap_or_else(|_| Outcome::stuck(crate::text::t("Fehler in Windows", "Error in Windows")))
+        work.join().unwrap_or_else(|_| {
+            Outcome::stuck(crate::text::t(
+                "Windows konnte das nicht aufräumen. Starten Sie den Computer neu, und räumen Sie dann noch einmal auf",
+                "Windows could not clean this up. Restart the computer, and then clean up again",
+            ))
+        })
     })
 }
 
@@ -126,7 +131,10 @@ mod win {
                 Some(t("Abgebrochen, ein Teil ist schon weg", "Cancelled, a part is already gone"))
             }
             _ if progress.cancelled() => Some(cancelled()),
-            Ok(()) => Some(t("Windows hat einen Teil davon behalten", "Windows kept a part of it")),
+            Ok(()) => Some(t(
+                "Einen Teil davon braucht Windows noch und hat ihn behalten. Zu tun ist nichts",
+                "Windows still needs a part of it and has kept that. There is nothing to do",
+            )),
             Err(e) => Some(failed(&e)),
         };
         Ok(Cleaned { freed, open })

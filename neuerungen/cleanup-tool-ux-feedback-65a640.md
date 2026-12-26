@@ -5,6 +5,8 @@
 - Laufen Programme, die beim Aufräumen stören, bietet The Cleaner an, sie zu schließen. Danach geht es von selbst weiter
 - Protokolle, Absturzberichte und der Zwischenspeicher der Grafik gehen jetzt auch weg, während das Programm dazu läuft
 - Nach Adminrechten wird nur noch einmal gefragt, bis Sie das Programm beenden
+- Bleibt etwas offen, steht dabei, was Sie tun können, zum Beispiel Docker starten oder ein Programm schließen
+- Docker bleibt offen, solange Images davon gelöscht werden sollen
 - Auch „Heikel“ lässt sich mit einem Klick ganz auswählen. Vor dem Löschen kommt weiter eine Frage
 - Mehrere Funde eines Programms stehen in einer Zeile, die sich aufklappen lässt
 - Ein Rechtsklick auf einen Fund öffnet ein Menü: auswählen, Ordner öffnen, nicht mehr vorschlagen
@@ -20,6 +22,8 @@
 - When running programs are in the way of the cleaning, The Cleaner offers to close them. Then it goes on by itself
 - Logs, crash reports and the graphics cache now go even while their program is running
 - Administrator rights are asked for only once, until you close the program
+- When something stays open, it says what you can do, for example start Docker or close a program
+- Docker stays open while images of it are to be deleted
 - “Touchy” can be chosen as a whole with one click, too. There is still a question before anything is deleted
 - Several findings of one program share a row that can be opened
 - A right click on a finding opens a menu: choose, open folder, do not suggest again

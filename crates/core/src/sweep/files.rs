@@ -323,7 +323,7 @@ impl<'a> Work<'a> {
         let place = match Place::open_if(&set.folder, &|_| true) {
             Ok(place) => place,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(t("Der Ordner lässt sich nicht öffnen", "The folder cannot be opened")),
+            Err(_) => return Err(closed()),
         };
         // A link somewhere on the way. With administrator rights that is never allowed: whoever placed it may not have
         // any.
@@ -391,7 +391,7 @@ impl<'a> Work<'a> {
         let open = if name.is_some() { Place::open_flat_if } else { Place::open_if };
         let place = match open(folder, &|_| true) {
             Ok(place) => place,
-            Err(_) => return Outcome::stuck(t("Der Ordner lässt sich nicht öffnen", "The folder cannot be opened")),
+            Err(_) => return Outcome::stuck(closed()),
         };
         let real = name.map_or_else(|| place.real().to_path_buf(), |name| place.real().join(name));
         if self.elevated && !places::same(path, &real) {
@@ -535,7 +535,17 @@ fn not_as_admin() -> Text {
 }
 
 fn through_a_link() -> Text {
-    t("Der Weg zum Ordner führt über eine Verknüpfung", "The way to the folder leads through a link")
+    t(
+        "Der Weg zum Ordner führt über eine Verknüpfung. Zur Sicherheit bleibt er stehen",
+        "The way to the folder leads through a link. It stays to be safe",
+    )
+}
+
+fn closed() -> Text {
+    t(
+        "Der Ordner lässt sich nicht öffnen. Meist benutzt ihn ein Programm, oder die Berechtigung fehlt",
+        "The folder cannot be opened. Mostly a program uses it, or the permission is missing",
+    )
 }
 
 /// What lies in a temp folder, folder by folder. Somebody works in such a folder, or did: a copy of a project, something
@@ -756,19 +766,11 @@ fn touched(folder: &Path) -> i64 {
     about.modified().ok().map(seconds).max(other).unwrap_or(i64::MAX)
 }
 
-/// "Not deleted: 3 in use, 1 without permission". An empty folder that stayed because somebody has it open is not worth
+/// Every kind of reason once, with what to do about it. No numbers, so equal reasons can stand together. An empty folder that stayed because somebody has it open is not worth
 /// a word. One that holds something, or that nobody lets us into, is.
 fn reasons(skipped: &[Skip]) -> Option<Text> {
     let empty = |folder: &Path| fs::read_dir(folder).is_ok_and(|mut inside| inside.next().is_none());
-    let words = [
-        ("in Benutzung", "in use"),
-        ("auf einem schreibgeschützten Laufwerk", "on a drive that is read-only"),
-        ("ohne Berechtigung", "without permission"),
-        ("in der Cloud", "in the cloud"),
-        ("auf einem anderen Laufwerk", "on another drive"),
-        ("mit Fehler", "with an error"),
-    ];
-    let mut counts = [0_u64; 6];
+    let mut there = [false; 6];
     for skip in skipped {
         let kind = match skip.why {
             Why::Stopped => continue,
@@ -780,14 +782,30 @@ fn reasons(skipped: &[Skip]) -> Option<Text> {
             Why::Link => 4,
             Why::Special | Why::Failed => 5,
         };
-        counts[kind] += 1;
+        there[kind] = true;
     }
-    let list = |pick: fn(&(&'static str, &'static str)) -> &'static str| {
-        let some = counts.iter().zip(&words).filter(|(count, _)| **count > 0);
-        some.map(|(count, word)| format!("{count} {}", pick(word))).collect::<Vec<_>>().join(", ")
-    };
-    let (de, en) = (list(|word| word.0), list(|word| word.1));
-    (!de.is_empty()).then(|| t(&format!("Nicht gelöscht: {de}"), &format!("Not deleted: {en}")))
+    let words = [
+        super::plain::in_use(),
+        t(
+            "Das Laufwerk ist schreibgeschützt, dort lässt sich nichts löschen",
+            "The drive is read-only, nothing can be deleted there",
+        ),
+        super::plain::denied(),
+        t(
+            "Die Dateien liegen nur in der Cloud und belegen hier keinen Platz. Zu tun ist nichts",
+            "The files are only in the cloud and take no space here. There is nothing to do",
+        ),
+        t(
+            "Ein Teil liegt auf einem anderen Laufwerk und bleibt zur Sicherheit stehen",
+            "A part is on another drive and stays to be safe",
+        ),
+        t(
+            "Einige Dateien ließen sich nicht löschen. Starten Sie den Computer neu, und räumen Sie dann noch einmal auf",
+            "Some files could not be deleted. Restart the computer, and then clean up again",
+        ),
+    ];
+    let why: Vec<Text> = words.into_iter().zip(there).filter(|(_, there)| *there).map(|(word, _)| word).collect();
+    joined(&why)
 }
 
 /// May this process delete in this folder? Windows and Linux are asked, nothing is changed. `places` asks, but the open
@@ -1312,16 +1330,15 @@ mod tests {
         let skip = |name: &str, why| Skip { path: root.join(name), why };
         assert_eq!(reasons(&[skip("empty", Why::Locked), skip("", Why::Stopped)]), None);
         let named = reasons(&[skip("a.log", Why::Locked), skip("sub", Why::Denied), skip("b.txt", Why::Denied)]);
-        let expected =
-            t("Nicht gelöscht: 1 in Benutzung, 2 ohne Berechtigung", "Not deleted: 1 in use, 2 without permission");
-        assert_eq!(named, Some(expected));
+        let (used, denied) = (super::super::plain::in_use(), super::super::plain::denied());
+        assert_eq!(named.map(|why| why.de), Some(format!("{}; {}", used.de, denied.de)));
 
         // Two sets, two reasons
         let places = Places::of(Asked { libraries: vec![root.join("sub")], ..Asked::default() });
         let link = root.join("empty").join("link");
         point_at(&link, &root.join("sub"));
         let gone = clean_in(&places, false, &[all(&root.join("sub")), all(&link)], &Progress::new());
-        assert_eq!(gone.open.map(|why| why.en), Some("The folder is protected; The folder cannot be opened".into()));
+        assert_eq!(gone.open.map(|why| why.en), Some(format!("The folder is protected; {}", closed().en)));
         let _ = fs::remove_dir(&link).or_else(|_| fs::remove_file(&link));
     }
 
@@ -1337,7 +1354,7 @@ mod tests {
         };
         let held = hold("sub");
         let gone = clean_in(&Places::default(), false, &[all(&root)], &Progress::new());
-        assert_eq!((gone.count, gone.open.map(|why| why.en)), (2, Some("Not deleted: 1 in use".into())));
+        assert_eq!((gone.count, gone.open.map(|why| why.en)), (2, Some(super::super::plain::in_use().en)));
         drop(held);
         assert!(root.join("sub").join("c.log").is_file());
     }
@@ -1353,7 +1370,7 @@ mod tests {
         close(&closed, true);
         let gone = clean_in(&Places::default(), false, &[all(&root)], &Progress::new());
         close(&closed, false);
-        assert_eq!((gone.count, gone.open.is_some_and(|why| why.de.contains("ohne Berechtigung"))), (2, true));
+        assert_eq!((gone.count, gone.open.is_some_and(|why| why.de.contains("fehlt die Berechtigung"))), (2, true));
         assert!(closed.join("c.log").is_file());
     }
 

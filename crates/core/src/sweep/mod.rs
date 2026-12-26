@@ -15,6 +15,7 @@ pub(crate) mod files;
 mod leveldb;
 pub(crate) mod lock;
 mod missing;
+mod plain;
 pub(crate) mod registry;
 pub(crate) mod rights;
 pub(crate) mod rows;
@@ -83,15 +84,20 @@ pub fn sweep(findings: &[Finding], journal: &Journal, progress: &Progress) -> Re
         let outcome = if cancelled {
             Outcome::stuck(t("Abgebrochen, nichts mehr angefasst", "Cancelled, nothing more touched"))
         } else if finding.admin && !context::is_elevated() {
-            Outcome::stuck(t("Braucht Adminrechte", "Needs administrator rights"))
+            Outcome::stuck(t(
+                "Das geht nur mit Adminrechten. Räumen Sie noch einmal auf, und stimmen Sie der Abfrage zu",
+                "This only works with administrator rights. Clean up again, and say yes to the question",
+            ))
         } else if let Some(why) = running(finding, &mut processes) {
             Outcome::stuck(why)
         } else if finding.locks.iter().any(|file| lock::held(file)) {
             Outcome::stuck(if finding.id.starts_with("browser:") {
-                t("Der Browser läuft noch", "The browser is still running")
+                t(
+                    "Der Browser läuft noch. Schließen Sie ihn, und räumen Sie dann noch einmal auf",
+                    "The browser is still running. Close it, and then clean up again",
+                )
             } else {
-                let title = &finding.title;
-                t(&format!("{} läuft noch", title.de), &format!("{} is still running", title.en))
+                Text { de: plain::runs(&finding.title.de).de, en: plain::runs(&finding.title.en).en }
             })
         } else {
             apply(finding, journal, report.run, &mut backups, progress)
@@ -159,10 +165,13 @@ fn running(finding: &Finding, processes: &mut Option<(Instant, HashSet<String>)>
 fn in_use(busy: &[String], now: &HashSet<String>) -> Option<Text> {
     // This program itself is always there. So nobody told us, and that does not mean that nothing runs.
     if now.is_empty() {
-        return Some(t("Laufende Programme ließen sich nicht prüfen", "Could not check which programs are running"));
+        return Some(t(
+            "Es ließ sich nicht prüfen, welche Programme laufen. Versuchen Sie es noch einmal",
+            "Could not check which programs are running. Try it again",
+        ));
     }
     let program = busy.iter().find(|program| context::is_running(now, program))?;
-    Some(t(&format!("{program} läuft noch"), &format!("{program} is still running")))
+    Some(plain::runs(&crate::close::shown(program)))
 }
 
 fn apply(finding: &Finding, journal: &Journal, run: u64, backups: &mut usize, progress: &Progress) -> Outcome {
@@ -274,9 +283,11 @@ pub(crate) fn explain(error: &io::Error) -> Text {
     ours.map_or_else(|| failed(error), |said| said.0.clone())
 }
 
-/// A message of the system, the same in both languages.
+/// A message of the system. When it is none of those we know, it is the same in both languages.
 fn failed(error: &impl Display) -> Text {
-    Text::same(error.to_string())
+    let said = error.to_string();
+    plain::known(&said)
+        .unwrap_or_else(|| t(&format!("Das System meldet: {said}"), &format!("The system reports: {said}")))
 }
 
 /// A test file that is a month old, otherwise the distance for temp folders would protect it. Here, because
@@ -358,6 +369,7 @@ mod tests {
     #[test]
     fn our_own_errors_come_in_both_languages() {
         assert_eq!(explain(&said(io::ErrorKind::Other, "Deutsch", "English")), t("Deutsch", "English"));
-        assert_eq!(explain(&io::ErrorKind::NotFound.into()).de, explain(&io::ErrorKind::NotFound.into()).en);
+        let of_system = explain(&io::ErrorKind::NotFound.into());
+        assert_eq!(of_system, t("Das System meldet: entity not found", "The system reports: entity not found"));
     }
 }

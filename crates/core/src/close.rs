@@ -55,9 +55,31 @@ const NEVER: &[&str] = &[
     "xfce4-session",
 ];
 
+/// Docker itself. Its images go only while it runs, but its disk shrinks only while it does not.
+const DOCKER: &[&str] = &["com.docker.backend", "docker desktop", "dockerd", "vmmemwsl"];
+
+/// The name of a process as people know it: chrome → Chrome
+pub fn shown(process: &str) -> String {
+    match process.to_lowercase().as_str() {
+        "com.docker.backend" | "dockerd" => return "Docker".to_owned(),
+        "vmmemwsl" => return "WSL".to_owned(),
+        _ => {}
+    }
+    let mut letters = process.chars();
+    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+}
+
+/// The programs these findings wait for. Docker is left out while images of it are to go: closed, it cannot delete them.
+/// What needs it closed stays open then, and can go right afterwards.
+fn waited_for(findings: &[Finding]) -> Vec<&String> {
+    let images = findings.iter().any(|finding| finding.id.starts_with("image:docker:"));
+    let stays = |name: &&String| images && DOCKER.contains(&name.to_lowercase().as_str());
+    findings.iter().flat_map(|finding| &finding.busy).filter(|name| !stays(name)).collect()
+}
+
 /// Which of the programs these findings wait for run right now and can be closed.
 pub fn in_the_way(findings: &[Finding]) -> Vec<Program> {
-    let mut names: Vec<&String> = findings.iter().flat_map(|finding| &finding.busy).collect();
+    let mut names = waited_for(findings);
     names.sort_by_key(|name| name.to_lowercase());
     names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     if names.is_empty() {
@@ -232,5 +254,26 @@ mod tests {
         let all = context::processes();
         let above = above_us(&all);
         assert!(above.contains(&std::process::id()) && above.len() > 1, "{above:?}");
+    }
+
+    /// Both at once cannot work: once Docker was closed for its disk, and then no image could be deleted.
+    #[test]
+    fn docker_stays_open_while_its_images_are_to_go() {
+        let finding = |id: &str, busy: &[&str]| {
+            let mut finding = crate::demo::findings().remove(0);
+            finding.id = id.to_owned();
+            finding.busy = busy.iter().map(|name| (*name).to_owned()).collect();
+            finding
+        };
+        let disk = finding("image:c:/docker_data.vhdx", &["vmmemWSL", "com.docker.backend"]);
+        let images = finding("image:docker:images", &[]);
+        let logs = finding("own:x", &["Docker Desktop", "chrome"]);
+        assert_eq!(waited_for(&[disk.clone(), logs.clone()]).len(), 4);
+        assert_eq!(waited_for(&[disk, images, logs]), ["chrome"]);
+    }
+
+    #[test]
+    fn programs_have_the_name_people_know() {
+        assert_eq!(["chrome", "com.docker.backend", "vmmemWSL", ""].map(shown), ["Chrome", "Docker", "WSL", ""]);
     }
 }

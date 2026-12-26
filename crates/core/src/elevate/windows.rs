@@ -80,7 +80,12 @@ fn call_with(program: &Path, start: &dyn Fn(&str) -> Result<OwnedHandle, RunErro
         Err(e) => return Err(Text::same(e.to_string())),
     };
     let end = Instant::now() + PATIENCE;
-    let silent = || t("Der Helfer hat sich nicht gemeldet", "The helper did not answer");
+    let silent = || {
+        t(
+            "Der Teil mit den Adminrechten hat sich nicht gemeldet. Räumen Sie noch einmal auf",
+            "The part with the administrator rights did not answer. Clean up again",
+        )
+    };
     loop {
         pipe.connect(&helper, end).map_err(|_| silent())?;
         if is_our_helper(&pipe, &helper, program) {

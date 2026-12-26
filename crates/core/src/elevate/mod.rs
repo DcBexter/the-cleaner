@@ -204,7 +204,10 @@ fn is_ours(program: &Path) -> bool {
 }
 
 fn no_rights() -> Text {
-    t("Keine Adminrechte bekommen", "Did not get administrator rights")
+    t(
+        "Keine Adminrechte bekommen. Räumen Sie noch einmal auf, und stimmen Sie der Abfrage zu",
+        "Did not get administrator rights. Clean up again, and say yes to the question",
+    )
 }
 
 fn stays_open(ids: Vec<String>, why: &Text) -> Report {

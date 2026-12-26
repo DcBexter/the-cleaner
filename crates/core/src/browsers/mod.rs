@@ -1129,7 +1129,7 @@ mod tests {
         let browser = lock::hold(&computer.chrome.0.join("lockfile"));
         let report = sweep();
         assert_eq!((report.done.len(), report.open.len()), (0, 2));
-        assert!(report.open.iter().all(|open| open.why.de == "Der Browser läuft noch"));
+        assert!(report.open.iter().all(|open| open.why.de.starts_with("Der Browser läuft noch")));
         drop(browser);
         assert_eq!(sweep().done.len(), 2);
     }

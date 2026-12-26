@@ -3,7 +3,7 @@
 use super::options::Rules;
 use super::parts;
 use super::say::{self, amount, bytes, get, t};
-use super::{Act, Doing, Tab, background, clean};
+use super::{Act, Doing, Tab, background};
 use cleaner_core::close;
 use cleaner_core::finding::{Area, Finding, Risk};
 use cleaner_core::programs::Program;
@@ -263,7 +263,7 @@ impl Programs {
             egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
                 for (program, on) in &mut self.programs {
                     ui.horizontal(|ui| {
-                        ui.checkbox(on, clean::capital(&program.name));
+                        ui.checkbox(on, close::shown(&program.name));
                         if !program.window {
                             ui.label(parts::weak(ui, t("läuft im Hintergrund", "runs in the background")));
                         }

@@ -1,18 +1,20 @@
 //! Runs the fixed commands of a finding through `run`. Once started, none of them is ever ended.
 
-use super::{Outcome, missing, registry, rights};
+use super::{Outcome, missing, plain, registry, rights};
 use crate::context;
 use crate::finding::{Fixed, Gone};
 use crate::progress::Progress;
 use crate::run::{self, Output, RunError};
 use crate::text::{Text, t};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 /// Done as well, only a restart is due: the codes of Windows Installer and DISM.
 const DONE: &[i32] = if cfg!(windows) { &[0, 3010, 1641] } else { &[0] };
 /// The user said no, in the question of Windows for administrator rights.
 const DECLINED: i32 = 1223;
+/// Windows Installer does one thing at a time.
+const OTHER_SETUP: i32 = 1618;
 
 /// One after the other, the first failure stops the rest. `bytes` is what the finding announced: it counts when no
 /// command says what gets smaller by it.
@@ -96,11 +98,14 @@ fn run_one(fixed: &Fixed, progress: &Progress) -> Result<(), Text> {
         (Some(_), false) if ended_well && gone() => Ok(()),
         (None, _) if ended_well => Ok(()),
         _ if out.stopped => Err(t(
-            "Nicht mehr abgewartet, das Programm läuft weiter",
-            "No longer waited for, the program keeps running",
+            "Das Programm arbeitet noch. Warten Sie, bis es fertig ist, und suchen Sie dann noch einmal",
+            "The program is still working. Wait until it is done, and then search again",
         )),
-        (_, false) if !ended_well => Err(reported(&out, fixed.refused.as_ref())),
-        _ => Err(t("Nicht entfernt, abgebrochen oder nicht zu Ende geführt", "Not removed, cancelled or not finished")),
+        (_, false) if !ended_well => Err(reported(&fixed.program, &out, fixed.refused.as_ref())),
+        _ => Err(t(
+            "Nicht entfernt. Das Entfernen wurde abgebrochen oder nicht zu Ende geführt. Versuchen Sie es noch einmal",
+            "Not removed. The removal was cancelled or not finished. Try it again",
+        )),
     }
 }
 
@@ -125,16 +130,33 @@ fn is_told_by_admins(_: &Fixed) -> bool {
 }
 
 /// What the tool said itself, that explains more than a number.
-fn reported(out: &Output, refused: Option<&Text>) -> Text {
+fn reported(program: &Path, out: &Output, refused: Option<&Text>) -> Text {
+    if let Some(why) = plain::known(&out.stdout) {
+        return why;
+    }
+    if cfg!(windows) && out.code == Some(OTHER_SETUP) {
+        return t(
+            "Gerade wird schon etwas installiert oder entfernt. Warten Sie, bis das fertig ist, und versuchen Sie es noch \
+             einmal",
+            "Something is being installed or removed right now. Wait until that is done, and try it again",
+        );
+    }
     let said = if out.stdout.is_empty() { String::new() } else { format!(": {}", out.stdout) };
     if let Some(why) = refused {
         return Text { de: format!("{}{said}", why.de), en: format!("{}{said}", why.en) };
     }
     match out.code {
         Some(code) => {
-            t(&format!("Der Befehl meldete Fehler {code}{said}"), &format!("The command reported error {code}{said}"))
+            let name = program.file_stem().unwrap_or_default().to_string_lossy();
+            t(
+                &format!("Das Programm „{name}“ konnte das nicht erledigen und meldet Fehler {code}{said}"),
+                &format!("The program “{name}” could not do this and reports error {code}{said}"),
+            )
         }
-        None => t(&format!("Der Befehl wurde beendet{said}"), &format!("The command was ended{said}")),
+        None => t(
+            &format!("Der Befehl wurde mittendrin beendet. Versuchen Sie es noch einmal{said}"),
+            &format!("The command was ended halfway. Try it again{said}"),
+        ),
     }
 }
 
@@ -158,7 +180,8 @@ mod tests {
         let list = [shell("exit 0", false), failure, shell("exit 0", false)];
         let outcome = run_all(&list, 7, &Progress::new());
         assert_eq!((outcome.count, outcome.bytes), (1, 0));
-        assert_eq!(outcome.open.unwrap().en, "The command reported error 3: no space");
+        let why = outcome.open.unwrap().en;
+        assert!(why.starts_with("The program “") && why.ends_with("reports error 3: no space"), "{why}");
         let question = Fixed { refused: Some(Text::same("Nothing removed")), ..list[1].clone() };
         assert_eq!(run_all(&[question], 7, &Progress::new()).open, Some(Text::same("Nothing removed: no space")));
         let outcome = run_all(&list[..1], 7, &Progress::new());
