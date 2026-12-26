@@ -1,3 +1,27 @@
+## Neu in 0.3.0
+
+- **Gesperrte Ordner in Linux:** Verrät ein Ordner nur die Namen seiner Dateien, gilt er selbst als nicht lesbar. Bisher zählte jede Datei darin als eigener Ordner.
+- **Duplikate gezielter suchen:** Die Suche lässt sich auf den gewählten Ordner beschränken, und die Funde lassen sich nach jeder Spalte sortieren.
+- **Duplikate schneller markieren:** Im Fenster gibt es dafür ein Menü: alle bis auf die neueste oder die älteste, oder alle in einem bestimmten Ordner. Von jeder Datei bleibt eine übrig. Darüber steht, wie viele Dateien zu viel sind.
+- **Gesperrte Ordner:** Die Ansicht sagt, wie viele Ordner sich nicht lesen ließen.
+- **Löschfrage im Terminal:** Ein Ja zählt erst, wenn die ganze Frage zu sehen war. Ist das Terminal dafür zu klein, steht das da.
+- **Netzlaufwerke:** Antwortet eines nicht, bleibt das Programm beim Einlesen trotzdem bedienbar.
+- Wird beim Löschen inzwischen bekannt, dass von weiteren Duplikaten keines übrig bliebe, kommt die Frage noch einmal.
+
+## New in 0.3.0
+
+- **Locked folders on Linux:** If a folder only tells the names of its files, the folder itself counts as not readable. So far every file in it counted as a folder of its own.
+- **Look for duplicates where it matters:** The search can be limited to the chosen folder, and what it finds can be sorted by every column.
+- **Mark duplicates faster:** The window has a menu for it: all but the newest or the oldest, or all in a certain folder. One of each file stays. Above the list you see how many files are superfluous.
+- **Locked folders:** The view says how many folders could not be read.
+- **Question before deleting in the terminal:** A yes only counts once the whole question was on the screen. If the terminal is too small for that, it says so.
+- **Network drives:** If one does not answer, the program still reacts while reading it.
+- If it turns out in the meantime that none would be left of further duplicates, the question comes once more.
+
+## Für Entwickler
+
+- rust-bausteine v0.4.17.
+
 ## Neu in 0.2.0
 
 - Ein ganzer Ordner liegt nach dem Löschen als ein Eintrag im Papierkorb, mit seinen leeren Ordnern und Verknüpfungen. So stellen Sie ihn mit einem Klick wieder her
