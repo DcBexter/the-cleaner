@@ -398,9 +398,9 @@ fn lists_are_sorted_by_their_heads() {
         let label = rig.get_all_by_role(Role::Row).next().unwrap().accesskit_node().label().unwrap();
         label.to_lowercase()
     };
-    click(&mut rig, Role::Button, "Sortieren nach Name");
+    click(&mut rig, Role::ColumnHeader, "Sortieren nach Name");
     let from_a = first(&rig);
-    click(&mut rig, Role::Button, "Sortieren nach Name");
+    click(&mut rig, Role::ColumnHeader, "Sortieren nach Name");
     assert!(from_a < first(&rig), "{from_a} {}", first(&rig));
 }
 

@@ -191,8 +191,14 @@ pub fn heads<K: Copy + PartialEq>(ui: &mut Ui, columns: &[(f32, Align2, &str, K)
         let r = ui.interact(place.expand2(vec2(step::S, step::XS)), ui.scope_id().with(("head", at)), Sense::click());
         r.widget_info(|| {
             let text = format!("{} {name}", t("Sortieren nach", "Sort by"));
-            egui::WidgetInfo::selected(Role::Button, true, on, text)
+            egui::WidgetInfo::labeled(Role::ColumnHeader, true, text)
         });
+        if on {
+            use egui::accesskit::SortDirection::{Ascending, Descending};
+            r.ctx.accesskit_node_builder(r.id, |node| {
+                node.set_sort_direction(if down { Descending } else { Ascending });
+            });
+        }
         if r.hovered() || r.has_focus() {
             ui.painter().rect_filled(r.rect, 4.0, p.hover);
         }
