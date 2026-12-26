@@ -762,7 +762,7 @@ struct Status {
     /// All it keeps track of: the [`comparable`] name, and the ID of the content
     tracked: HashMap<String, String>,
     untracked: Vec<String>,
-    /// And whether it is a folder with everything in it. A link is none.
+    /// And whether Git calls it a folder. Then all in it is meant.
     ignored: Vec<(String, bool)>,
     changed: Vec<String>,
     missing: Vec<String>,
@@ -918,8 +918,16 @@ impl Round<'_> {
             return Err(No::recent());
         }
 
-        let ignored: Vec<(PathBuf, bool)> =
-            ignored.iter().map(|(name, is_folder)| (top.join(name), *is_folder)).collect();
+        // On Windows Git also calls a junction a folder.
+        let is_dir = |path: &Path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+        let ignored: Vec<(PathBuf, bool)> = ignored
+            .iter()
+            .map(|(name, is_folder)| {
+                let path = top.join(name);
+                let is_folder = *is_folder && is_dir(&path);
+                (path, is_folder)
+            })
+            .collect();
         // Thousands of files may lie in the same folder.
         let folders: BTreeSet<&Path> = ignored
             .iter()
