@@ -572,6 +572,7 @@ mod tests {
         if std::env::var_os("CLEANER_SYSTEM_TESTS").is_none() {
             return;
         }
+        let _turn = crate::speed::TURNS.lock().unwrap_or_else(|e| e.into_inner());
         const GONE: &str = r"C:\Cleaner Test Gone\app.exe";
         const CLASS: &str = "{C1EA7E57-0000-4000-8000-000000000001}";
         const OTHER: &str = "{C1EA7E57-0000-4000-8000-000000000002}";
