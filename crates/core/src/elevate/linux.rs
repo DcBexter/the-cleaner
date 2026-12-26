@@ -231,6 +231,8 @@ mod tests {
         let done =
             lines.find_map(|line| serde_json::from_str::<Word>(&line).ok().filter(|w| matches!(w, Word::Done(_))));
         assert_eq!(done, Some(Word::Done(Report { run: 7, ..Report::default() })));
+        // It waits for the next job until nobody is there any more.
+        drop(input);
         assert!(child.wait().unwrap().success());
     }
 
