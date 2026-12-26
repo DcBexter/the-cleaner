@@ -301,6 +301,9 @@ pub fn list(
     let offset = ui.data(|data| data.get_temp::<f32>(offset_id)).unwrap_or(0.0);
     if let Some(y) = focused.or(current).filter(|_| reveal).and_then(|at| offset_for(at, offset, high)) {
         area = area.vertical_scroll_offset(y);
+        // egui still takes the length of the last picture for the end of the list. With new rows it would spring back to
+        // there, and the row with the keyboard would be out of sight and lose it.
+        ui.spacing_mut().scroll.kinetic.rubber_band = false;
     }
     let mut stop = None;
     let seen = area.show_rows(ui, ROW, rows, |ui, range| {

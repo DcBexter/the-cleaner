@@ -434,7 +434,7 @@ fn search(cx: &Context, starts: &Starts, send: mpsc::Sender<Project>) -> Option<
         });
     };
     let look_in = |group: &[PathBuf]| {
-        thread::scope(|scope| group.iter().for_each(|start| drop(scope.spawn(|| walk(start)))));
+        files::map(group, &walk);
         hunt.settle(!late.load(Relaxed));
     };
     look_in(&starts.first);
