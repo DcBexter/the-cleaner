@@ -416,6 +416,9 @@ mod tests {
             ("node_modules/@some/tables/test/sample.xlsx", "x"),
             // Copied by the build
             ("target/classes/letter.docx", "a template"),
+            // Called like a licence, but none
+            ("target/sub/License agreement.txt", "x"),
+            ("target/sub/license-check.js", "x"),
         ] {
             plant(&tree, file, text);
         }
@@ -424,6 +427,9 @@ mod tests {
 
         for file in [
             "target/sub/thesis.docx",
+            "target/sub/License agreement.docx",
+            "target/sub/licensed.pdf",
+            "target/sub/copying.pdf",
             "target/Budget.XLSX",
             "target/debug/deps/thesis.pdf",
             "target/classes/letter.docx",
@@ -449,6 +455,15 @@ mod tests {
                 None => fs::remove_file(tree.join(file)).unwrap(),
             }
         }
+        // One document is no reason to keep quiet about another one.
+        let both = ["target/sub/License agreement.docx", "target/sub/thesis.docx"].map(|file| {
+            plant(&tree, file, "mine");
+            tree.join(file)
+        });
+        let names = "Only here are: target/sub/License agreement.docx, target/sub/thesis.docx.";
+        let one = bed.offer();
+        assert!(one.risk == Risk::Touchy && one.what.en.contains(names), "{}", one.what.en);
+        both.iter().for_each(|file| fs::remove_file(file).unwrap());
         bed.is_clean(&bed.offer());
         assert!(!tree.exists());
     }

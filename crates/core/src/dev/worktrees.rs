@@ -58,6 +58,12 @@ const DOCUMENTS: &[&str] = &[
 ];
 /// A folder with one of these is a package somebody published. Its documents came along with it.
 const PACKAGED: &[&str] = &["package.json", "composer.json", "Cargo.toml", "mix.exs"];
+/// What follows the first word in the name of a licence file, without numbers: `LICENSE-APACHE-2.0.txt`.
+/// Whatever is called anything else may be of the user, so a missing word only means a document more is named.
+const LICENSES: &[&str] = &[
+    "txt", "md", "rst", "html", "mit", "apache", "bsd", "clause", "gpl", "lgpl", "agpl", "lesser", "lib", "mpl", "isc",
+    "zlib", "boost", "unicode", "cc",
+];
 
 /// In the entry while something is not finished yet
 const HALFWAY: &[&str] = &[
@@ -1118,6 +1124,18 @@ fn is_document(name: &OsStr) -> bool {
     ending.is_some_and(|ending| DOCUMENTS.iter().any(|one| ending.eq_ignore_ascii_case(one)))
 }
 
+/// The licence of a package, and not just something whose name begins like one
+fn is_license(name: &OsStr) -> bool {
+    let name = name.to_string_lossy().to_lowercase();
+    let mut words = name.split(['-', '_', '.']);
+    matches!(words.next(), Some("license" | "copying"))
+        && words.all(|word| {
+            // `2`, `v3` and `gplv3` too
+            let word = word.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('v');
+            word.is_empty() || LICENSES.contains(&word)
+        })
+}
+
 /// Where the documents in build folders may come from, if not from the user.
 struct Origins<'a> {
     cx: &'a Context,
@@ -1144,12 +1162,7 @@ impl<'a> Origins<'a> {
     fn has(&self, folder: &Path, path: &Path, bytes: u64) -> bool {
         let between = path.ancestors().skip(1).take_while(|above| *above != folder);
         let is_packaged = |above: &Path| {
-            let is_mark = |name: &OsStr| {
-                let lower = name.to_string_lossy().to_lowercase();
-                PACKAGED.iter().any(|mark| name == *mark)
-                    || lower.starts_with("license")
-                    || lower.starts_with("copying")
-            };
+            let is_mark = |name: &OsStr| PACKAGED.iter().any(|mark| name == *mark) || is_license(name);
             above.file_name().is_some_and(|name| name == "site-packages")
                 || self.cx.listing(above).iter().any(|entry| !entry.is_dir && is_mark(&entry.name))
         };
@@ -1780,6 +1793,24 @@ mod tests {
     fn git_is_never_asked_with_administrator_rights() {
         let cx = Context::default();
         assert!(Git::with_rights(&cx, true).is_none() && Git::with_rights(&cx, false).is_some());
+    }
+
+    #[test]
+    fn only_a_licence_file_is_the_mark_of_a_package() {
+        for name in [
+            "LICENSE", "license", "LICENSE-MIT", "LICENSE.txt", "License.md", "LICENSE-APACHE-2.0.txt",
+            "LICENSE_1_0.txt", "COPYING", "COPYING.LESSER", "COPYING.GPLv3",
+        ] {
+            assert!(is_license(name.as_ref()), "{name}");
+        }
+        for name in [
+            "License agreement.docx", "License agreement.txt", "licensed.pdf", "licenses", "LICENSE.pdf",
+            "LICENSE-MIT.docx", "license.js", "license-server.log", "copying.rs", "copying_notes.txt", "my LICENSE",
+        ] {
+            assert!(!is_license(name.as_ref()), "{name}");
+        }
+        // No ending of a document may get into the list by accident.
+        assert!(DOCUMENTS.iter().all(|ending| !is_license(format!("LICENSE.{ending}").as_ref())));
     }
 
     #[test]
