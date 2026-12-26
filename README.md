@@ -14,18 +14,16 @@ Für Windows und Linux, auf Deutsch und Englisch, kostenlos und ohne Anmeldung</
 
 Für alle, die Platz und Ordnung wollen, ohne etwas kaputt zu machen: The Cleaner sagt zu jedem Fund, was er ist, wie viel Platz er belegt und was nach dem Löschen anders ist. Angehakt ist nur, was sicher weg kann.
 
-> **Noch im Bau:** Eine fertige Version gibt es noch nicht. Die Links unter „Herunterladen“ gehen ab der ersten.
-
 ## Was es kann
 
-- **Aufräumen:** Zwischenspeicher, Protokolle und Reste, sortiert nach Risiko. Rund 4.000 Regeln sind schon dabei.
+- **Aufräumen:** Zwischenspeicher, Protokolle und Reste, sortiert nach Risiko. Für Windows sind rund 4.000 Regeln schon dabei.
 - **Speicherplatz:** Laufwerke und Ordner einlesen und sehen, was sie belegt: nach Größe, als Kachelkarte, die größten Dateien und Duplikate. Was dort gefahrlos weg kann, ist gekennzeichnet.
 - **Verwaistes:** Einträge in Registry, Autostart, Diensten und PATH, deren Programm es nicht mehr gibt.
 - **Hintergrund:** Was läuft, was es verbraucht und ob man es braucht. Abschalten lässt sich zurücknehmen.
 - **Programme:** Entfernen samt Resten, auch mitgelieferte Apps.
 - **Für Entwickler:** Alte Build-Ordner, liegen gebliebene Git-Worktrees, Paket-Caches, doppelte Werkzeug-Fassungen und Docker- und WSL-Abbilder, die nach dem Löschen groß bleiben.
 - **Tempo-Check:** Nennt nur, was den Computer wirklich bremst. Einen Wunderknopf für mehr Arbeitsspeicher gibt es nicht.
-- **Protokoll:** Was wurde wann und warum gelöscht? Auf Wunsch abschaltbar.
+- **Protokoll:** Was wurde wann gelöscht? Auf Wunsch abschaltbar.
 - **Terminal:** Alles geht auch ohne Fenster, etwa auf einem Server über SSH: [Befehle und JSON](docs/terminal.md).
 
 ## Herunterladen

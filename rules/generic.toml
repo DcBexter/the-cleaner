@@ -179,8 +179,8 @@ after = ["Entsteht neu. Manches muss das Programm erst wieder laden.", "Is creat
 linux = ["$XDG_CACHE_HOME/*"]
 # Rules or modules of their own, or not dispensable. The first line holds things of the user that do not come back: the
 # local history of JetBrains and Android Studio, files rclone has not uploaded yet, undo and unsaved texts of editors,
-# the history of zsh and of the clipboard, changed build files of AUR packages.
-not = ["JetBrains", "Google", "rclone", "vim", "nvim", "emacs", "doom", "zsh", "cliphist", "clipman", "yay", "paru",
+# the history of zsh and of the clipboard, changed build files of AUR packages, the crontab before the last change.
+not = ["JetBrains", "Google", "rclone", "vim", "nvim", "emacs", "doom", "zsh", "cliphist", "clipman", "yay", "paru", "crontab",
     "google-chrome", "chromium", "microsoft-edge", "BraveSoftware", "vivaldi", "opera", "thorium", "mozilla", "librewolf", "waterfox", "zen", "floorp", "thumbnails", "mesa_shader_cache", "nvidia", "kio_http", "huggingface", "ms-playwright", "tracker", "tracker3", "baloo", "lutris", "spotify", "thunderbird"]
 source = "https://specifications.freedesktop.org/basedir-spec/latest/"
 
