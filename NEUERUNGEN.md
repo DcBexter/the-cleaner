@@ -1,3 +1,12 @@
+## Neu in 0.4.1
+
+- Hintergrund: Nach Empfehlung sortiert stehen gleiche Empfehlungen jetzt zusammen, oben „Besser aus“ und „Kann aus“. Was noch an ist, kommt jeweils zuerst
+- Hintergrund: Die Spalte „Speicher“ heißt jetzt „Arbeitsspeicher“, denn den Platz auf dem Laufwerk meint sie nicht
+
+## New in 0.4.1
+
+- Background: sorted by advice, entries with the same advice now stay together, with “Better off” and “Can be off” at the top. What is still on comes first in each group
+
 ## Neu in 0.4.0
 
 - Beim Aufräumen zeigt eine eigene Seite mit Fortschrittsbalken, wie weit es ist und woran es gerade arbeitet
