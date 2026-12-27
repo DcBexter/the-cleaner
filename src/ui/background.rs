@@ -121,8 +121,9 @@ impl View {
         match self.order.by {
             Sort::Name => self.shown.sort_by_cached_key(name),
             Sort::Kind => self.shown.sort_by_cached_key(|at| (kind(items[*at].kind), name(at))),
+            // one advice is one block, and what can still be switched off comes first in it
             Sort::Advice => {
-                self.shown.sort_by_cached_key(|at| (!worth_a_look(&items[*at]), say::advice(&items[*at]), name(at)))
+                self.shown.sort_by_cached_key(|at| (urgency(&items[*at]), !worth_a_look(&items[*at]), name(at)))
             }
             Sort::Cpu => self.shown.sort_by_cached_key(|at| (used(at), name(at))),
             Sort::Memory => self.shown.sort_by_cached_key(|at| (Reverse(items[*at].memory), name(at))),
@@ -165,7 +166,7 @@ impl View {
                 (c.kind, Align2::LEFT_CENTER, t("Art", "Kind"), Sort::Kind),
                 (c.advice, Align2::LEFT_CENTER, t("Empfehlung", "Advice"), Sort::Advice),
                 (c.cpu, Align2::RIGHT_CENTER, t("Rechenzeit", "Processor"), Sort::Cpu),
-                (c.memory, Align2::RIGHT_CENTER, t("Speicher", "Memory"), Sort::Memory),
+                (c.memory, Align2::RIGHT_CENTER, t("Arbeitsspeicher", "Memory"), Sort::Memory),
             ];
             if parts::heads(ui, &heads, &mut self.order) {
                 (self.stale, self.reveal) = (true, true);
@@ -327,7 +328,7 @@ impl View {
                     duration(item.cpu),
                     t("Rechenzeit seit dem Start", "of processor time since it started")
                 ));
-                uses.push(format!("{} {}", bytes(item.memory), t("Speicher", "memory")));
+                uses.push(format!("{} {}", bytes(item.memory), t("Arbeitsspeicher", "memory")));
             }
             parts::fact(ui, t("Jetzt", "Now"), &uses.join(" · "));
             let path = item.path.as_ref().map(|path| path.display().to_string());
@@ -387,6 +388,17 @@ fn kind(kind: Kind) -> &'static str {
     }
 }
 
+/// The order of the advice: what is better off first, what is only to look at last.
+fn urgency(item: &Item) -> u8 {
+    match item.advice {
+        _ if item.kind == Kind::Process => 4,
+        Advice::Off => 0,
+        Advice::Optional => 1,
+        Advice::Unknown => 2,
+        Advice::Keep => 3,
+    }
+}
+
 fn advice(item: &Item, p: &Pal) -> (&'static str, &'static str, Color32) {
     let (sign, color) = match item.advice {
         _ if item.kind == Kind::Process => (icon::INFO, p.weak),
@@ -411,7 +423,7 @@ impl Columns {
     fn of(width: f32) -> Self {
         let (name, memory) = (58.0, width - step::S);
         let kind = name + (width * 0.36).max(160.0);
-        Self { name, kind, advice: kind + 84.0, cpu: memory - 98.0, memory }
+        Self { name, kind, advice: kind + 84.0, cpu: memory - 118.0, memory }
     }
 }
 
@@ -444,4 +456,31 @@ fn row(ui: &Ui, rect: Rect, r: &Response, p: &Pal, item: &Item, waits: bool, wor
     parts::put_small(ui, at(left + c.kind, left + c.advice - step::XS), kind(item.kind), p.weak);
     parts::put_small(ui, at(left + c.advice, left + c.cpu - 90.0), &format!("{sign}  {advice}"), color);
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One advice is one block, whether an entry is on or off. What can still be switched off comes first in it.
+    #[test]
+    fn the_same_advice_stays_together() {
+        let mut view = View::new();
+        view.items = cleaner_core::demo::background();
+        view.order = parts::Order::new(Sort::Advice);
+        view.refresh();
+        let shown: Vec<&Item> = view.shown.iter().map(|&at| &view.items[at]).collect();
+        let optional = |item: &&&Item| item.advice == Advice::Optional && item.kind != Kind::Process;
+        assert!(
+            shown.iter().filter(optional).any(|item| item.on) && shown.iter().filter(optional).any(|item| !item.on)
+        );
+        let mut blocks: Vec<&str> = shown.iter().map(|item| say::advice(item)).collect();
+        blocks.dedup();
+        let all = BTreeSet::from_iter(blocks.iter().copied());
+        assert_eq!(blocks.len(), all.len(), "{blocks:?}");
+        assert_eq!(blocks[0], t("Besser aus", "Better off"));
+        for block in shown.chunk_by(|a, b| say::advice(a) == say::advice(b)) {
+            assert!(block.is_sorted_by_key(|item| !worth_a_look(item)));
+        }
+    }
 }
