@@ -22,7 +22,7 @@ Für alle, die Platz und Ordnung wollen, ohne etwas kaputt zu machen: The Cleane
 - **Hintergrund:** Was läuft, was es verbraucht und ob man es braucht. Abschalten lässt sich zurücknehmen.
 - **Programme:** Entfernen samt Resten, auch mitgelieferte Apps.
 - **Für Entwickler:** Alte Build-Ordner, liegen gebliebene Git-Worktrees, Paket-Caches, doppelte Werkzeug-Fassungen und Docker- und WSL-Abbilder, die nach dem Löschen groß bleiben.
-- **Tempo-Check:** Nennt nur, was den Computer wirklich bremst. Einen Wunderknopf für mehr Arbeitsspeicher gibt es nicht.
+- **Tempo-Check:** Nennt, was den Computer wirklich bremst, und was sich ohne Nachteil abschalten lässt. Mit einer Erklärung, was es bringt und was danach fehlt.
 - **Protokoll:** Was wurde wann und warum gelöscht? Auf Wunsch abschaltbar.
 - **Terminal:** Alles geht auch ohne Fenster, etwa auf einem Server über SSH: [Befehle und JSON](docs/terminal.md).
 

@@ -298,8 +298,8 @@ pub(crate) fn unchanged(sets: &[FileSet]) -> Result<(), Text> {
         let running = running.get_or_insert_with(running::programs);
         if running.iter().any(|program| super::paths::is_in(program, &folder)) {
             return Err(t(
-                &format!("Ein Programm aus {} läuft gerade", set.folder.display()),
-                &format!("A program from {} is running", set.folder.display()),
+                "Ein Programm aus diesem Projekt läuft gerade. Beenden Sie es, und räumen Sie dann noch einmal auf",
+                "A program from this project is running. Quit it, and then clean up again",
             ));
         }
         let seen = Seen::default();
@@ -309,11 +309,9 @@ pub(crate) fn unchanged(sets: &[FileSet]) -> Result<(), Text> {
         let Some((_, _, count)) = measured else { continue };
         if seen.newest.into_inner() > built.newest || count > built.count || seen.repository.into_inner() {
             return Err(t(
-                &format!(
-                    "In {} hat sich seit der Suche etwas geändert, bitte noch einmal suchen",
-                    set.folder.display()
-                ),
-                &format!("Something in {} has changed since the search, please search again", set.folder.display()),
+                "Dort hat sich seit der Suche etwas geändert, vielleicht wird gerade daran gearbeitet. Suchen Sie noch \
+                 einmal",
+                "Something there has changed since the search, maybe somebody is working on it. Search again",
             ));
         }
     }

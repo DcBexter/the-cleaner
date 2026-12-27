@@ -341,7 +341,7 @@ With `--json` every command answers with one JSON document on the standard outpu
 }
 ```
 
-`level`: `good`, `hint`, `slow`. `help` is `null` or one of `{"tab": …}`, `{"settings": "ms-settings:…"}` and `{"finding": …}`, the last one for `clean --only`.
+`level`: `good`, `choice` (nothing wrong, but it can be switched off), `hint`, `slow`. `help` is `null` or one of `{"tab": …}`, `{"settings": "ms-settings:…"}` and `{"finding": …}`, the last one for `clean --only`.
 
 `the-cleaner-cli history --json`
 

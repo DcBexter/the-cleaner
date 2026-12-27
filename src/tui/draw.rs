@@ -140,6 +140,7 @@ pub fn kind_name(kind: Kind) -> &'static str {
 pub fn level_name(level: Level) -> (&'static str, &'static str) {
     match level {
         Level::Good => (t("gut", "good"), "32"),
+        Level::Choice => (t("Wahl", "choice"), "36"),
         Level::Hint => (t("Hinweis", "hint"), "33"),
         Level::Slow => (t("bremst", "slow"), "31"),
     }
@@ -562,7 +563,7 @@ impl Tui {
             }
             Tab::Speed if busy => {}
             Tab::Speed => {
-                let slow = self.cards.iter().filter(|card| card.level != Level::Good).count() as u64;
+                let slow = self.cards.iter().filter(|card| card.level > Level::Choice).count() as u64;
                 parts.push(match slow {
                     0 => t("Alles in Ordnung.", "Everything is fine.").green().bold(),
                     _ => many(slow, t("Hinweis", "hint"), t("Hinweise", "hints")).bold(),
@@ -741,6 +742,7 @@ impl Tui {
                 let card = &self.cards[i];
                 let color = match card.level {
                     Level::Good => Color::Green,
+                    Level::Choice => Color::Cyan,
                     Level::Hint => Color::Yellow,
                     Level::Slow => Color::Red,
                 };

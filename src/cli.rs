@@ -14,6 +14,7 @@ mod space;
 mod tui;
 #[path = "cli/work.rs"]
 mod work;
+#[allow(dead_code, reason = "only the window closes programs")]
 mod world;
 
 use args::{Args, Do};
@@ -626,7 +627,7 @@ impl Cli {
             });
             help.iter().for_each(|help| out += &format!("{:9}{}\n", "", self.paint.dim(help)));
         }
-        if all.iter().all(|card| card.level == Level::Good) {
+        if all.iter().all(|card| card.level <= Level::Choice) {
             out += t("Alles in Ordnung.", "Everything is fine.");
         }
         print(&out)?;

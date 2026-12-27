@@ -3,9 +3,10 @@
 //! again, started through the question of Windows, both sides talk over a named pipe and check each other ([`windows`]).
 //! Linux: the terminal program, started through pkexec or sudo, both sides talk over input and output ([`linux`]).
 //!
-//! Both sides send lines of JSON. The helper begins with [`Word::Ready`], gets one [`Job`], tells how far it is and ends
-//! with the report. Any further line, or the end of the connection, cancels it: when the window is gone nobody could
-//! stop it any more.
+//! Both sides send lines of JSON. The helper begins with [`Word::Ready`], gets a [`Job`], tells how far it is and ends
+//! with the report. Then it waits for the next one, so the system asks only once as long as we run ([`HELPER`]).
+//! [`Job::Cancel`], or the end of the connection, cancels: when the window is gone nobody could stop it any more. An idle
+//! helper ends with the connection as well.
 
 mod find;
 #[cfg(unix)]
@@ -30,8 +31,9 @@ use std::collections::BTreeMap;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{TryRecvError, channel};
 use std::thread;
 use std::time::Duration;
 
@@ -58,6 +60,8 @@ enum Job {
         run: u64,
     },
     Clear,
+    /// Stops the job that is going on. Between two jobs it means nothing.
+    Cancel,
 }
 
 /// All that the helper says.
@@ -75,6 +79,41 @@ struct Link {
     writer: Box<dyn Write + Send>,
     /// Called when both are closed: waits until the other process is gone. Says why, if it never got the rights.
     end: Box<dyn FnOnce() -> Text + Send>,
+}
+
+impl Link {
+    /// Closes the connection and waits until the other process is gone.
+    fn close(self) -> Text {
+        let Self { reader, writer, end } = self;
+        drop((reader, writer));
+        end()
+    }
+}
+
+/// The helper that got its rights and waits for the next job. It ends with this process, which closes the connection.
+static HELPER: Mutex<Option<Link>> = Mutex::new(None);
+
+/// The question of the system is open, and nothing with these rights goes on until it is answered.
+static ASKING: AtomicBool = AtomicBool::new(false);
+
+pub fn asking() -> bool {
+    ASKING.load(Ordering::Relaxed)
+}
+
+/// Are there administrator rights already, so that nobody is asked again?
+pub fn granted() -> bool {
+    match HELPER.try_lock() {
+        Ok(helper) => helper.is_some(),
+        // Somebody is just talking to it, or the question is open right now.
+        Err(_) => true,
+    }
+}
+
+/// Sends the waiting helper away, such as before an update that replaces its file.
+pub fn release() {
+    if let Some(link) = HELPER.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        link.close();
+    }
 }
 
 /// Asks for administrator rights once and cleans the findings with these IDs. IDs of `background` and `programs` work
@@ -112,7 +151,7 @@ pub fn switch_to(id: &str, on: bool) -> String {
 
 /// Will the question for the password come in this terminal? Then a full-screen interface has to leave it before.
 pub fn asks_in_terminal() -> bool {
-    !context::is_elevated() && system::asks_in_terminal()
+    !context::is_elevated() && !granted() && system::asks_in_terminal()
 }
 
 /// Both programs call this first in `main` with their arguments, before anything asks for folders or starts a thread.
@@ -165,7 +204,10 @@ fn is_ours(program: &Path) -> bool {
 }
 
 fn no_rights() -> Text {
-    t("Keine Adminrechte bekommen", "Did not get administrator rights")
+    t(
+        "Keine Adminrechte bekommen. Räumen Sie noch einmal auf, und stimmen Sie der Abfrage zu",
+        "Did not get administrator rights. Clean up again, and say yes to the question",
+    )
 }
 
 fn stays_open(ids: Vec<String>, why: &Text) -> Report {
@@ -188,10 +230,28 @@ fn hand_over(job: Job, progress: &Progress) -> Result<Answer, Text> {
         system::know_the_system();
         return Ok(Ok(work(job, progress)));
     }
-    match system::call(&program(CLI)?)? {
-        Some(link) => ask(link, &job, progress),
-        None => Ok(Err(no_rights())),
-    }
+    let mut helper = HELPER.lock().unwrap_or_else(|e| e.into_inner());
+    // One that is gone meanwhile does not take the job. Then there is a new question.
+    let waiting = helper.take().and_then(|mut link| say(&mut *link.writer, &job).is_ok().then_some(link));
+    let mut link = match waiting {
+        Some(link) => link,
+        None => {
+            ASKING.store(true, Ordering::Relaxed);
+            let answer = program(CLI).and_then(|cli| system::call(&cli)).and_then(|link| link.map(greet).transpose());
+            ASKING.store(false, Ordering::Relaxed);
+            let Some(answer) = answer? else { return Ok(Err(no_rights())) };
+            let mut link = match answer {
+                Ok(link) => link,
+                Err(why) => return Ok(Err(why)),
+            };
+            say(&mut *link.writer, &job).map_err(|_| lost())?;
+            link
+        }
+    };
+    // After an error nobody knows what the other side does, so it is not kept.
+    let report = follow(&mut link, progress)?;
+    *helper = Some(link);
+    Ok(Ok(report))
 }
 
 fn say(to: &mut dyn Write, word: &impl Serialize) -> io::Result<()> {
@@ -208,55 +268,66 @@ fn hear<T: DeserializeOwned>(from: &mut dyn BufRead) -> Option<T> {
     serde_json::from_slice(line.strip_suffix(b"\n")?).ok()
 }
 
-/// The side of the user: hands over the job, passes on the progress and a wish to cancel. The helper that never gets
-/// ready had no rights: pkexec and sudo end like that after a no or a wrong password.
-fn ask(link: Link, job: &Job, progress: &Progress) -> Result<Answer, Text> {
-    let Link { mut reader, mut writer, end } = link;
-    let mut talk = || {
-        match hear(&mut *reader) {
-            Some(Word::Ready) => {}
-            Some(Word::Failed(why)) => return Err(why),
-            _ => return Ok(None),
+/// Waits until the helper is ready. One that never gets there had no rights: pkexec and sudo end like that after a no or
+/// a wrong password.
+fn greet(mut link: Link) -> Result<Result<Link, Text>, Text> {
+    match hear(&mut *link.reader) {
+        Some(Word::Ready) => Ok(Ok(link)),
+        Some(Word::Failed(why)) => {
+            link.close();
+            Err(why)
         }
-        say(&mut *writer, job).map_err(|_| lost())?;
-        let mut last = Step::default();
-        let over = AtomicBool::new(false);
-        thread::scope(|scope| {
-            scope.spawn(|| {
-                while !over.load(Ordering::Relaxed) {
-                    if progress.cancelled() {
-                        let _ = say(&mut *writer, &"cancel");
-                        return;
-                    }
-                    thread::sleep(TICK);
+        _ => Ok(Err(link.close())),
+    }
+}
+
+/// The side of the user, once the job is handed over: passes on the progress and a wish to cancel.
+fn follow(link: &mut Link, progress: &Progress) -> Result<Report, Text> {
+    let Link { reader, writer, .. } = link;
+    let mut last = Step::default();
+    let over = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            while !over.load(Ordering::Relaxed) {
+                if progress.cancelled() {
+                    let _ = say(&mut **writer, &Job::Cancel);
+                    return;
                 }
-            });
-            let answer = loop {
-                match hear(&mut *reader) {
-                    Some(Word::Progress(now)) => {
-                        progress.follow(&last, &now);
-                        last = now;
-                    }
-                    Some(Word::Done(report)) => break Ok(Some(report)),
-                    Some(Word::Failed(why)) => break Err(why),
-                    Some(Word::Ready) | None => break Err(lost()),
+                thread::sleep(TICK);
+            }
+        });
+        let answer = loop {
+            match hear(&mut **reader) {
+                Some(Word::Progress(now)) => {
+                    progress.follow(&last, &now);
+                    last = now;
                 }
-            };
-            over.store(true, Ordering::Relaxed);
-            answer
-        })
+                Some(Word::Done(report)) => break Ok(report),
+                Some(Word::Failed(why)) => break Err(why),
+                Some(Word::Ready) | None => break Err(lost()),
+            }
+        };
+        over.store(true, Ordering::Relaxed);
+        answer
+    })
+}
+
+/// One job for a helper that has just been started.
+#[cfg(test)]
+fn ask(link: Link, job: &Job, progress: &Progress) -> Result<Answer, Text> {
+    let mut link = match greet(link)? {
+        Ok(link) => link,
+        Err(why) => return Ok(Err(why)),
     };
-    let answer = talk();
-    drop((reader, writer));
-    let why = end();
-    Ok(answer?.ok_or(why))
+    say(&mut *link.writer, job).map_err(|_| lost())?;
+    follow(&mut link, progress).map(Ok)
 }
 
 /// The side with administrator rights.
 fn serve(
     link: Link,
     prepare: impl FnOnce() -> Result<(), Text>,
-    work: impl FnOnce(Job, &Progress) -> Report + Send,
+    work: impl Fn(Job, &Progress) -> Report + Sync,
 ) -> ExitCode {
     let Link { mut reader, mut writer, .. } = link;
     if let Err(why) = prepare() {
@@ -266,36 +337,51 @@ fn serve(
     if say(&mut *writer, &Word::Ready).is_err() {
         return ExitCode::FAILURE;
     }
-    let Some(job) = hear::<Job>(&mut *reader) else { return ExitCode::FAILURE };
-    let progress = Arc::new(Progress::new());
-    let to_cancel = Arc::clone(&progress);
+    let (order, orders) = channel();
     // Waits for the other side until this process ends.
     thread::spawn(move || {
-        let _ = hear::<String>(&mut *reader);
-        to_cancel.cancel();
-    });
-    let report = thread::scope(|scope| {
-        let worker = scope.spawn(|| work(job, &progress));
-        let mut told = Word::Progress(Step::default());
-        loop {
-            let over = worker.is_finished();
-            let now = Word::Progress(progress.step());
-            if now != told {
-                let _ = say(&mut *writer, &now);
-                told = now;
+        while let Some(job) = hear::<Job>(&mut *reader) {
+            if order.send(job).is_err() {
+                return;
             }
-            if over {
-                break;
-            }
-            thread::sleep(TICK);
         }
-        worker.join()
     });
-    let crashed = |_| Word::Failed(t("Der Helfer ist abgestürzt", "The helper crashed"));
-    match say(&mut *writer, &report.map_or_else(crashed, Word::Done)) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(_) => ExitCode::FAILURE,
+    // The end of the connection ends this too.
+    while let Ok(job) = orders.recv() {
+        // too late, its job was just done
+        if job == Job::Cancel {
+            continue;
+        }
+        let progress = Progress::new();
+        let report = thread::scope(|scope| {
+            let worker = scope.spawn(|| work(job, &progress));
+            let mut told = Word::Progress(Step::default());
+            loop {
+                let over = worker.is_finished();
+                let now = Word::Progress(progress.step());
+                if now != told {
+                    let _ = say(&mut *writer, &now);
+                    told = now;
+                }
+                if over {
+                    break;
+                }
+                if !matches!(orders.try_recv(), Err(TryRecvError::Empty)) {
+                    progress.cancel();
+                }
+                thread::sleep(TICK);
+            }
+            worker.join()
+        });
+        let Ok(report) = report else {
+            let _ = say(&mut *writer, &Word::Failed(t("Der Helfer ist abgestürzt", "The helper crashed")));
+            return ExitCode::FAILURE;
+        };
+        if say(&mut *writer, &Word::Done(report)).is_err() {
+            return ExitCode::FAILURE;
+        }
     }
+    ExitCode::SUCCESS
 }
 
 /// Does the job in this process, which has administrator rights.
@@ -303,6 +389,8 @@ fn work(job: Job, progress: &Progress) -> Report {
     // With these rights it takes the folder of the administrators by itself.
     let journal = |log| Journal::new(PathBuf::new(), log);
     match job {
+        // never gets here, see `serve`
+        Job::Cancel => Report::default(),
         Job::Undo { run } => journal(false).undo(run),
         Job::Clear => match journal(false).clear() {
             Ok(()) => Report::default(),
@@ -386,6 +474,40 @@ mod tests {
             talk(|link| _ = serve(link, || Ok(()), work), &progress)
         });
         assert_eq!(report.unwrap().unwrap().done[0].id, "x");
+    }
+
+    #[test]
+    fn one_helper_does_one_job_after_the_other() {
+        let (user, other) = ends();
+        thread::scope(|scope| {
+            let helper = scope.spawn(|| {
+                let work = |job: Job, progress: &Progress| {
+                    let Job::Undo { run } = job else { panic!("{job:?}") };
+                    // the first one is cancelled, and that must not reach the second one
+                    if run == 1 {
+                        until(|| progress.cancelled());
+                    } else {
+                        thread::sleep(3 * TICK);
+                        assert!(!progress.cancelled());
+                    }
+                    Report { run, ..Report::default() }
+                };
+                serve(other, || Ok(()), work)
+            });
+            let mut link = greet(user).unwrap().unwrap();
+            for run in 1..=3 {
+                let progress = Progress::new();
+                if run == 1 {
+                    progress.cancel();
+                }
+                say(&mut *link.writer, &Job::Undo { run }).unwrap();
+                assert_eq!(follow(&mut link, &progress).unwrap().run, run);
+                // comes too late and is for nobody
+                say(&mut *link.writer, &Job::Cancel).unwrap();
+            }
+            link.close();
+            assert_eq!(format!("{:?}", helper.join().unwrap()), format!("{:?}", ExitCode::SUCCESS));
+        });
     }
 
     #[test]

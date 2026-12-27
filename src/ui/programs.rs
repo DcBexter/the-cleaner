@@ -15,6 +15,7 @@ use std::cmp::Reverse;
 enum Sort {
     Size,
     Name,
+    Publisher,
     Date,
 }
 
@@ -25,7 +26,7 @@ pub struct View {
     asked: bool,
     shown: Vec<usize>,
     stale: bool,
-    sort: Sort,
+    order: parts::Order<Sort>,
     only_preinstalled: bool,
     query: String,
     current: Option<String>,
@@ -40,7 +41,7 @@ impl View {
             asked: false,
             shown: Vec::new(),
             stale: true,
-            sort: Sort::Size,
+            order: parts::Order::new(Sort::Size),
             only_preinstalled: false,
             query: String::new(),
             current: None,
@@ -99,11 +100,16 @@ impl View {
         self.shown = (0..self.list.len()).filter(|&at| fits(&self.list[at])).collect();
         let list = &self.list;
         let name = |at: &usize| list[*at].title.to_lowercase();
-        match self.sort {
+        match self.order.by {
             Sort::Size => self.shown.sort_by_cached_key(|at| (Reverse(list[*at].bytes), name(at))),
             Sort::Name => self.shown.sort_by_cached_key(name),
+            Sort::Publisher => self.shown.sort_by_cached_key(|at| {
+                let publisher = list[*at].publisher.as_ref().map(|name| name.to_lowercase());
+                (publisher.is_none(), publisher, name(at))
+            }),
             Sort::Date => self.shown.sort_by_cached_key(|at| (Reverse(list[*at].installed), name(at))),
         }
+        self.order.turn(&mut self.shown);
         // the first one stands for all that can be read below
         if !self.current.as_ref().is_some_and(|id| self.shown.iter().any(|&at| list[at].id == *id)) {
             self.current = self.shown.first().filter(|_| self.stream.is_none()).map(|&at| list[at].id.clone());
@@ -132,12 +138,15 @@ impl View {
             let reveal = std::mem::take(&mut self.reveal);
             let c = Columns::of(ui.available_width() - step::M);
             let mut heads = vec![
-                (c.name, Align2::LEFT_CENTER, t("Name", "Name")),
-                (c.publisher, Align2::LEFT_CENTER, t("Hersteller", "Publisher")),
-                (c.size, Align2::RIGHT_CENTER, t("Größe", "Size")),
+                (c.name, Align2::LEFT_CENTER, t("Name", "Name"), Sort::Name),
+                (c.publisher, Align2::LEFT_CENTER, t("Hersteller", "Publisher"), Sort::Publisher),
+                (c.size, Align2::RIGHT_CENTER, t("Größe", "Size"), Sort::Size),
             ];
-            heads.extend(c.date.map(|x| (x, Align2::LEFT_CENTER, t("Installiert am", "Installed on"))));
-            parts::heads(ui, &heads);
+            heads.extend(c.date.map(|x| (x, Align2::LEFT_CENTER, t("Installiert am", "Installed on"), Sort::Date)));
+            if parts::heads(ui, &heads, &mut self.order) {
+                (self.stale, self.reveal) = (true, true);
+                ui.ctx().request_repaint();
+            }
             let did = parts::list(ui, "programs", self.shown.len(), at, reveal, |ui, at, rect, r, p| {
                 row(ui, rect, r, p, &self.list[self.shown[at]], env);
             });
@@ -160,16 +169,6 @@ impl View {
                 // only what leads to something
                 if (!only || on || count > 0) && parts::chip(ui, name, &count.to_string(), on) {
                     (self.only_preinstalled, self.stale) = (only, true);
-                }
-            }
-            ui.add_space(step::M);
-            ui.label(parts::weak(ui, t("Sortiert nach", "Sorted by")));
-            ui.add_space(step::XS);
-            for (sort, name) in
-                [(Sort::Size, t("Größe", "Size")), (Sort::Name, t("Name", "Name")), (Sort::Date, t("Datum", "Date"))]
-            {
-                if parts::chip(ui, name, "", self.sort == sort) {
-                    (self.sort, self.stale, self.reveal) = (sort, true, true);
                 }
             }
             if self.stream.is_some() {

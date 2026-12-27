@@ -65,13 +65,19 @@ impl Trouble {
 
     pub(crate) fn text(self) -> Text {
         match self {
-            Self::Held => t("Ein Programm hat die Datei gerade offen.", "A program has the file open right now."),
+            Self::Held => t(
+                "Ein Programm hat die Datei gerade offen. Schließen Sie es, und räumen Sie dann noch einmal auf.",
+                "A program has the file open right now. Close it, and then clean up again.",
+            ),
             Self::Unfinished => t(
-                "Der Browser wurde beim letzten Mal nicht richtig beendet.",
-                "The browser was not closed properly last time.",
+                "Der Browser wurde beim letzten Mal nicht richtig beendet. Öffnen und schließen Sie ihn einmal.",
+                "The browser was not closed properly last time. Open and close it once.",
             ),
             Self::Unreadable => t("Die Datei lässt sich nicht lesen.", "The file cannot be read."),
-            Self::Full => t("Der Datenträger ist voll.", "The disk is full."),
+            Self::Full => t(
+                "Das Laufwerk ist voll. Machen Sie zuerst anderswo etwas Platz.",
+                "The drive is full. Make some room elsewhere first.",
+            ),
             Self::Damaged => {
                 t("Die Datei ist beschädigt und bleibt, wie sie ist.", "The file is damaged and stays as it is.")
             }
@@ -1239,7 +1245,7 @@ mod tests {
                 assert_eq!((sound.as_str(), kept), ("ok", 2), "full after {room} writes, wal: {wal}");
                 assert_eq!(outcome.count, 500 - left as u64, "says what is true, full after {room} writes, wal: {wal}");
                 let Some(why) = outcome.open else { break };
-                assert!(why.de.ends_with("Der Datenträger ist voll."), "{}", why.de);
+                assert!(why.de.contains("Das Laufwerk ist voll."), "{}", why.de);
                 match left {
                     500 => before += 1,
                     0 => after += 1,

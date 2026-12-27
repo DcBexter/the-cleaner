@@ -302,6 +302,24 @@ fn refused(key: &str) -> Text {
     t(&format!("{key} wird nicht angefasst"), &format!("{key} is never touched"))
 }
 
+/// Switches of Windows that [`crate::speed`] offers: 0 or 1, and nothing else ever.
+const SWITCHES: &[(&str, &str)] = &[
+    (r"hkcu\software\microsoft\windows\currentversion\gamedvr", "appcaptureenabled"),
+    (r"hkcu\software\microsoft\windows\currentversion\gamedvr", "historicalcaptureenabled"),
+    (r"hklm\software\policies\microsoft\edge", "startupboostenabled"),
+    (r"hklm\software\policies\microsoft\edge", "backgroundmodeenabled"),
+    (r"hklm\software\policies\microsoft\dsh", "allownewsandinterests"),
+];
+
+fn is_switch(parts: &[String], name: &str, before: Option<&RegData>, after: &RegData) -> bool {
+    let number = |data: &RegData| data.kind == 4 && data.data.len() == 4;
+    SWITCHES.iter().any(|(key, value)| name.eq_ignore_ascii_case(value) && listed(&[key], parts))
+        && before.is_none_or(number)
+        && number(after)
+        && after.data[0] < 2
+        && after.data[1..] == [0; 3]
+}
+
 fn may_set(key: &str, name: &str, before: Option<&RegData>, after: &RegData) -> bool {
     // Windows reads a name only up to a zero, so with one in it another value would be meant.
     let Some(parts) = split(key).filter(|_| !name.contains('\0')) else { return false };
@@ -313,6 +331,7 @@ fn may_set(key: &str, name: &str, before: Option<&RegData>, after: &RegData) -> 
     }
     (listed(&[APPROVED], &parts) && !name.is_empty() && after.kind == 3)
         || (listed(&[APP_STATE], &parts) && name.eq_ignore_ascii_case("state") && after.kind == 4)
+        || is_switch(&parts, name, before, after)
 }
 
 fn may_delete_value(key: &str, name: &str) -> bool {
@@ -1189,6 +1208,19 @@ mod tests {
             let keys: Vec<_> = keys.iter().copied().chain([more]).collect();
             assert_eq!(commands_of_type(&tree(&keys)), None, "{more:?}");
         }
+    }
+
+    #[test]
+    fn only_the_listed_switches_can_be_set() {
+        let set = |key: &str, name: &str, number: u32| {
+            let after = RegData { kind: 4, data: number.to_le_bytes().to_vec() };
+            allowed(&Change::RegSet { key: key.into(), name: name.into(), before: None, after }).is_ok()
+        };
+        let edge = r"HKLM\SOFTWARE\Policies\Microsoft\Edge";
+        assert!(set(edge, "StartupBoostEnabled", 0) && set(edge, "StartupBoostEnabled", 1));
+        assert!(!set(edge, "StartupBoostEnabled", 2) && !set(edge, "SmartScreenEnabled", 0));
+        assert!(!set(r"HKCU\Software\Policies\Microsoft\Edge", "StartupBoostEnabled", 0), "another place");
+        assert!(!set(r"HKLM\SOFTWARE\Policies\Microsoft\Windows Defender", "DisableAntiSpyware", 1));
     }
 
     #[test]

@@ -746,7 +746,11 @@ pub fn show(what: Shown) -> std::io::Result<()> {
         // Nothing here can contain a quote, Windows allows none in names.
         let mut quoted = std::ffi::OsString::from(before);
         quoted.push("\"");
-        quoted.push(target);
+        // With a `/` in a path it opens the documents instead, without a word. Git and some lists write them like that.
+        match target.to_str().filter(|_| !matches!(what, Shown::Settings(_) | Shown::Bin)) {
+            Some(path) => quoted.push(path.replace('/', "\\")),
+            None => quoted.push(target),
+        }
         quoted.push("\"");
         command.raw_arg(quoted);
         command

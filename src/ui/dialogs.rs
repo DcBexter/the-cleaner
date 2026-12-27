@@ -3,7 +3,8 @@
 use super::options::Rules;
 use super::parts;
 use super::say::{self, amount, bytes, get, t};
-use super::{Act, Doing};
+use super::{Act, Doing, Tab, background};
+use cleaner_core::close;
 use cleaner_core::finding::{Area, Finding, Risk};
 use cleaner_core::programs::Program;
 use eframe::egui::{self, Color32, Ui};
@@ -15,6 +16,12 @@ pub enum Dialog {
     /// Empty the history? With administrator rights when there are runs that had them
     Clear {
         admin: bool,
+    },
+    Programs(Programs),
+    /// Switches were moved and not applied. The tab somebody was on the way to, `None` for the end of the program
+    Leave {
+        count: u64,
+        to: Option<Tab>,
     },
     /// Which rules fit this computer
     Rules {
@@ -207,6 +214,93 @@ impl Ask {
     }
 }
 
+/// These programs have to be closed first.
+pub struct Programs {
+    programs: Vec<(close::Program, bool)>,
+    /// They did not close when they were asked to, so now they would be ended.
+    end: bool,
+    findings: Vec<Finding>,
+    doing: Option<Doing>,
+}
+
+impl Programs {
+    /// What works unseen is not ticked: somebody may count on it.
+    pub fn ask(programs: Vec<close::Program>, end: bool, doing: Doing, findings: Vec<Finding>) -> Dialog {
+        let programs = programs.into_iter().map(|program| (program.clone(), end || program.window)).collect();
+        Dialog::Programs(Self { programs, end, findings, doing: Some(doing) })
+    }
+
+    /// What can go when only the ticked programs are closed, or none at all.
+    fn without(&self, ticked: bool) -> Vec<Finding> {
+        let stays = |name: &String| self.programs.iter().any(|(program, on)| program.name == *name && !(ticked && *on));
+        self.findings.iter().filter(|finding| !finding.busy.iter().any(stays)).cloned().collect()
+    }
+
+    fn show(&mut self, ctx: &egui::Context) -> (bool, Option<Act>) {
+        let head = if self.end {
+            t("Diese Programme laufen noch", "These programs are still running")
+        } else {
+            t("Erst Programme schließen?", "Close programs first?")
+        };
+        let answer = look::dialog(ctx, head, 520.0, |ui| {
+            let text = if self.end {
+                t(
+                    "Sie haben sich nicht von selbst geschlossen. Vielleicht fragt eines noch nach dem Speichern. Beim \
+                    Beenden geht verloren, was nicht gespeichert ist.",
+                    "They did not close by themselves. Perhaps one of them asks whether to save. Ending them loses what \
+                    is not saved.",
+                )
+            } else {
+                t(
+                    "Solange sie laufen, bleibt ein Teil der Funde liegen. Jedes Programm fragt wie gewohnt, ob es \
+                    etwas speichern soll.",
+                    "As long as they run, some of the findings stay. Every program asks as usual whether to save \
+                    something.",
+                )
+            };
+            ui.add(egui::Label::new(text).wrap());
+            ui.add_space(step::XS);
+            egui::ScrollArea::vertical().max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
+                for (program, on) in &mut self.programs {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(on, close::shown(&program.name));
+                        if !program.window {
+                            ui.label(parts::weak(ui, t("läuft im Hintergrund", "runs in the background")));
+                        }
+                    });
+                }
+                parts::follow_focus(ui, "programs");
+            });
+            let (any, rest) = (self.programs.iter().any(|(_, on)| *on), !self.without(false).is_empty());
+            look::buttons(ui, |ui| {
+                let yes = ui.add_enabled_ui(any, |ui| {
+                    if self.end {
+                        look::danger_button(ui, t("Beenden und aufräumen", "End them and clean up")).clicked()
+                    } else {
+                        look::main_button(ui, t("Schließen und aufräumen", "Close and clean up")).clicked()
+                    }
+                });
+                let without = ui.add_enabled_ui(rest, |ui| {
+                    look::button(ui, t("Ohne diese aufräumen", "Clean up without these")).clicked()
+                });
+                (yes.inner, without.inner, look::button(ui, t("Abbrechen", "Cancel")).clicked())
+            })
+        });
+        let (yes, without, no) = answer.inner;
+        if (yes || without)
+            && let Some(doing) = self.doing.take()
+        {
+            let findings = self.without(yes);
+            if without {
+                return (true, Some(Act::Anyway(doing, findings)));
+            }
+            let names = self.programs.iter().filter(|(_, on)| *on).map(|(program, _)| program.name.clone()).collect();
+            return (true, Some(Act::Close { names, end: self.end, doing, findings }));
+        }
+        (no || answer.should_close(), None)
+    }
+}
+
 fn sign(finding: &Finding, warn: Color32, weak: Color32) -> (&'static str, Color32) {
     match finding.risk {
         Risk::Touchy => (icon::WARNING, warn),
@@ -273,6 +367,23 @@ impl Dialog {
         match self {
             Self::Ask(ask) => ask.show(ctx),
             Self::Note(note) => note.show(ctx),
+            Self::Programs(programs) => programs.show(ctx),
+            Self::Leave { count, to } => {
+                let answer = look::dialog(ctx, &background::not_yet(*count), 480.0, |ui| {
+                    let text = t(
+                        "Die Schalter sind umgelegt, aber es ist noch nichts passiert. Dafür braucht es Adminrechte.",
+                        "The switches have moved, but nothing has happened yet. That needs administrator rights.",
+                    );
+                    ui.add(egui::Label::new(text).wrap());
+                    look::buttons(ui, |ui| {
+                        let yes = parts::main_button(ui, &background::apply(*count), true).clicked();
+                        let no = look::button(ui, t("Verwerfen", "Discard")).clicked();
+                        (yes, no, look::button(ui, t("Zurück", "Back")).clicked())
+                    })
+                });
+                let (yes, no, back) = answer.inner;
+                (yes || no || back || answer.should_close(), (yes || no).then_some(Act::Leave { apply: yes, to: *to }))
+            }
             Self::Clear { admin } => {
                 let answer = look::dialog(ctx, t("Verlauf leeren?", "Clear the history?"), 420.0, |ui| {
                     let text = t(

@@ -7,10 +7,10 @@
 │   Hinweis  Der Ruhezustand belegt viel Platz           6,2 GB                │
 │   Hinweis  Energiesparen ist an                                              │
 │   Hinweis  Ein Neustart ist fällig                     Läuft seit 23 Tagen   │
+│   Wahl     Animationen und Transparenz                                       │
+│   Wahl     Spiele aufzeichnen                          Nimmt im Hintergrund  │
 │   gut      Das Laufwerk ist gesund                     4 Prozent abgenutzt   │
 │   gut      TRIM ist an                                                       │
-│                                                                              │
-│                                                                              │
 │                                                                              │
 │                                                                              │
 │ ──────────────────────────────────────────────────────────────────────────── │
@@ -21,4 +21,4 @@
 │                                                                              │
 │                                                                              │
 │                                                                              │
-└ Enter Abhilfe  r neu  s Einstellungen  ? Hilfe  q Ende ───────────────── 1/8 ┘
+└ Enter Abhilfe  r neu  s Einstellungen  ? Hilfe  q Ende ──────────────── 1/10 ┘

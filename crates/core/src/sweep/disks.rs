@@ -33,8 +33,10 @@ pub(super) fn shrink(path: &Path, progress: &Progress) -> Outcome {
     match compact(path, progress) {
         Ok(bytes) => Outcome { bytes, count: 1, ..Outcome::default() },
         Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION.0 as i32) => Outcome::stuck(t(
-            "WSL oder Docker benutzt die Festplatte noch. Bitte vorher beenden.",
-            "WSL or Docker still uses the disk. Please close it first.",
+            "WSL oder Docker benutzt die Festplatte noch. Beenden Sie Docker, geben Sie im Terminal „wsl --shutdown“ ein, \
+             und räumen Sie dann noch einmal auf",
+            "WSL or Docker still uses the disk. Quit Docker, type “wsl --shutdown” in the terminal, and then clean up \
+             again",
         )),
         Err(e) if e.raw_os_error() == Some(ERROR_OPERATION_ABORTED.0 as i32) => {
             Outcome::stuck(t("Abgebrochen, die Daten sind unverändert", "Cancelled, the data is unchanged"))

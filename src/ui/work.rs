@@ -174,6 +174,11 @@ impl Freed {
     }
 }
 
+/// Closes programs. What comes back is still running.
+pub fn quit(ctx: &egui::Context, world: World, names: Vec<String>, end: bool) -> Stream<Vec<String>> {
+    Stream::once(ctx, move |progress| world.close(&names, end, progress))
+}
+
 /// What the window remembers about a finding while it is worked on, for the time after.
 pub struct About {
     pub name: String,

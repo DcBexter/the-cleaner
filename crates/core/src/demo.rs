@@ -426,6 +426,14 @@ pub fn background() -> Vec<Item> {
 }
 
 /// 8 cards of the speed check, from good to slow, with every kind of help.
+/// Every program that a finding waits for runs in the sample data.
+pub fn in_the_way(findings: &[Finding]) -> Vec<crate::close::Program> {
+    let mut names: Vec<&String> = findings.iter().flat_map(|finding| &finding.busy).collect();
+    names.sort();
+    names.dedup();
+    names.into_iter().map(|name| crate::close::Program { name: name.clone(), window: name != "java" }).collect()
+}
+
 pub fn cards() -> Vec<Card> {
     let card = |id: &str, level, title: Text, what: Text, measured: Option<Text>, help| Card {
         id: format!("speed:{id}"),
@@ -490,6 +498,28 @@ pub fn cards() -> Vec<Card> {
             t("Er lässt sich verkleinern.", "It can be made smaller."),
             Some(t("6,2 GB", "6.2 GB")),
             hibernation.map(Help::Finding),
+        ),
+        card(
+            "game-capture",
+            Level::Choice,
+            t("Spiele aufzeichnen", "Recording games"),
+            t(
+                "Läuft die Aufnahme im Hintergrund mit, kostet das Bilder pro Sekunde.",
+                "When the recording runs along in the background it costs frames per second.",
+            ),
+            Some(t("Nimmt im Hintergrund auf", "Records in the background")),
+            Some(Help::Settings("ms-settings:gaming-gamedvr")),
+        ),
+        card(
+            "effects",
+            Level::Choice,
+            t("Animationen und Transparenz", "Animations and transparency"),
+            t(
+                "Ohne sie reagieren Fenster und Menüs auf schwachen Computern spürbar schneller.",
+                "Without them windows and menus react noticeably faster on weak computers.",
+            ),
+            None,
+            Some(Help::Settings("ms-settings:easeofaccess-visualeffects")),
         ),
         card(
             "disk-health",
@@ -810,7 +840,7 @@ mod tests {
         let kinds: HashSet<_> = findings.iter().map(|f| (f.area, f.risk)).collect();
         assert_eq!(kinds.len(), 15, "every area with every risk");
         assert!(findings.iter().any(|f| f.fresh) && findings.iter().any(|f| f.admin && f.ticked));
-        assert_eq!((programs().len(), background().len(), cards().len(), runs().len()), (40, 40, 8, 6));
+        assert_eq!((programs().len(), background().len(), cards().len(), runs().len()), (40, 40, 10, 6));
 
         let mut ids: Vec<String> = findings.into_iter().map(|f| f.id).collect();
         ids.extend(programs().into_iter().map(|p| p.id));

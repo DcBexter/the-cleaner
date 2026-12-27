@@ -282,6 +282,6 @@ mod tests {
         rename_fixture(Path::new(&program), Path::new(&format!(r"{root}\other.exe")));
         assert_eq!(sweep::possible(&change), Ok(()));
         plant(&link, &format!(r"{root}\new\app.exe"));
-        assert!(sweep::possible(&change).is_err_and(|why| why.en.contains("Changed since")));
+        assert!(sweep::possible(&change).is_err_and(|why| why.en.contains("has changed since")));
     }
 }

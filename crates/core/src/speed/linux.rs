@@ -1,7 +1,7 @@
 //! What Linux says about itself: `/proc` and `/sys` first, and a few programs that every user may ask.
 
 use super::{Card, Help, Level, card, drive_full, drive_sick, hard_disk, is_virtual, memory_full, nvme_health};
-use super::{fill, power_saving, remedy, restart_due, runs_file, trim_off};
+use super::{choice, fill, power_saving, remedy, restart_due, runs_file, trim_off};
 use crate::background::Item;
 use crate::context::Context;
 use crate::finding::{Change, Plan};
@@ -45,6 +45,38 @@ pub(super) fn slow(_cx: &Context, found: &(dyn Fn(Card) + Sync)) {
         scope.spawn(|| health().into_iter().for_each(found));
         start_time().map(found);
     });
+}
+
+/// GNOME and what is built on it. The others keep this in files of their own.
+pub(super) fn choices(found: &(dyn Fn(Card) + Sync)) {
+    const SETTINGS: &str = "/usr/bin/gsettings";
+    const ANIMATIONS: [&str; 2] = ["org.gnome.desktop.interface", "enable-animations"];
+    if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|name| name.contains("GNOME"))
+        && ask(SETTINGS, &["get", ANIMATIONS[0], ANIMATIONS[1]]).is_some_and(|answer| answer.trim() == "true")
+    {
+        let set = command(SETTINGS, &["set", ANIMATIONS[0], ANIMATIONS[1], "false"]);
+        let help = remedy(
+            "animations",
+            t("Animationen abschalten", "Switch off animations"),
+            t("Fenster und Menüs erscheinen sofort.", "Windows and menus appear at once."),
+            t(
+                "Zurück geht es in den Einstellungen unter „Barrierefreiheit“.",
+                "The settings bring them back under “Accessibility”.",
+            ),
+            false,
+            Plan::Command(vec![set]),
+        );
+        found(choice(
+            "animations",
+            t("Animationen", "Animations"),
+            t(
+                "Ohne sie reagieren Fenster und Menüs auf schwachen Computern spürbar schneller. Auf schnellen sieht man nur, dass etwas fehlt.",
+                "Without them windows and menus react noticeably faster on weak computers. On fast ones it only looks plainer.",
+            ),
+            None,
+            help,
+        ));
+    }
 }
 
 fn read(path: impl AsRef<Path>) -> String {

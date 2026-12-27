@@ -555,11 +555,11 @@ mod tests {
         stays("there again");
         crate::journal::rename_fixture(&program, &dir.path().join("other.exe"));
         plant(&class, "", "new.dll");
-        stays("Changed since");
+        stays("has changed since");
         plant(&class, "", "old.dll");
         assert_eq!(sweep::possible(&change), Ok(()));
         plant(&branch, "Tool", "app.exe --new");
-        stays("Changed since");
+        stays("has changed since");
         registry::delete_tree(&registry::tree(&branch).unwrap().unwrap()).unwrap();
         assert_eq!(sweep::possible(&change), Ok(()), "gone is as wanted");
     }

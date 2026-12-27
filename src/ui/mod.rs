@@ -18,13 +18,14 @@ mod work;
 use crate::world::{self, World};
 use crate::{PROGRAM, fetch};
 use cleaner_core::background::Item;
+use cleaner_core::close;
 use cleaner_core::finding::{Finding, Report, WayBack};
 use cleaner_core::journal::Entry;
 use cleaner_core::programs::Program;
 use cleaner_core::run::{self, Shown};
 use cleaner_core::settings::{Problem, Settings};
 use cleaner_core::text::Text;
-use dialogs::{Ask, Dialog, Note};
+use dialogs::{Ask, Dialog, Note, Programs};
 use eframe::egui::{self, Frame, Key, Margin, Modifiers, Panel, Ui};
 use rust_bausteine::files::Way;
 use rust_bausteine::look::{self, icon, pal, step};
@@ -86,8 +87,8 @@ enum Act {
     CancelJob,
     /// Own ticks to remember, `None` for back to ours
     Ticks(Vec<(String, Option<bool>)>),
-    /// ID and name, of a finding or of one part of it
-    Ignore(String, String),
+    /// IDs and names, of findings or of one part of one
+    Ignore(Vec<(String, String)>),
     Suggest(String),
     Folder(PathBuf),
     /// With the program for it
@@ -123,8 +124,32 @@ enum Act {
     LookForUpdates,
     ShowRules,
     FetchRules,
-    /// Carry out what was asked about
+    /// Carry out what was asked about, once no program is in the way any more
     Start(Doing, Vec<Finding>),
+    /// The same without a look at the programs
+    Anyway(Doing, Vec<Finding>),
+    /// Close these programs first, or end them.
+    Close {
+        names: Vec<String>,
+        end: bool,
+        doing: Doing,
+        findings: Vec<Finding>,
+    },
+    /// Once more what stayed because of running programs
+    Retry,
+    /// Away from the switches that wait, to a tab or out of the program
+    Leave {
+        apply: bool,
+        to: Option<Tab>,
+    },
+}
+
+/// Programs are being closed, and then it goes on with this.
+struct Quitting {
+    stream: Stream<Vec<String>>,
+    end: bool,
+    doing: Doing,
+    findings: Vec<Finding>,
 }
 
 /// What a sweep is for, to go on with when it is done.
@@ -187,6 +212,14 @@ struct Cleaning {
     finished: u64,
     /// So many findings there are
     of: u64,
+    /// Files so far
+    files: u64,
+    /// The name of what it is working on
+    current: String,
+    /// The system asks for administrator rights.
+    asking: bool,
+    /// Somebody has called it off.
+    stopping: bool,
     /// Why it takes long, see [`still`]
     still: String,
 }
@@ -252,6 +285,7 @@ pub struct App {
     /// How a program would be removed, being looked up
     asking: Option<(Program, Stream<Option<Finding>>)>,
     leftovers: Option<(String, Stream<Leftovers>)>,
+    quitting: Option<Quitting>,
     /// What went on in the last picture, and since when
     busy: Option<(String, Instant)>,
     /// A search has to wait until the work is done.
@@ -260,6 +294,8 @@ pub struct App {
     new_rules: Option<String>,
     /// The window should close, as soon as the work is at a good point.
     closing: bool,
+    /// The window should close once these last changes have worked.
+    leaving: bool,
     frames: u32,
 }
 
@@ -382,10 +418,12 @@ impl App {
             job: None,
             asking: None,
             leftovers: None,
+            quitting: None,
             busy: None,
             search_later: false,
             new_rules: None,
             closing: false,
+            leaving: false,
             frames: 0,
             start,
         };
@@ -464,6 +502,9 @@ impl App {
 
     /// What a tab needs is asked for when somebody first goes there.
     fn go(&mut self, ctx: &egui::Context, tab: Tab) {
+        if tab != self.tab && self.warned(Some(tab)) {
+            return;
+        }
         self.tab = tab;
         let world = self.world();
         match tab {
@@ -475,6 +516,17 @@ impl App {
             Tab::Settings if !self.options.asked() => self.options.begin(ctx, world, self.set.folders.clone()),
             _ => {}
         }
+    }
+
+    /// Asks what to do with switches that were moved and not applied, before somebody goes away from them.
+    fn warned(&mut self, to: Option<Tab>) -> bool {
+        let count = self.background.waiting().len() as u64;
+        // while they are being applied they still count as waiting
+        let warn = self.tab == Tab::Background && count > 0 && self.job.is_none();
+        if warn {
+            self.dialog = Some(Dialog::Leave { count, to });
+        }
+        warn
     }
 
     /// F5: everything in this tab once more.
@@ -552,13 +604,26 @@ impl App {
         {
             // a crash leaves no report
             self.finished(ctx, job, report);
-            if self.closing {
+            let leaves = std::mem::take(&mut self.leaving) && self.dialog.is_none();
+            if self.closing || leaves {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if self.search_later {
                 self.search(ctx);
             }
         }
-        if self.job.is_some() || self.asking.is_some() || self.leftovers.is_some() {
+        if let Some(quitting) = &self.quitting
+            && let Some(left) = quitting.stream.answer()
+            && let Some(Quitting { end, doing, findings, .. }) = self.quitting.take()
+        {
+            let left = left.unwrap_or_default();
+            if left.is_empty() || end {
+                self.begin(ctx, doing, findings);
+            } else {
+                let left = left.into_iter().map(|name| close::Program { name, window: true }).collect();
+                self.dialog = Some(Programs::ask(left, true, doing, findings));
+            }
+        }
+        if self.job.is_some() || self.asking.is_some() || self.leftovers.is_some() || self.quitting.is_some() {
             // how far it is says nobody aloud
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -611,7 +676,7 @@ impl App {
                 let done = |line: &&clean::Line| report.done.iter().any(|done| done.id == line.finding.id);
                 let folders = self.clean.lines.iter().filter(done).flat_map(|line| line.finding.folders());
                 self.space.changed(&folders.map(|(folder, _)| folder).collect::<Vec<_>>());
-                return self.clean.cleaned(&report, &gone, freed);
+                return self.clean.cleaned(world, &report, &gone, freed);
             }
             Doing::Switch(_) => self.background.switched(&gone),
             Doing::Fix(card) if why.is_empty() => {
@@ -686,14 +751,18 @@ impl App {
                 if self.clean.chosen.ask {
                     self.dialog = Some(Dialog::Ask(Ask::clean(picked)));
                 } else {
-                    self.begin(ctx, Doing::Clean, picked);
+                    self.act(ctx, Act::Start(Doing::Clean, picked));
                 }
+            }
+            Act::Retry => {
+                let left = self.clean.left();
+                self.act(ctx, Act::Start(Doing::Clean, left));
             }
             Act::CancelJob => {
                 if let Some(job) = &self.job {
                     job.stream.progress.cancel();
                 }
-                (self.asking, self.leftovers) = (None, None);
+                (self.asking, self.leftovers, self.quitting) = (None, None, None);
             }
             Act::Ticks(ticks) => self.change(Box::new(move |settings| {
                 for (id, own) in &ticks {
@@ -703,11 +772,15 @@ impl App {
                     };
                 }
             })),
-            Act::Ignore(id, name) => {
-                self.clean.ignore(ctx, world, &id);
-                self.look.hidden.insert(id.clone(), name);
+            Act::Ignore(all) => {
+                for (id, name) in &all {
+                    self.clean.ignore(ctx, world, id);
+                    self.look.hidden.insert(id.clone(), name.clone());
+                }
                 self.save_look();
-                self.change(Box::new(move |settings| _ = settings.ignored.insert(id.clone())));
+                self.change(Box::new(move |settings| {
+                    settings.ignored.extend(all.iter().map(|(id, _)| id.clone()));
+                }));
             }
             Act::Suggest(id) => {
                 self.look.hidden.remove(&id);
@@ -796,7 +869,33 @@ impl App {
                 self.options.fetched = None;
                 self.options.fetching = Some(Stream::once(ctx, |_| Some(fetch::rules(&PROGRAM))));
             }
-            Act::Start(doing, findings) => self.begin(ctx, doing, findings),
+            Act::Start(doing, findings) => {
+                let cleans = matches!(doing, Doing::Clean | Doing::Leftovers) && self.job.is_none();
+                let programs = if cleans { world.in_the_way(&findings) } else { Vec::new() };
+                if programs.is_empty() {
+                    self.begin(ctx, doing, findings);
+                } else {
+                    self.dialog = Some(Programs::ask(programs, false, doing, findings));
+                }
+            }
+            Act::Anyway(doing, findings) => self.begin(ctx, doing, findings),
+            Act::Close { names, end, doing, findings } => {
+                let stream = work::quit(ctx, world, names, end);
+                self.quitting = Some(Quitting { stream, end, doing, findings });
+            }
+            Act::Leave { apply, to } => {
+                let waiting = self.background.waiting();
+                self.background.discard();
+                if apply {
+                    self.act(ctx, Act::Switch(waiting));
+                    self.leaving = to.is_none();
+                }
+                match to {
+                    Some(tab) => self.go(ctx, tab),
+                    None if !apply => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    None => {}
+                }
+            }
         }
     }
 
@@ -849,11 +948,14 @@ impl App {
     /// Whoever closes the window while something is deleted gets it closed at the next good point. The second time
     /// it closes at once.
     fn close(&mut self, ctx: &egui::Context) {
-        if ctx.input(|input| input.viewport().close_requested())
-            && let Some(job) = self.job.as_ref().filter(|_| !self.closing)
-        {
+        if !ctx.input(|input| input.viewport().close_requested()) {
+            return;
+        }
+        if let Some(job) = self.job.as_ref().filter(|_| !self.closing) {
             job.stream.progress.cancel();
             self.closing = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        } else if !matches!(self.dialog, Some(Dialog::Leave { to: None, .. })) && self.warned(None) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
     }
@@ -895,7 +997,8 @@ impl App {
         }
         acts.extend(self.busy_line(ui));
         let cleaning = self.cleaning();
-        let working = self.job.is_some() || self.asking.is_some() || self.leftovers.is_some();
+        let working =
+            self.job.is_some() || self.asking.is_some() || self.leftovers.is_some() || self.quitting.is_some();
         let env = Env { clock: &self.clock, demo: self.start.demo, working, cleaning };
         match self.tab {
             Tab::Clean => self.clean.show(ui, &env, &mut acts),
@@ -932,6 +1035,8 @@ impl App {
                     drop(saver);
                     Saver::new(&ctx, self.file.clone())
                 });
+                // a helper that still waits would keep its old file
+                cleaner_core::elevate::release();
                 self.updater.install(&ctx, version);
             }
             None => {}
@@ -953,6 +1058,13 @@ impl App {
         }
         if let Some((name, _)) = &self.leftovers {
             return of(told("Suche nach Resten von {} …", "Searching for leftovers of {} …", name), true);
+        }
+        if self.quitting.is_some() {
+            let text = t(
+                "Programme werden geschlossen. Vielleicht fragt eines, ob es speichern soll …",
+                "Closing programs. One of them may ask whether to save …",
+            );
+            return of(text.to_owned(), true);
         }
         let job = self.job.as_ref()?;
         if self.closing {
@@ -991,8 +1103,19 @@ impl App {
     /// The same for the tab that shows it large. After [`App::busy_line`], which knows since when.
     fn cleaning(&self) -> Option<Cleaning> {
         let job = self.job.as_ref().filter(|job| matches!(job.doing, Doing::Clean))?;
-        let (freed, finished) = job.stream.progress.done();
-        Some(Cleaning { freed, finished, of: job.about.len() as u64, still: self.still() })
+        let progress = &job.stream.progress;
+        let (freed, finished) = progress.done();
+        let name = |id: String| job.about.get(&id).map(|about| about.name.clone());
+        Some(Cleaning {
+            freed,
+            finished,
+            of: job.about.len() as u64,
+            files: progress.files(),
+            current: progress.current().and_then(name).unwrap_or_default(),
+            asking: cleaner_core::elevate::asking(),
+            stopping: progress.cancelled(),
+            still: self.still(),
+        })
     }
 
     fn still(&self) -> String {
@@ -1116,6 +1239,10 @@ impl App {
                 let ask = self.start.tab == "confirm";
                 self.clean.pick_for_picture(ask);
                 self.act(ctx, Act::Clean);
+                // the programs that are in the way have a question of their own
+                if let Some(Dialog::Programs(_)) = self.dialog.take_if(|dialog| matches!(dialog, Dialog::Programs(_))) {
+                    self.begin(ctx, Doing::Clean, self.clean.picked());
+                }
             }
             // the first pictures are not finished yet
             40 => {

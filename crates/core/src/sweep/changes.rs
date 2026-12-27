@@ -37,7 +37,10 @@ pub(crate) enum Before {
 }
 
 fn moved_on() -> Text {
-    t("Hat sich seit der Suche geändert, nichts angefasst", "Changed since the search, nothing touched")
+    t(
+        "Das hat sich seit der Suche geändert und blieb deshalb unberührt. Suchen Sie noch einmal",
+        "This has changed since the search, so it was not touched. Search again",
+    )
 }
 
 /// A change with the state from before it.
