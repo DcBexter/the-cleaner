@@ -1181,8 +1181,10 @@ impl App {
         bar.show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
+                // the letters are wider on some systems, and in the smallest window every tab has to be seen all the same
+                let room = if ui.available_width() < 800.0 { step::L } else { step::XL };
                 for tab in TABS {
-                    if parts::tab(ui, tab.name(), self.in_front() == tab).clicked() {
+                    if parts::tab(ui, tab.name(), self.in_front() == tab, room).clicked() {
                         self.go(&ctx, tab);
                     }
                 }
@@ -1191,15 +1193,18 @@ impl App {
                     let news = self.updater.newer(&self.look.update).is_some();
                     let small = ui.available_width() < if news { 300.0 } else { 180.0 };
                     let help = t("Hilfe", "Help");
-                    let help =
-                        if small { look::icon_button(ui, icon::QUESTION, help) } else { parts::tab(ui, help, false) };
+                    let help = if small {
+                        look::icon_button(ui, icon::QUESTION, help)
+                    } else {
+                        parts::tab(ui, help, false, step::XL)
+                    };
                     egui::Popup::menu(&help).show(|ui| {
                         look::menu_rows(ui, Some(help.rect), |ui| self.help(ui));
                     });
                     let settings = if small {
                         look::icon_button(ui, icon::GEAR, Tab::Settings.name())
                     } else {
-                        parts::tab(ui, Tab::Settings.name(), self.tab == Tab::Settings)
+                        parts::tab(ui, Tab::Settings.name(), self.tab == Tab::Settings, step::XL)
                     };
                     if settings.clicked() {
                         self.go(&ctx, Tab::Settings);

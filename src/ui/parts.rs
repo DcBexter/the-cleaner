@@ -69,14 +69,14 @@ pub fn button(ui: &mut Ui, text: &str, admin: bool) -> Response {
     admin_hint(response, admin)
 }
 
-/// A tab of the window, underlined when it is in front.
-pub fn tab(ui: &mut Ui, name: &str, on: bool) -> Response {
+/// A tab of the window, underlined when it is in front. `room` is what it is wider than its name.
+pub fn tab(ui: &mut Ui, name: &str, on: bool, room: f32) -> Response {
     let p = pal(ui);
     let color = if on { p.text } else { p.weak };
     let font = if on { bold(TEXT) } else { FontId::proportional(TEXT) };
     // as wide as in bold, so nothing moves when another tab comes to the front
     let width = ui.painter().layout_no_wrap(name.into(), bold(TEXT), color).size().x;
-    let (rect, r) = ui.allocate_exact_size(vec2(width + step::XL, ui.available_height()), Sense::click());
+    let (rect, r) = ui.allocate_exact_size(vec2(width + room, ui.available_height()), Sense::click());
     r.widget_info(|| egui::WidgetInfo::selected(Role::Tab, true, on, name));
     if r.hovered() || r.has_focus() {
         ui.painter().rect_filled(rect.shrink2(vec2(0.0, step::XS)), 5.0, p.hover);
@@ -86,7 +86,7 @@ pub fn tab(ui: &mut Ui, name: &str, on: bool) -> Response {
     }
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, name, font, color);
     if on {
-        let line = rect.with_min_y(rect.bottom() - 3.0).shrink2(vec2(step::M, 0.0));
+        let line = rect.with_min_y(rect.bottom() - 3.0).shrink2(vec2(room / 2.0, 0.0));
         ui.painter().rect_filled(line, 1.5, p.accent);
     }
     r
@@ -486,7 +486,8 @@ pub fn list(
                 ui.memory_mut(|memory| memory.set_focus_lock_filter(r.id, filter));
                 ui.painter().rect_stroke(rect, 6.0, (1.5, pal(ui).accent), egui::StrokeKind::Inside);
             }
-            if r.contains_pointer() {
+            // not what `r` says: that is about the last picture, in which another row may have been here
+            if ui.rect_contains_pointer(rect) {
                 did.under = Some(at);
             }
             // the menu of a row is about the row that is marked
