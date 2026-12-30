@@ -1,3 +1,25 @@
+## Neu in 0.5.0
+
+- Aufräumen: Solange die Suche läuft, steht das gut sichtbar über der Liste, mit der Zahl der Funde bisher. Danach meldet sie sich kurz als fertig
+- Aufräumen: Kommen bei der Suche neue Funde dazu, bleibt die Zeile unter der Maus an ihrem Platz. Sortiert wird erst, wenn die Maus die Liste verlässt
+- Aufräumen: „Sicher“, „Kostet etwas“ und „Heikel“ heben sich in der Liste deutlich von den Funden ab
+- Duplikate haben einen eigenen Reiter neben „Speicherplatz“. Mit der Tastatur ist es Strg+3, die Reiter danach rücken um eine Zahl weiter
+- **Speicherplatz, gesperrte Ordner:** Steht oben „nicht lesbar“, liest ein Klick darauf das Laufwerk mit Adminrechten neu ein, und die Summe stimmt. Das gilt auch bei den Duplikaten. Erst nach dem Klick fragt das System danach, The Cleaner selbst startet weiter ohne diese Rechte. Bei einem Nein bleibt alles, wie es war. Mit Adminrechten wird dabei nur gelesen: Von Hand Ausgewähltes löscht The Cleaner weiterhin nie damit.
+- **Speicherplatz, Einlesen mit Administratorrechten:** Solange das System danach fragt, steht das im Fenster. Für Laufwerke im Netz werden sie nicht mehr angeboten, dort helfen sie nicht.
+
+## New in 0.5.0
+
+- Clean: while the search is still going on, a clear line above the list says so, with the number of findings so far. Afterwards it briefly says that it is done
+- Clean: when the search brings new findings, the row under the mouse stays where it is. The list is sorted only once the mouse has left it
+- Clean: “Safe”, “Costs something” and “Touchy” now stand out clearly from the findings in the list
+- Duplicates have a tab of their own next to “Disk space”. With the keyboard it is Ctrl+3, the tabs after it move on by one number
+- **Disk space, locked folders:** If it says “not readable” at the top, a click on it reads the drive again with administrator rights, and the sum is right. This also works for the duplicates. The system only asks after that click, The Cleaner itself still starts without these rights. If you say no, everything stays as it was. These rights are only used for reading: what you choose by hand is still never deleted with them.
+- **Disk space, reading with administrator rights:** While the system asks for them, the window says so. They are no longer offered for drives on the network, where they do not help.
+
+## Für Entwickler
+
+- `elevate::read`: Der Helfer nimmt dafür einen Pfad an, aber nur auf Laufwerken dieses Computers und ohne Link auf dem Weg. Er nennt Namen und Größen, nie Inhalte. Der Baum kommt binär über dieselbe Verbindung, etwa 65 MB für 1,15 Millionen Einträge.
+
 ## Neu in 0.4.4
 
 - **Setup für alle Benutzer (Windows):** Es fragt nicht mehr nach dem Ordner, das Programm kommt immer in den Programmordner von Windows. Bestehende Installationen bleiben, wo sie sind. Wer nur für das eigene Konto installiert, wählt den Ordner weiter selbst.
