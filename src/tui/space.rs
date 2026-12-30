@@ -50,10 +50,15 @@ impl Tui {
             return true;
         }
         let used = self.space.view.key(key);
+        self.act_on_space();
+        used
+    }
+
+    /// What the view wants the program to do. To be asked after each key and each time it was drawn.
+    pub(super) fn act_on_space(&mut self) {
         for action in self.space.view.actions() {
             self.act_space(action);
         }
-        used
     }
 
     fn type_folder(&mut self, code: KeyCode) -> bool {

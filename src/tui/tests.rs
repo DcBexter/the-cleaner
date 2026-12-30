@@ -6,6 +6,7 @@ use cleaner_core::schedule::Every;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use rust_bausteine::space::Action;
+use std::io::Write;
 
 #[path = "../../tests/pictures/mod.rs"]
 mod pictures;
@@ -546,4 +547,47 @@ fn keys_give_way_in_a_narrow_terminal() {
     assert!(["nie zeigen", "Einstellungen", "neu"].iter().all(|key| wide.contains(key)));
     let narrow = small(&mut tui);
     assert!(["aufräumen", "Hilfe", "Ende"].iter().all(|key| narrow.contains(key)), "{narrow}");
+}
+
+/// The view looks at the copies in the background after the yes, and says only when it is drawn that they may go.
+#[test]
+fn duplicates_go_without_another_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let twins = [(), ()].map(|()| {
+        let mut twin = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        twin.write_all(&vec![7; 3_000_000]).unwrap();
+        // Windows tells the size only after it was closed
+        twin.into_temp_path()
+    });
+    let mut tui = sample();
+    (tui.world, tui.space) = (World::Real, space::Space::new(World::Real));
+    tui.found.clear();
+    tui.show_space(dir.path());
+    settle(&mut tui);
+    press(&mut tui, "ua");
+    tui.key(KeyEvent::new(KeyCode::Delete, KeyModifiers::SHIFT));
+    settle(&mut tui);
+    assert!(small(&mut tui).contains("Endgültig löschen?"), "{}", small(&mut tui));
+    // other work goes on, so nothing is deleted here: it is enough that the program was told to
+    let busy = Stream::once(|progress: &Progress| {
+        while !progress.cancelled() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Report::default()
+    });
+    tui.job = Some(Job { then: Then::Clear, stream: busy, total: 1 });
+    tui.key(KeyCode::Char('j').into());
+    assert!(tui.space.view.session.is_checking() && tui.note.is_empty());
+
+    let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while tui.note.is_empty() {
+        assert!(std::time::Instant::now() < end, "nobody asked the view");
+        tui.show_now(&mut term).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(tui.note.starts_with("Bitte warten"), "{}", tui.note);
+    assert!(twins.iter().all(|twin| twin.exists()));
+    tui.end();
+    settle(&mut tui);
 }
