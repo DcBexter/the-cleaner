@@ -40,7 +40,7 @@ jobs:
 
   version:
     needs: platzhalter
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@7d5c375a1f230c6f15e6af79390b0361b0cff96c # v0.4.17
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@e8b6a562a060ea48365a408320751f432175b086 # v0.4.19
     with:
       veroeffentlichen: ${{ inputs.veroeffentlichen }}
 
@@ -51,7 +51,7 @@ jobs:
 
   pakete:
     needs: version
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@7d5c375a1f230c6f15e6af79390b0361b0cff96c # v0.4.17
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@e8b6a562a060ea48365a408320751f432175b086 # v0.4.19
     with:
       name: The Cleaner
       version: ${{ needs.version.outputs.version }}
@@ -70,7 +70,7 @@ jobs:
       contents: write
       id-token: write # unterschreiben, woher jede Datei stammt
       attestations: write # und diesen Nachweis ablegen
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@7d5c375a1f230c6f15e6af79390b0361b0cff96c # v0.4.17
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@e8b6a562a060ea48365a408320751f432175b086 # v0.4.19
     with:
       name: The Cleaner
       tag: ${{ needs.version.outputs.tag }}
@@ -80,9 +80,6 @@ jobs:
     needs: [version, release]
     permissions:
       contents: write
-      pull-requests: write
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@7d5c375a1f230c6f15e6af79390b0361b0cff96c # v0.4.17
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@e8b6a562a060ea48365a408320751f432175b086 # v0.4.19
     with:
       tag: ${{ needs.version.outputs.tag }}
-    secrets:
-      app-key: ${{ secrets.ABLAUF_APP_KEY }} # damit mergt die GitHub-App den PR selbst
