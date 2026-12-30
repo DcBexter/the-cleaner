@@ -4,6 +4,7 @@
 #![cfg(target_os = "linux")]
 
 use cleaner_core::{Progress, Wanted, elevate};
+use rust_bausteine::space::scan;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -12,6 +13,8 @@ const RULE: &str = "own:system-coredumps";
 /// Everybody may write to this folder, as on Ubuntu, but only root can take away a file of root there.
 const OPEN: &str = "/var/crash";
 const CRASH: &str = "/var/crash/the-cleaner-test/x";
+/// Only root may look into this.
+const LOCKED: &str = "/var/lib/the-cleaner-test-locked";
 const CRASHES: &str = "own:system-crash-reports";
 /// Set in the copy that plays the window
 const WINDOW: &str = "CLEANER_TEST_WINDOW";
@@ -111,12 +114,15 @@ fn window(folder: &Path, display: &str, expected: &str) {
     sudo(&["install", "-d", "-m", "1777", OPEN]);
     sudo(&["install", "-d", "-m", "1777", Path::new(CRASH).parent().unwrap().to_str().unwrap()]);
     sudo(&["cp", "/etc/hostname", CRASH]);
+    sudo(&["install", "-d", "-m", "700", LOCKED]);
+    sudo(&["cp", "/etc/hostname", &format!("{LOCKED}/x")]);
     let mut command = Command::new(folder.join("the-cleaner"));
     command.args(["--exact", "system_the_window_gets_administrator_rights_for_one_job", "--nocapture"]);
     command.env(WINDOW, expected).env("DISPLAY", display).env_remove("WAYLAND_DISPLAY");
     // These must not reach the search of the helper.
     command.env("PKEXEC_UID", "0").env("XDG_CACHE_HOME", "/etc");
     output(&mut command);
+    sudo(&["rm", "-r", LOCKED]);
 }
 
 fn as_the_window() {
@@ -126,6 +132,15 @@ fn as_the_window() {
         assert!(elevate::clear().is_err_and(|why| why.en.contains("Delete it")));
         return;
     }
+    let locked = Path::new(LOCKED);
+    let read = |ask| elevate::read(locked, &scan::Progress::default(), ask);
+    assert!(scan::scan(locked, false, &scan::Progress::default()).is_err(), "closed for the window");
+    assert!(read(false).is_none(), "nobody is asked without a click");
+    let found = read(true).unwrap().unwrap();
+    assert_eq!((found.tree.node(found.tree.root).files, found.tree.path.as_path(), found.admin), (1, locked, true));
+    assert!(read(false).unwrap().is_ok(), "the helper is still there");
+    let gone = elevate::read(Path::new("/surely/not/here"), &scan::Progress::default(), true);
+    assert!(gone.unwrap().is_err() && read(false).is_some(), "and stays after an error");
     let progress = Progress::new();
     let ids = [RULE, CRASHES, "own:surely-not-here"].map(str::to_owned);
     let report = elevate::sweep(&ids, &Wanted::all(), &progress).unwrap();

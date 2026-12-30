@@ -40,7 +40,7 @@ jobs:
 
   version:
     needs: platzhalter
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@3185dbc60728e22d4bf6ae5fe02e845a51c6c825 # v0.5.0
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-vorbereiten.yml@75ff936fff66567669bc11259a80212468108322 # v0.5.3
     with:
       veroeffentlichen: ${{ inputs.veroeffentlichen }}
 
@@ -51,7 +51,7 @@ jobs:
 
   pakete:
     needs: version
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@3185dbc60728e22d4bf6ae5fe02e845a51c6c825 # v0.5.0
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-pakete.yml@75ff936fff66567669bc11259a80212468108322 # v0.5.3
     with:
       name: The Cleaner
       version: ${{ needs.version.outputs.version }}
@@ -70,7 +70,7 @@ jobs:
       contents: write
       id-token: write # unterschreiben, woher jede Datei stammt
       attestations: write # und diesen Nachweis ablegen
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@3185dbc60728e22d4bf6ae5fe02e845a51c6c825 # v0.5.0
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-release.yml@75ff936fff66567669bc11259a80212468108322 # v0.5.3
     with:
       name: The Cleaner
       tag: ${{ needs.version.outputs.tag }}
@@ -80,6 +80,6 @@ jobs:
     needs: [version, release]
     permissions:
       contents: write
-    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@3185dbc60728e22d4bf6ae5fe02e845a51c6c825 # v0.5.0
+    uses: DcBexter/rust-bausteine/.github/workflows/rust-aufraeumen.yml@75ff936fff66567669bc11259a80212468108322 # v0.5.3
     with:
       tag: ${{ needs.version.outputs.tag }}

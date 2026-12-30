@@ -51,6 +51,7 @@ use windows::Win32::System::Threading::{
 use windows::core::{HRESULT, HSTRING, PCWSTR, PWSTR};
 
 const PIPE: &str = r"\\.\pipe\the-cleaner-";
+const BUFFER: usize = 64 * 1024;
 /// After the yes of the user the helper connects at once. A virus scanner may look at it before.
 const PATIENCE: Duration = Duration::from_secs(60);
 /// What the helper may do with the token of the process that asked: read it, and ask Windows where his folders are
@@ -82,8 +83,8 @@ fn call_with(program: &Path, start: &dyn Fn(&str) -> Result<OwnedHandle, RunErro
     let end = Instant::now() + PATIENCE;
     let silent = || {
         t(
-            "Der Teil mit den Adminrechten hat sich nicht gemeldet. Räumen Sie noch einmal auf",
-            "The part with the administrator rights did not answer. Clean up again",
+            "Der Teil mit den Adminrechten hat sich nicht gemeldet. Versuchen Sie es noch einmal",
+            "The part with the administrator rights did not answer. Try again",
         )
     };
     loop {
@@ -114,7 +115,8 @@ fn random() -> io::Result<String> {
 }
 
 fn link(pipe: Arc<Pipe>) -> Link {
-    let reader = BufReader::new(Half(Arc::clone(&pipe)));
+    // As much as the pipe holds: a whole drive comes through here, see `read`.
+    let reader = BufReader::with_capacity(BUFFER, Half(Arc::clone(&pipe)));
     Link { reader: Box::new(reader), writer: Box::new(Half(pipe)), end: Box::new(no_rights) }
 }
 
@@ -429,8 +431,8 @@ fn create(name: &str) -> io::Result<Pipe> {
             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             1,
-            64 * 1024,
-            64 * 1024,
+            BUFFER as u32,
+            BUFFER as u32,
             0,
             Some(&attributes),
         )
@@ -519,12 +521,13 @@ impl Write for Half {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Job, ask, serve, switch_to, work};
+    use super::super::{Job, Reading, ask, greet, receive, say, serve, switch_to, work};
     use super::*;
     use crate::background::{self, Kind};
     use crate::context::Context;
     use crate::run::{Limits, run};
     use crate::sweep::registry;
+    use rust_bausteine::space::scan::{self, Found};
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::thread;
@@ -681,6 +684,54 @@ mod tests {
         let report = report.unwrap().expect("a report");
         assert_eq!((report.run, progress.done()), (42, (42, 1)));
         assert!(report.done[0].id == rights::account(), "the token of the user");
+    }
+
+    /// More than the pipe holds goes through it, and reading comes to its end.
+    #[test]
+    fn a_folder_comes_from_another_process() {
+        if context::is_elevated() {
+            return; // the test below does more
+        }
+        let link = call_with(&own_path().unwrap(), &|args| start(args, "open")).unwrap().expect("a connection");
+        let dir = rights::test_dir();
+        assert_eq!(read_through(link, dir.path(), &["a", "b"]).tree.denied(), 0);
+    }
+
+    /// What every one of these folders has in it, read by the helper at the other end.
+    fn read_through(link: Link, dir: &Path, folders: &[&str]) -> Found {
+        for folder in folders {
+            std::fs::create_dir(dir.join(folder)).unwrap();
+            for at in 0..2000 {
+                crate::journal::write_fixture(&dir.join(folder).join(format!("{at:0>60}.txt")), "x");
+            }
+        }
+        let mut link = greet(link).unwrap().unwrap();
+        let dir = scan::tidy(dir.to_str().unwrap());
+        say(&mut *link.writer, &Job::Read { path: dir.into(), german: false }).unwrap();
+        let found = receive(&mut link, &Reading::default()).unwrap().unwrap();
+        assert_eq!(found.tree.node(found.tree.root).files as usize, folders.len() * 2000);
+        assert_eq!(found.admin, context::is_elevated());
+        found
+    }
+
+    /// With administrator rights: the helper sees into a folder that nobody may open, and only as long as it reads.
+    #[test]
+    fn system_the_helper_reads_what_is_locked() {
+        if std::env::var_os("CLEANER_SYSTEM_TESTS").is_none() {
+            return;
+        }
+        let link = call_with(&own_path().unwrap(), &|args| start(args, "runas")).unwrap().expect("a yes");
+        let dir = rights::test_dir();
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        crate::journal::write_fixture(&locked.join("x"), "x");
+        assert!(tool("icacls.exe", &[locked.to_str().unwrap(), "/inheritance:r"]).success());
+        let mut link = greet(link).unwrap().unwrap();
+        let path = scan::tidy(dir.path().to_str().unwrap());
+        say(&mut *link.writer, &Job::Read { path: path.into(), german: false }).unwrap();
+        let found = receive(&mut link, &Reading::default()).unwrap().unwrap();
+        assert!(tool("icacls.exe", &[locked.to_str().unwrap(), "/reset"]).success());
+        assert_eq!((found.tree.node(found.tree.root).files, found.tree.denied(), found.admin), (1, 0, true));
     }
 
     /// With administrator rights and the question of Windows, which the runners of GitHub answer by themselves.

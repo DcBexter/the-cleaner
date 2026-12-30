@@ -695,10 +695,11 @@ fn is_temp(folder: &Path, homes: &[PathBuf]) -> bool {
         || homes.iter().map(|home| norm(home)).any(|home| key != home && is_in(&key, &home))
 }
 
+use system::ask;
+pub(crate) use system::is_remote;
 #[cfg(windows)]
 pub(crate) use system::known_folder;
 pub(crate) use system::long_name;
-use system::{ask, is_remote};
 
 #[cfg(windows)]
 mod system {
@@ -868,7 +869,7 @@ mod system {
     }
 
     /// Is the folder on another computer?
-    pub(super) fn is_remote(folder: &Path) -> bool {
+    pub(crate) fn is_remote(folder: &Path) -> bool {
         const DRIVE_REMOTE: u32 = 4;
         match folder.components().next() {
             Some(Component::Prefix(prefix)) => match prefix.kind() {
@@ -1025,7 +1026,7 @@ mod system {
     }
 
     /// Only Windows has other computers in its paths. For mounted ones see `Asked::mounts`.
-    pub(super) fn is_remote(_: &Path) -> bool {
+    pub(crate) fn is_remote(_: &Path) -> bool {
         false
     }
 

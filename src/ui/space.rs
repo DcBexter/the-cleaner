@@ -35,6 +35,7 @@ impl View {
             let mut view = window::View::new(ctx, world.stays());
             view.settings = settings.clone();
             world.invent_space(&mut view.session);
+            world.offer_rights(&mut view.session);
             view
         })
     }
@@ -118,8 +119,9 @@ impl View {
                     settings.clone_from(&view.settings);
                     acts.push(Act::Look);
                 }
+                Action::Elevate(path) => view.session.read_elevated(&path),
                 // not offered, see `Session::offers`
-                Action::Properties(_) | Action::Elevate(_) => {}
+                Action::Properties(_) => {}
             }
         }
     }

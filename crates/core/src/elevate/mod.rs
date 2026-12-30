@@ -1,10 +1,11 @@
-//! The helper with administrator rights: one of our programs, started once more with `helper …`. It gets only IDs,
-//! searches again itself with the built-in rules, and carries out only what it finds itself. Windows: this program
-//! again, started through the question of Windows, both sides talk over a named pipe and check each other ([`windows`]).
+//! The helper with administrator rights: one of our programs, started once more with `helper …`. For everything that
+//! changes something it gets only IDs, searches again itself with the built-in rules, and carries out only what it finds
+//! itself. The one path it takes is that of a folder it is to read for the view of the disk space ([`read`]): it tells
+//! which names and sizes are in there, never what is in a file, and changes nothing. Windows: this program again, started through the question of Windows, both sides talk over a named pipe and check each other ([`windows`]).
 //! Linux: the terminal program, started through pkexec or sudo, both sides talk over input and output ([`linux`]).
 //!
 //! Both sides send lines of JSON. The helper begins with [`Word::Ready`], gets a [`Job`], tells how far it is and ends
-//! with the report. Then it waits for the next one, so the system asks only once as long as we run ([`HELPER`]).
+//! with the report, or with a tree that is no line but bytes. Then it waits for the next one, so the system asks only once as long as we run ([`HELPER`]).
 //! [`Job::Cancel`], or the end of the connection, cancels: when the window is gone nobody could stop it any more. An idle
 //! helper ends with the connection as well.
 
@@ -19,20 +20,24 @@ mod system;
 use crate::context::{self, Context};
 use crate::finding::{Open, Report};
 use crate::journal::Journal;
+use crate::places;
 use crate::progress::{Progress, Step};
 use crate::rules;
 use crate::scan::Wanted;
 use crate::settings::Settings;
 use crate::sweep::explain;
 use crate::text::{Text, t};
+use rust_bausteine::space::scan::{self, Found, Progress as Reading};
+use rust_bausteine::space::text as space_text;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::{self, BufRead, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{TryRecvError, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
@@ -60,6 +65,11 @@ enum Job {
         run: u64,
     },
     Clear,
+    /// Only reads, see [`read`]. `german`: the language for what goes wrong
+    Read {
+        path: OsString,
+        german: bool,
+    },
     /// Stops the job that is going on. Between two jobs it means nothing.
     Cancel,
 }
@@ -70,7 +80,37 @@ enum Word {
     Ready,
     Progress(Step),
     Done(Report),
+    Reading(Seen),
+    /// Right after it comes what was read, as [`Found::send`] writes it.
+    Tree,
+    /// Why this could not be read. The helper waits for the next job all the same.
+    Unread(String),
     Failed(Text),
+}
+
+/// How far [`read`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Seen {
+    files: u32,
+    folders: u32,
+    bytes: u64,
+    done: u32,
+}
+
+impl Seen {
+    fn of(progress: &Reading) -> Seen {
+        let Reading { files, dirs, bytes, done, .. } = progress;
+        let [files, folders, done] = [files, dirs, done].map(|number| number.load(Ordering::Relaxed));
+        Seen { files, folders, bytes: bytes.load(Ordering::Relaxed), done }
+    }
+
+    fn show(self, progress: &Reading) {
+        let Reading { files, dirs, bytes, done, .. } = progress;
+        for (to, now) in [(files, self.files), (dirs, self.folders), (done, self.done)] {
+            to.store(now, Ordering::Relaxed);
+        }
+        bytes.store(self.bytes, Ordering::Relaxed);
+    }
 }
 
 /// The connection to the other side.
@@ -163,6 +203,24 @@ pub fn clear() -> Result<(), Text> {
     report.open.into_iter().next().map_or(Ok(()), |open| Err(open.why))
 }
 
+/// Reads a drive or folder of this computer with administrator rights. `ask`: the system may ask for them; otherwise only
+/// a helper that has them already is used. `None` when there are none, also after a no to the question.
+///
+/// Takes as long as the question is open, so never call it on the thread of the window.
+pub fn read(path: &Path, progress: &Reading, ask: bool) -> Option<Result<Found, Text>> {
+    if context::is_elevated() {
+        return Some(scan::scan(path, true, progress).map_err(Text::same));
+    }
+    let job = Job::Read { path: path.into(), german: space_text::german() };
+    // Who has cancelled while others talked to the helper must not be asked any more.
+    let wanted = || !progress.stop.load(Ordering::Relaxed);
+    match with_helper(&job, ask, &wanted, |link| receive(link, progress)) {
+        Ok(Ok(found)) => Some(found.map_err(Text::same)),
+        Ok(Err(why)) if !ask || why == no_rights() => None,
+        Ok(Err(why)) | Err(why) => Some(Err(why)),
+    }
+}
+
 /// The ID for [`sweep`] that switches an entry of `background` on or off, whatever it is right now.
 pub fn switch_to(id: &str, on: bool) -> String {
     format!("{id}={}", if on { "on" } else { "off" })
@@ -249,11 +307,26 @@ fn hand_over(job: Job, progress: &Progress) -> Result<Answer, Text> {
         system::know_the_system();
         return Ok(Ok(work(job, progress)));
     }
+    with_helper(&job, true, &|| true, |link| follow(link, progress))
+}
+
+/// Gives this job to the helper that waits, or to a new one. `ask`: whether the system may ask the person for that.
+/// `wanted`: whether anybody still waits for it, once nobody else talks to the helper. `Ok(Err(…))`: there are no rights.
+fn with_helper<T>(
+    job: &Job,
+    ask: bool,
+    wanted: &dyn Fn() -> bool,
+    follow: impl FnOnce(&mut Link) -> Result<T, Text>,
+) -> Result<Result<T, Text>, Text> {
     let mut helper = Held::take();
+    if !wanted() {
+        return Ok(Err(no_rights()));
+    }
     // One that is gone meanwhile does not take the job. Then there is a new question.
-    let waiting = helper.0.take().and_then(|mut link| say(&mut *link.writer, &job).is_ok().then_some(link));
+    let waiting = helper.0.take().and_then(|mut link| say(&mut *link.writer, job).is_ok().then_some(link));
     let mut link = match waiting {
         Some(link) => link,
+        None if !ask => return Ok(Err(no_rights())),
         None => {
             ASKING.store(true, Ordering::Relaxed);
             let answer = program(CLI).and_then(|cli| system::call(&cli)).and_then(|link| link.map(greet).transpose());
@@ -263,14 +336,14 @@ fn hand_over(job: Job, progress: &Progress) -> Result<Answer, Text> {
                 Ok(link) => link,
                 Err(why) => return Ok(Err(why)),
             };
-            say(&mut *link.writer, &job).map_err(|_| lost())?;
+            say(&mut *link.writer, job).map_err(|_| lost())?;
             link
         }
     };
     // After an error nobody knows what the other side does, so it is not kept.
-    let report = follow(&mut link, progress)?;
+    let answer = follow(&mut link)?;
     *helper.0 = Some(link);
-    Ok(Ok(report))
+    Ok(Ok(answer))
 }
 
 fn say(to: &mut dyn Write, word: &impl Serialize) -> io::Result<()> {
@@ -302,13 +375,43 @@ fn greet(mut link: Link) -> Result<Result<Link, Text>, Text> {
 
 /// The side of the user, once the job is handed over: passes on the progress and a wish to cancel.
 fn follow(link: &mut Link, progress: &Progress) -> Result<Report, Text> {
-    let Link { reader, writer, .. } = link;
     let mut last = Step::default();
+    listen(link, &|| progress.cancelled(), |word, _| match word {
+        Word::Progress(now) => {
+            progress.follow(&last, &now);
+            last = now;
+            None
+        }
+        Word::Done(report) => Some(Ok(report)),
+        _ => Some(Err(lost())),
+    })
+}
+
+/// The same for [`read`]. What could not be read is no fault of the connection.
+fn receive(link: &mut Link, progress: &Reading) -> Result<Result<Found, String>, Text> {
+    listen(link, &|| progress.stop.load(Ordering::Relaxed), |word, from| match word {
+        Word::Reading(seen) => {
+            seen.show(progress);
+            None
+        }
+        Word::Tree => Some(Found::receive(from).map(Ok).map_err(|_| lost())),
+        Word::Unread(why) => Some(Ok(Err(why))),
+        _ => Some(Err(lost())),
+    })
+}
+
+/// Hears one word after the other until `take` has an answer. It also gets the connection, for what is no word.
+fn listen<T>(
+    link: &mut Link,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    mut take: impl FnMut(Word, &mut dyn BufRead) -> Option<Result<T, Text>>,
+) -> Result<T, Text> {
+    let Link { reader, writer, .. } = link;
     let over = AtomicBool::new(false);
     thread::scope(|scope| {
         scope.spawn(|| {
             while !over.load(Ordering::Relaxed) {
-                if progress.cancelled() {
+                if cancelled() {
                     let _ = say(&mut **writer, &Job::Cancel);
                     return;
                 }
@@ -317,13 +420,13 @@ fn follow(link: &mut Link, progress: &Progress) -> Result<Report, Text> {
         });
         let answer = loop {
             match hear(&mut **reader) {
-                Some(Word::Progress(now)) => {
-                    progress.follow(&last, &now);
-                    last = now;
-                }
-                Some(Word::Done(report)) => break Ok(report),
                 Some(Word::Failed(why)) => break Err(why),
-                Some(Word::Ready) | None => break Err(lost()),
+                Some(word) => {
+                    if let Some(answer) = take(word, &mut **reader) {
+                        break answer;
+                    }
+                }
+                None => break Err(lost()),
             }
         };
         over.store(true, Ordering::Relaxed);
@@ -367,40 +470,92 @@ fn serve(
     });
     // The end of the connection ends this too.
     while let Ok(job) = orders.recv() {
-        // too late, its job was just done
-        if job == Job::Cancel {
-            continue;
-        }
-        let progress = Progress::new();
-        let report = thread::scope(|scope| {
-            let worker = scope.spawn(|| work(job, &progress));
-            let mut told = Word::Progress(Step::default());
-            loop {
-                let over = worker.is_finished();
-                let now = Word::Progress(progress.step());
-                if now != told {
-                    let _ = say(&mut *writer, &now);
-                    told = now;
-                }
-                if over {
-                    break;
-                }
-                if !matches!(orders.try_recv(), Err(TryRecvError::Empty)) {
-                    progress.cancel();
-                }
-                thread::sleep(TICK);
+        let writer = &mut *writer;
+        let told = match job {
+            // too late, its job was just done
+            Job::Cancel => continue,
+            Job::Read { path, german } => {
+                space_text::set_german(german);
+                let progress = Reading::default();
+                let now = || Word::Reading(Seen::of(&progress));
+                let cancel = || progress.stop.store(true, Ordering::Relaxed);
+                let found = attend(writer, &orders, || read_for_others(Path::new(&path), &progress), now, cancel);
+                found.map(|found| match found {
+                    Ok(found) => say(writer, &Word::Tree).and_then(|()| found.send(writer)),
+                    Err(why) => say(writer, &Word::Unread(why)),
+                })
             }
-            worker.join()
-        });
-        let Ok(report) = report else {
-            let _ = say(&mut *writer, &Word::Failed(t("Der Helfer ist abgestürzt", "The helper crashed")));
-            return ExitCode::FAILURE;
+            job => {
+                let progress = Progress::new();
+                let now = || Word::Progress(progress.step());
+                let report = attend(writer, &orders, || work(job, &progress), now, || progress.cancel());
+                report.map(|report| say(writer, &Word::Done(report)))
+            }
         };
-        if say(&mut *writer, &Word::Done(report)).is_err() {
-            return ExitCode::FAILURE;
+        match told {
+            Some(Ok(())) => {}
+            Some(Err(_)) => return ExitCode::FAILURE,
+            None => {
+                let _ = say(writer, &Word::Failed(t("Der Helfer ist abgestürzt", "The helper crashed")));
+                return ExitCode::FAILURE;
+            }
         }
     }
     ExitCode::SUCCESS
+}
+
+/// Works on a thread of its own, tells the other side meanwhile how far it is, and cancels when that side wants it or is
+/// gone. `None`: it crashed.
+fn attend<T: Send>(
+    writer: &mut dyn Write,
+    orders: &Receiver<Job>,
+    work: impl FnOnce() -> T + Send,
+    now: impl Fn() -> Word,
+    cancel: impl Fn(),
+) -> Option<T> {
+    let mut told = now();
+    thread::scope(|scope| {
+        let worker = scope.spawn(work);
+        loop {
+            let over = worker.is_finished();
+            let now = now();
+            if now != told {
+                let _ = say(writer, &now);
+                told = now;
+            }
+            if over {
+                break;
+            }
+            if !matches!(orders.try_recv(), Err(TryRecvError::Empty)) {
+                cancel();
+            }
+            thread::sleep(TICK);
+        }
+        worker.join().ok()
+    })
+}
+
+/// Reads with administrator rights for somebody who has none.
+fn read_for_others(path: &Path, progress: &Reading) -> Result<Found, String> {
+    if !may_read(path) {
+        let why = space_text::t(
+            "Mit Adminrechten lassen sich nur Laufwerke und Ordner dieses Computers lesen, und nicht über einen Link",
+            "With administrator rights only drives and folders of this computer can be read, and not by way of a link",
+        );
+        return Err(why.into());
+    }
+    scan::scan(path, true, progress)
+}
+
+/// Names and sizes are told to whoever has asked for the rights. But a server that is asked with them would get to know
+/// the account of the administrator, so nothing here may lead to one: no path of the network, and no link on the way. The
+/// window follows links before it names a path. The folders above are looked at first, so no link is followed here.
+fn may_read(path: &Path) -> bool {
+    let plain = path.is_absolute() && !path.components().any(|part| part == Component::ParentDir);
+    let way: Vec<&Path> = path.ancestors().collect();
+    plain
+        && !places::is_remote(path)
+        && !way.iter().rev().any(|at| at.symlink_metadata().is_ok_and(|meta| meta.file_type().is_symlink()))
 }
 
 /// Does the job in this process, which has administrator rights.
@@ -408,8 +563,8 @@ fn work(job: Job, progress: &Progress) -> Report {
     // With these rights it takes the folder of the administrators by itself.
     let journal = |log| Journal::new(PathBuf::new(), log);
     match job {
-        // never gets here, see `serve`
-        Job::Cancel => Report::default(),
+        // never get here, see `serve`
+        Job::Cancel | Job::Read { .. } => Report::default(),
         Job::Undo { run } => journal(false).undo(run),
         Job::Clear => match journal(false).clear() {
             Ok(()) => Report::default(),
@@ -449,9 +604,13 @@ mod tests {
         (link(from_helper, to_helper), link(from_user, to_user))
     }
 
+    /// For tests that use the one helper of this process.
+    static ALONE: Mutex<()> = Mutex::new(());
+
     /// Whoever asks beside others hears the same as alone. Every picture of the window asks, for the shields.
     #[test]
     fn asking_for_the_rights_grants_none() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
         thread::scope(|scope| {
             let ask = || assert!((0..100_000).all(|_| !granted()));
             (0..4).for_each(|_| _ = scope.spawn(ask));
@@ -557,6 +716,115 @@ mod tests {
         say(&mut *user.writer, &Job::Undo { run: 1 }).unwrap();
         drop(user);
         let _ = helper.join().unwrap();
+    }
+
+    /// Asks for this folder as [`read`] does, and for the next one with the same helper.
+    fn read_both(paths: [&Path; 2], progress: &Reading) -> [Result<Found, String>; 2] {
+        let (user, other) = ends();
+        thread::scope(|scope| {
+            scope.spawn(|| serve(other, || Ok(()), |job, _| panic!("{job:?}")));
+            let mut link = greet(user).unwrap().unwrap();
+            let found = paths.map(|path| {
+                say(&mut *link.writer, &Job::Read { path: path.into(), german: true }).unwrap();
+                receive(&mut link, progress).unwrap()
+            });
+            link.close();
+            found
+        })
+    }
+
+    #[test]
+    fn a_folder_is_read_by_the_other_side() {
+        let dir = crate::sweep::rights::test_dir();
+        let dir = scan::tidy(dir.path().to_str().unwrap());
+        // more than the connection holds at once
+        for at in 0..3000 {
+            crate::journal::write_fixture(&dir.join(format!("{at:0>60}.txt")), "x");
+        }
+        let progress = Reading::default();
+        let [missing, found] = read_both([&dir.join("missing"), &dir], &progress);
+        assert!(missing.is_err_and(|why| why.contains("gibt es nicht")), "and the helper goes on");
+        let (tree, own) = (found.unwrap().tree, scan::scan(&dir, false, &Reading::default()).unwrap().tree);
+        let sums = |tree: &rust_bausteine::space::tree::Tree| {
+            let root = tree.node(tree.root);
+            (root.files, root.size, root.alloc, tree.path.clone(), tree.real.clone())
+        };
+        assert_eq!((sums(&tree), sums(&tree).0), (sums(&own), 3000));
+        assert_eq!(Seen::of(&progress).files, 3000);
+
+        let mut far = PathBuf::from(if cfg!(windows) { r"\\localhost\C$" } else { "relative" });
+        assert!(
+            read_both([&far, &far], &progress).iter().all(|found| found.as_ref().is_err_and(|e| e.contains("Link")))
+        );
+        far.push("deeper");
+        assert!(!may_read(&far) && !may_read(&dir.join("..")) && may_read(&dir));
+    }
+
+    #[test]
+    fn whoever_does_not_want_it_any_more_ends_the_reading() {
+        for gone in [false, true] {
+            let (order, orders) = channel();
+            let progress = Reading::default();
+            let stopped = || progress.stop.load(Ordering::Relaxed);
+            // the other side says so, or is not there any more
+            let order = (!gone).then(|| order.send(Job::Cancel).map(|()| order).unwrap());
+            let now = || Word::Reading(Seen::of(&progress));
+            let cancel = || progress.stop.store(true, Ordering::Relaxed);
+            assert_eq!(attend(&mut io::sink(), &orders, || until(stopped), now, cancel), Some(()));
+            drop(order);
+        }
+    }
+
+    /// A link could lead to a server, which would then be asked with the account of the administrator.
+    #[test]
+    fn the_helper_follows_no_link() {
+        let dir = crate::sweep::rights::test_dir();
+        let dir = scan::tidy(dir.path().to_str().unwrap());
+        let (real, link) = (dir.join("real"), dir.join("link"));
+        std::fs::create_dir_all(real.join("deep")).unwrap();
+        crate::journal::link_fixture(&link, &real);
+        assert!(may_read(&real.join("deep")));
+        assert!(!may_read(&link) && !may_read(&link.join("deep")));
+    }
+
+    /// Nobody is asked for rights when that is not wanted, and not for somebody who has cancelled meanwhile.
+    #[test]
+    fn without_a_helper_nothing_is_read_unasked() {
+        if context::is_elevated() {
+            return;
+        }
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let here = std::env::temp_dir();
+        assert!(read(&here, &Reading::default(), false).is_none());
+        let stopped = Reading { stop: true.into(), ..Reading::default() };
+        assert!(read(&here, &stopped, true).is_none());
+        // a test is none of our programs, so the question itself never comes
+        assert!(read(&here, &Reading::default(), true).unwrap().is_err_and(|why| why.en.contains("install")));
+        assert!(!granted());
+    }
+
+    /// The one that reads keeps its rights for the next job, and one that is gone has none any more.
+    #[test]
+    fn a_waiting_helper_reads_without_a_question() {
+        if context::is_elevated() {
+            return;
+        }
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let here = std::env::temp_dir();
+        let (user, mut other) = ends();
+        *Held::take().0 = Some(user);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                assert!(matches!(hear(&mut *other.reader), Some(Job::Read { .. })));
+                say(&mut *other.writer, &Word::Unread("locked".into())).unwrap();
+            });
+            let answer = read(&here, &Reading::default(), false);
+            assert!(answer.unwrap().is_err_and(|why| why.en == "locked"));
+        });
+        assert!(granted());
+        drop(other);
+        assert!(read(&here, &Reading::default(), false).is_none());
+        assert!(!granted());
     }
 
     #[test]
