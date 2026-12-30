@@ -137,7 +137,8 @@ fn a_folder_is_shown_deleted_and_leads_back_to_its_finding() {
     };
     hang(&mut rig, Doing::Clean, &["own:temp"]);
     app(&mut rig).act(&ctx, Act::DeleteChosen(paths, way));
-    rig.run_steps(4);
+    // the answer waits as long as a thread still draws the folders from the same tree; `settle` would wait for the work
+    until(&mut rig, "the refusal", |app| !app.space.loading());
     rig.get_by_label_contains("Erst muss die laufende Arbeit fertig sein");
     assert_eq!(files(&mut rig), before - goes);
 }
@@ -541,12 +542,12 @@ fn nobody_waits_for_docker() {
     assert!(app(&mut rig).clean.lines.len() == count && !app(&mut rig).clean.searching());
     go_on.send(()).unwrap();
     let since = Instant::now();
-    while app(&mut rig).clean.lines.len() == count {
-        assert!(since.elapsed() < Duration::from_secs(10));
+    // the last finding may be here a moment before the end of the thread that brought it
+    while rig.query_by_label("Docker zählt noch …").is_some() {
+        assert!(since.elapsed() < Duration::from_secs(10), "it still says that Docker is counting");
         settle(&mut rig);
     }
-    settle(&mut rig);
-    assert!(rig.query_by_label("Docker zählt noch …").is_none());
+    assert_eq!(app(&mut rig).clean.lines.len(), count + 1);
 }
 
 /// Hands over findings one lot after the other, whenever the test says so.
@@ -1399,7 +1400,7 @@ fn five_thousand_findings_are_drawn_in_time() {
     assert!(still < limit && changed < limit, "{still:.2} ms, {changed:.2} ms");
 }
 
-/// Until this is so, with everything real behind the window.
+/// Until this is so, however long the threads or the real things behind the window take.
 fn until(rig: &mut Rig, what: &str, done: impl Fn(&App) -> bool) {
     let since = Instant::now();
     while !done(app(rig)) {

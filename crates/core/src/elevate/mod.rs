@@ -31,9 +31,9 @@ use std::collections::BTreeMap;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{TryRecvError, channel};
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
@@ -93,6 +93,28 @@ impl Link {
 /// The helper that got its rights and waits for the next job. It ends with this process, which closes the connection.
 static HELPER: Mutex<Option<Link>> = Mutex::new(None);
 
+/// What [`granted`] says. Of its own, as whoever tries the lock for that holds it for a moment, and then somebody else who
+/// asks at the same time would hear a yes.
+static GRANTED: AtomicBool = AtomicBool::new(false);
+
+/// The helper in the hands of whoever talks to it.
+struct Held(MutexGuard<'static, Option<Link>>);
+
+impl Held {
+    fn take() -> Self {
+        let helper = HELPER.lock().unwrap_or_else(|e| e.into_inner());
+        GRANTED.store(true, Ordering::Relaxed);
+        Self(helper)
+    }
+}
+
+impl Drop for Held {
+    /// Before the lock is let go, so it never overwrites what the next one says.
+    fn drop(&mut self) {
+        GRANTED.store(self.0.is_some(), Ordering::Relaxed);
+    }
+}
+
 /// The question of the system is open, and nothing with these rights goes on until it is answered.
 static ASKING: AtomicBool = AtomicBool::new(false);
 
@@ -100,18 +122,15 @@ pub fn asking() -> bool {
     ASKING.load(Ordering::Relaxed)
 }
 
-/// Are there administrator rights already, so that nobody is asked again?
+/// Are there administrator rights already, so that nobody is asked again? Also while somebody is just talking to the helper,
+/// or the question is open right now.
 pub fn granted() -> bool {
-    match HELPER.try_lock() {
-        Ok(helper) => helper.is_some(),
-        // Somebody is just talking to it, or the question is open right now.
-        Err(_) => true,
-    }
+    GRANTED.load(Ordering::Relaxed)
 }
 
 /// Sends the waiting helper away, such as before an update that replaces its file.
 pub fn release() {
-    if let Some(link) = HELPER.lock().unwrap_or_else(|e| e.into_inner()).take() {
+    if let Some(link) = Held::take().0.take() {
         link.close();
     }
 }
@@ -230,9 +249,9 @@ fn hand_over(job: Job, progress: &Progress) -> Result<Answer, Text> {
         system::know_the_system();
         return Ok(Ok(work(job, progress)));
     }
-    let mut helper = HELPER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut helper = Held::take();
     // One that is gone meanwhile does not take the job. Then there is a new question.
-    let waiting = helper.take().and_then(|mut link| say(&mut *link.writer, &job).is_ok().then_some(link));
+    let waiting = helper.0.take().and_then(|mut link| say(&mut *link.writer, &job).is_ok().then_some(link));
     let mut link = match waiting {
         Some(link) => link,
         None => {
@@ -250,7 +269,7 @@ fn hand_over(job: Job, progress: &Progress) -> Result<Answer, Text> {
     };
     // After an error nobody knows what the other side does, so it is not kept.
     let report = follow(&mut link, progress)?;
-    *helper = Some(link);
+    *helper.0 = Some(link);
     Ok(Ok(report))
 }
 
@@ -428,6 +447,22 @@ mod tests {
             end: Box::new(no_rights),
         };
         (link(from_helper, to_helper), link(from_user, to_user))
+    }
+
+    /// Whoever asks beside others hears the same as alone. Every picture of the window asks, for the shields.
+    #[test]
+    fn asking_for_the_rights_grants_none() {
+        thread::scope(|scope| {
+            let ask = || assert!((0..100_000).all(|_| !granted()));
+            (0..4).for_each(|_| _ = scope.spawn(ask));
+        });
+        let mut held = Held::take();
+        assert!(granted(), "the question is open or a job goes on");
+        *held.0 = Some(ends().0);
+        drop(held);
+        assert!(granted(), "it waits for the next job");
+        release();
+        assert!(!granted());
     }
 
     /// What the caller gets when the helper is like this.
