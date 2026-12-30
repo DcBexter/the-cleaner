@@ -150,6 +150,18 @@ impl World {
         }
     }
 
+    /// Lets the view read with administrator rights what is locked otherwise, once somebody clicks on it. Only reading: what
+    /// is chosen there is never deleted with them, see [`World::chosen`].
+    pub fn offer_rights(self, session: &mut Session) {
+        if self.is_sample() {
+            return;
+        }
+        session.offers.elevate = true;
+        session.elevated = Some(Arc::new(|path, progress, ask| {
+            Some(elevate::read(path, progress, ask)?.map_err(|why| get(&why).to_owned()))
+        }));
+    }
+
     /// The duplicates of the invented drive, as soon as it is there and whenever somebody searches for them.
     pub fn invent_duplicates(self, session: &mut Session) {
         if self.is_sample()
@@ -410,6 +422,17 @@ mod tests {
         let both = merged([half, report(7, &["c"], &["d"])]);
         assert_eq!((both.run, both.done.len(), open(&both)), (9, 2, vec!["a", "d"]));
         assert_eq!(merged([Report::default(), report(7, &[], &[])]).run, 7);
+    }
+
+    #[test]
+    fn only_the_real_computer_offers_to_read_with_rights() {
+        for world in [World::Real, World::Sample] {
+            let mut session = Session::new(world.stays(), || {});
+            world.offer_rights(&mut session);
+            let real = world == World::Real;
+            assert_eq!((session.offers.elevate, session.elevated.is_some()), (real, real));
+            assert!(!session.offers.elevate_first, "nobody is asked without a click");
+        }
     }
 
     #[test]

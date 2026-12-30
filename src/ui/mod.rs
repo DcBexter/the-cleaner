@@ -1036,10 +1036,10 @@ impl App {
         }
         match self.updater.show(&ctx, self.logo.id(), &mut self.look.update) {
             Some(Event::Save) => self.save_look(),
-            Some(Event::Install(_)) if self.job.is_some() => {
+            Some(Event::Install(_)) if self.job.is_some() || cleaner_core::elevate::asking() => {
                 let text = t(
-                    "Es wird noch aufgeräumt. Bitte danach noch einmal versuchen.",
-                    "The cleaning is still going on. Please try again after it.",
+                    "Es ist noch etwas in Arbeit. Bitte danach noch einmal versuchen.",
+                    "Something is still going on. Please try again after it.",
                 );
                 self.dialog = Some(Note::plain(t("Updates", "Updates"), text));
             }
@@ -1050,7 +1050,10 @@ impl App {
                     drop(saver);
                     Saver::new(&ctx, self.file.clone())
                 });
-                // a helper that still waits would keep its old file
+                // a helper that still waits, or reads a drive, would keep its old file
+                if let Some(session) = self.space.session() {
+                    session.stop();
+                }
                 cleaner_core::elevate::release();
                 self.updater.install(&ctx, version);
             }
