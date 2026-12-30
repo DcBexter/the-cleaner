@@ -62,7 +62,16 @@ jobs:
           persist-credentials: false
       # die Shells und tmux, in denen tests/cli.rs das Terminalprogramm ausprobiert
       - if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends zsh fish tmux groff openssh-server
+        run: |
+          # Der Spiegelserver von Ubuntu antwortet manchmal minutenlang nicht, ohne dass apt-get aufgibt
+          for versuch in 1 2 3; do
+            if sudo timeout -k 10 120 apt-get update -q &&
+              sudo timeout -k 10 180 apt-get install -yq --no-install-recommends zsh fish tmux groff openssh-server
+            then exit 0; fi
+            echo "::warning::Pakete installieren: Versuch $versuch von 3 gescheitert"
+            sudo dpkg --configure -a || true
+          done
+          exit 1
       # Kurznamen wie AWS-LC~2.0 wechseln beim Auspacken, aws-lc-sys würde damit jedes Mal neu übersetzt
       - if: runner.os == 'Windows'
         run: 'fsutil 8dot3name set C: 1'
