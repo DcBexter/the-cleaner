@@ -26,9 +26,10 @@ use cleaner_core::settings::Settings;
 use cleaner_core::speed::{Card, Help};
 use cleaner_core::text::Text;
 use cleaner_core::{Area, Progress, Risk, context, elevate, stop};
-use ratatui::DefaultTerminal;
+use ratatui::backend::Backend;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::text::Line;
+use ratatui::{DefaultTerminal, Terminal};
 use rust_bausteine::update;
 use setup::{Facts, Setup};
 use std::cmp::Reverse;
@@ -338,7 +339,7 @@ impl Tui {
     fn go(&mut self, term: &mut DefaultTerminal) -> io::Result<()> {
         loop {
             if std::mem::take(&mut self.changed) {
-                term.draw(|frame| self.draw(frame))?;
+                self.show_now(term)?;
             }
             if let Some((then, task, total)) = self.outside.take() {
                 ratatui::restore();
@@ -360,7 +361,7 @@ impl Tui {
             if self.quit && self.job.is_none() {
                 return Ok(());
             }
-            let mut wait = if self.is_busy() { TICK } else { Duration::from_secs(3600) };
+            let mut wait = if self.changed || self.is_busy() { TICK } else { Duration::from_secs(3600) };
             // Everything that was typed meanwhile, and then drawn once.
             while event::poll(wait)? {
                 match event::read()? {
@@ -375,6 +376,16 @@ impl Tui {
             }
             self.collect();
         }
+    }
+
+    /// Draws, and does at once what the view of the disk space wants then: before duplicates go it looks at the copies that
+    /// stay, and what it saw counts for a second only. Whoever leaves does not want it any more.
+    fn show_now<B: Backend>(&mut self, term: &mut Terminal<B>) -> Result<(), B::Error> {
+        term.draw(|frame| self.draw(frame))?;
+        if !self.quit {
+            self.act_on_space();
+        }
+        Ok(())
     }
 
     /// Docker may go on counting for minutes after everything else is there. Nobody waits for that.
