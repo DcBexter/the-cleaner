@@ -181,6 +181,19 @@ enum End {
     Crashed,
 }
 
+/// So many seconds the list says that the search is over.
+const TOLD: f64 = 4.0;
+
+/// What the line above the list says about the end of the search.
+#[derive(Clone, Copy, PartialEq)]
+enum News {
+    Nothing,
+    /// It has ended. Until the pointer leaves the list its rows stay where they are.
+    Ended,
+    /// All is in order, and it has said so since this time.
+    Told(f64),
+}
+
 pub struct View {
     pub lines: Vec<Line>,
     scan: Option<Stream<Found>>,
@@ -194,6 +207,16 @@ pub struct View {
     /// Largest first. While the search runs a new finding goes to the end of its group, so no row moves under the
     /// pointer.
     sorted: bool,
+    news: News,
+    /// The search has brought something since the last picture.
+    grown: bool,
+    /// The row under the pointer, its place in `shown`, and the picture this was in. `None` while somebody uses the
+    /// keyboard and the mouse only lies there.
+    under: Option<(Row, usize, u64)>,
+    /// The mouse was used last, not the keyboard.
+    by_mouse: bool,
+    /// The pointer is over the list.
+    hovered: bool,
     filter: Option<Area>,
     query: String,
     folded: HashSet<Group>,
@@ -223,6 +246,11 @@ impl View {
             shown: Vec::new(),
             stale: true,
             sorted: false,
+            news: News::Nothing,
+            grown: false,
+            under: None,
+            by_mouse: false,
+            hovered: false,
             filter: None,
             query: String::new(),
             folded: HashSet::from([Group::Costs, Group::Touchy]),
@@ -253,6 +281,7 @@ impl View {
         }
         (self.scan, self.late) = (Some(scan), false);
         (self.stale, self.sorted, self.current) = (true, false, None);
+        (self.news, self.under) = (News::Nothing, None);
     }
 
     /// Something may still be added to the list.
@@ -269,18 +298,25 @@ impl View {
         if self.searching() {
             self.scan = None;
             self.measured.clear();
-            (self.end, self.stale) = (End::Stopped, true);
+            (self.end, self.stale, self.news) = (End::Stopped, true, News::Nothing);
         }
     }
 
     /// Takes in what the search has found. True when it has just ended.
-    pub fn collect(&mut self, settings: &Settings) -> bool {
+    pub fn collect(&mut self, ctx: &egui::Context, settings: &Settings) -> bool {
         self.collect_measured();
         let Some(scan) = &self.scan else { return false };
+        // A click or a menu is about the row it began on, so no row may take its place before it is over.
+        let pressed = ctx.input(|input| input.pointer.any_down() || input.pointer.any_released());
+        if pressed || egui::Popup::is_any_open(ctx) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return false;
+        }
         let late = scan.progress.late();
         let (new, end) = scan.take();
         let done = self.looking() && (end || late);
         self.stale |= !new.is_empty() || end || done;
+        self.grown |= !new.is_empty();
         self.lines.extend(new.into_iter().map(|Found { finding, running }| {
             let (ticked, open) = (settings.ticked(&finding), self.reasons.remove(&finding.id));
             Line { finding, ticked, running: running.as_deref().map(shown), open }
@@ -292,6 +328,9 @@ impl View {
             self.end = End::Whole;
         }
         self.late = late && !end;
+        if done {
+            self.news = News::Ended;
+        }
         done
     }
 
@@ -404,6 +443,11 @@ impl View {
         self.refresh();
     }
 
+    /// For pictures: says nothing more about the end of the search.
+    pub fn hush(&mut self) {
+        self.news = News::Nothing;
+    }
+
     #[cfg(test)]
     pub fn unfold(&mut self) {
         self.folded.clear();
@@ -425,6 +469,16 @@ impl View {
 
     fn current_at(&self) -> Option<usize> {
         self.shown.iter().position(|row| Some(*row) == self.current)
+    }
+
+    /// Where this row is now. A finding may have come together with others of its program.
+    fn place_of(&self, row: Row) -> Option<usize> {
+        let place = |row| self.shown.iter().position(|shown| *shown == row);
+        place(row).or_else(|| {
+            let Row::Line(at) = row else { return None };
+            let line = self.lines.get(at)?;
+            place(Row::Pack(Group::of(line), family_key(get(&line.finding.title))))
+        })
     }
 
     fn fits(&self, line: &Line, query: &str) -> bool {
@@ -561,15 +615,72 @@ impl View {
         }
         let frame = super::padded(ui, step::L, step::M);
         egui::Panel::top("clean head").frame(frame).show(ui, |ui| self.head(ui, env, acts));
+        if self.lines.is_empty() && self.looking() {
+            return super::body(ui, |ui| self.news(ui, acts));
+        }
         if self.lines.is_empty() {
             return self.nothing(ui, acts);
         }
         super::detail(ui, "clean detail", 178.0, |ui| self.explanation(ui, env, acts));
         super::body(ui, |ui| {
+            self.news(ui, acts);
             self.filters(ui);
             ui.add_space(step::XS);
             self.list(ui, env, acts);
         });
+    }
+
+    /// Above the list, as long as its rows may still move: that the search goes on, and then that it is over.
+    fn news(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        let count = many(self.lines.len() as u64, t("Fund", "finding"), t("Funde", "findings"));
+        if self.looking() {
+            let head = t("Suche läuft noch", "Still searching");
+            let more = t(
+                "{} bisher. Es kommen noch Einträge dazu, sortiert wird am Ende.",
+                "{} so far. More will come in, they are sorted at the end.",
+            );
+            let stop = t("Suche anhalten", "Stop searching");
+            if parts::news(ui, parts::State::Busy, head, &more.replace("{}", &count), Some(stop)) {
+                acts.push(Act::StopSearch);
+            }
+            ui.add_space(step::S);
+            return;
+        }
+        let now = ui.input(|input| input.time);
+        if self.news == News::Ended && self.sorted {
+            self.news = News::Told(now);
+        }
+        match self.news {
+            News::Nothing => return,
+            News::Ended => {}
+            News::Told(since) => {
+                let left = since + TOLD - now;
+                // without this line the rows move up, so not under the pointer
+                if left <= 0.0 && !self.hovered {
+                    self.news = News::Nothing;
+                    return;
+                }
+                if left > 0.0 {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
+                }
+            }
+        }
+        let head = match self.end {
+            End::Crashed => t("Die Suche ist abgebrochen", "The search broke off"),
+            _ if self.late => t("Fertig bis auf Docker", "Done except for Docker"),
+            _ => t("Suche fertig", "Search done"),
+        };
+        let more = match (self.sorted, self.order.by) {
+            (false, _) => t(
+                "{}. Sortiert wird, sobald die Maus die Liste verlässt.",
+                "{}. They are sorted as soon as the mouse leaves the list.",
+            ),
+            (true, Sort::Size) => t("{}, nach Größe sortiert.", "{}, sorted by size."),
+            (true, Sort::Name) => t("{}, nach Name sortiert.", "{}, sorted by name."),
+        };
+        let state = if self.end == End::Crashed { parts::State::Failed } else { parts::State::Done };
+        parts::news(ui, state, head, &more.replace("{}", &count), None);
+        ui.add_space(step::S);
     }
 
     fn nothing(&self, ui: &mut Ui, acts: &mut Vec<Act>) {
@@ -577,7 +688,6 @@ impl View {
             let p = pal(ui);
             let below = t("Es gibt nichts, was sich zu löschen lohnt.", "There is nothing worth deleting.");
             match self.unfinished() {
-                _ if self.searching() => {}
                 None => {
                     let head = t("Hier ist alles aufgeräumt", "Everything is tidy here");
                     parts::empty(ui, icon::CHECK_CIRCLE, p.good, head, below);
@@ -694,11 +804,23 @@ impl View {
         let text = clean_up(chosen.bytes);
         ui.horizontal(|ui| {
             ui.add_enabled_ui(chosen.count > 0 && !env.working, |ui| {
-                if parts::main_button(ui, &text, chosen.admin).clicked() {
+                let mut r = parts::main_button(ui, &text, chosen.admin);
+                if self.looking() {
+                    r = r.on_hover_text(t(
+                        "Hält die Suche an. Nach dem Aufräumen beginnt sie von vorn.",
+                        "Stops the search. It starts again after the cleaning.",
+                    ));
+                }
+                if r.clicked() {
                     acts.push(Act::Clean);
                 }
             });
-            if self.searching() {
+            if self.looking() {
+                // how to stop it stands above the list
+                ui.add_enabled_ui(false, |ui| {
+                    look::icon_button(ui, icon::ARROW_CLOCKWISE, t("Neu suchen (F5)", "Search again (F5)"))
+                });
+            } else if self.searching() {
                 if look::icon_button(ui, icon::STOP_CIRCLE, t("Suche anhalten", "Stop searching")).clicked() {
                     acts.push(Act::StopSearch);
                 }
@@ -768,15 +890,25 @@ impl View {
     fn list(&mut self, ui: &mut Ui, env: &Env, acts: &mut Vec<Act>) {
         self.refresh();
         if self.shown.is_empty() {
+            self.sorted |= !self.looking();
+            self.hovered = false;
             return self.no_match(ui);
         }
         let heads = [
             (38.0, egui::Align2::LEFT_CENTER, t("Name", "Name"), Sort::Name),
             (ui.available_width() - step::M - step::S, egui::Align2::RIGHT_CENTER, t("Größe", "Size"), Sort::Size),
         ];
-        if parts::heads(ui, &heads, &mut self.order) {
+        // before that there is no order to choose
+        if ui.add_enabled_ui(self.sorted, |ui| parts::heads(ui, &heads, &mut self.order)).inner {
             (self.stale, self.reveal) = (true, true);
             self.refresh();
+        }
+        let picture = ui.ctx().cumulative_frame_nr();
+        if std::mem::take(&mut self.grown)
+            && let Some((row, was, _)) = self.under.filter(|(_, _, last)| picture <= last + 1)
+            && let Some(now) = self.place_of(row).filter(|now| *now != was)
+        {
+            parts::hold(ui, "clean", (now as f32 - was as f32) * parts::ROW);
         }
         let (at, reveal) = (self.current_at(), std::mem::take(&mut self.reveal));
         let (mut toggle, mut fold) = (None, None);
@@ -811,6 +943,18 @@ impl View {
                 }
             }
         });
+        let by_mouse = |event: &egui::Event| match event {
+            egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. } => {
+                Some(true)
+            }
+            egui::Event::Key { .. } => Some(false),
+            _ => None,
+        };
+        let last = ui.input(|input| input.events.iter().rev().find_map(by_mouse));
+        self.by_mouse = last.unwrap_or(self.by_mouse);
+        let under = did.under.filter(|_| self.by_mouse);
+        self.under = under.and_then(|at| Some((*self.shown.get(at)?, at, picture)));
+        self.hovered = did.hovered;
         if let Some(row) = did.moved.and_then(|at| self.shown.get(at)) {
             self.current = Some(*row);
         }
@@ -896,8 +1040,18 @@ impl View {
             egui::WidgetInfo::labeled(Role::Button, true, text)
         });
         r.ctx.accesskit_node_builder(r.id, |node| node.set_expanded(open));
-        let line = rect.bottom() - 0.5;
-        ui.painter().hline(rect.x_range(), line, egui::Stroke::new(1.0, p.line));
+        let color = match group {
+            Group::Safe => p.good,
+            Group::Costs => p.accent,
+            Group::Open | Group::Touchy => p.warn,
+        };
+        // a band of its own, so nobody takes it for one more finding
+        let band = rect.with_min_y(rect.top() + 2.0).with_max_y(rect.bottom() - 2.0);
+        if self.current != Some(Row::Head(group)) && !r.hovered() {
+            ui.painter().rect_filled(band, 6.0, p.line);
+        }
+        let edge = Rect::from_min_size(band.min, vec2(step::XS, band.height()));
+        ui.painter().rect_filled(edge, 2.0, color);
         let mut did = HeadDid::Nothing;
         if sum.tickable > 0 {
             let name = format!("{}: {}", group.name(), t("alles auswählen", "choose all"));
@@ -907,19 +1061,19 @@ impl View {
         }
         let caret = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
         parts::put_sign(ui, pos2(rect.left() + 44.0, rect.center().y), caret, 12.0, p.weak);
-        let sign = if group == Group::Open { p.warn } else { p.weak };
-        parts::put_sign(ui, pos2(rect.left() + 64.0, rect.center().y), group.sign(), 16.0, sign);
+        parts::put_sign(ui, pos2(rect.left() + 64.0, rect.center().y), group.sign(), 18.0, color);
         let right = rect.right() - step::S;
         let end = parts::put(
             ui,
             Rect::from_min_max(pos2(rect.left() + 80.0, rect.top()), pos2(right, rect.bottom())),
             group.name(),
-            bold(14.0),
+            bold(16.0),
             p.text,
         );
-        let text = format!("{findings}   {size}");
+        let so_far = if self.looking() { t("bisher ", "so far ") } else { "" };
+        let text = format!("{so_far}{findings}   {size}");
         parts::put_right(ui, rect.with_max_x(right), &text, p.text);
-        let room = Rect::from_min_max(pos2(end + step::M, rect.top()), pos2(right - 170.0, rect.bottom()));
+        let room = Rect::from_min_max(pos2(end + step::M, rect.top()), pos2(right - 200.0, rect.bottom()));
         parts::put_small(ui, room, group.meaning(), p.weak);
         // Enter counts as a click as well
         if r.clicked() { HeadDid::Fold } else { did }

@@ -42,6 +42,8 @@ use work::{About, Change, Freed, Leftovers, Saver, Stream};
 pub enum Tab {
     Clean,
     Space,
+    /// A page of `Space` that nobody would find in there. The tab in front is `Space` then, see [`App::in_front`].
+    Duplicates,
     Programs,
     Background,
     Speed,
@@ -49,13 +51,15 @@ pub enum Tab {
     Settings,
 }
 
-const TABS: [Tab; 6] = [Tab::Clean, Tab::Space, Tab::Programs, Tab::Background, Tab::Speed, Tab::History];
+const TABS: [Tab; 7] =
+    [Tab::Clean, Tab::Space, Tab::Duplicates, Tab::Programs, Tab::Background, Tab::Speed, Tab::History];
 
 impl Tab {
     fn name(self) -> &'static str {
         match self {
             Self::Clean => t("Aufräumen", "Clean"),
             Self::Space => t("Speicherplatz", "Disk space"),
+            Self::Duplicates => t("Duplikate", "Duplicates"),
             Self::Programs => t("Programme", "Programs"),
             Self::Background => t("Hintergrund", "Background"),
             Self::Speed => t("Tempo", "Speed"),
@@ -69,6 +73,7 @@ impl Tab {
         Some(match name {
             "clean" => Self::Clean,
             "space" => Self::Space,
+            "duplicates" => Self::Duplicates,
             "programs" => Self::Programs,
             "background" => Self::Background,
             "speed" => Self::Speed,
@@ -505,10 +510,13 @@ impl App {
         if tab != self.tab && self.warned(Some(tab)) {
             return;
         }
-        self.tab = tab;
+        self.tab = if tab == Tab::Duplicates { Tab::Space } else { tab };
         let world = self.world();
         match tab {
-            Tab::Space => _ = self.space.open(ctx, world, &self.look.space),
+            Tab::Space | Tab::Duplicates => {
+                self.space.open(ctx, world, &self.look.space);
+                self.space.turn_to_duplicates(tab == Tab::Duplicates);
+            }
             Tab::Programs if !self.programs.asked() => self.programs.begin(work::installed(ctx, world)),
             Tab::Background if !self.background.asked() => self.background.begin(work::background(ctx, world)),
             Tab::Speed if !self.speed.asked() => self.speed.begin(work::speed(ctx, world)),
@@ -516,6 +524,11 @@ impl App {
             Tab::Settings if !self.options.asked() => self.options.begin(ctx, world, self.set.folders.clone()),
             _ => {}
         }
+    }
+
+    /// The tab that is underlined
+    fn in_front(&self) -> Tab {
+        if self.tab == Tab::Space && self.space.on_duplicates() { Tab::Duplicates } else { self.tab }
     }
 
     /// Asks what to do with switches that were moved and not applied, before somebody goes away from them.
@@ -534,7 +547,7 @@ impl App {
         let world = self.world();
         match self.tab {
             Tab::Clean => self.search(ctx),
-            Tab::Space => self.space.session().into_iter().for_each(|session| session.load_drives()),
+            Tab::Space | Tab::Duplicates => self.space.session().into_iter().for_each(|session| session.load_drives()),
             Tab::Programs => self.programs.begin(work::installed(ctx, world)),
             Tab::Background => self.background.begin(work::background(ctx, world)),
             Tab::Speed => self.speed.begin(work::speed(ctx, world)),
@@ -549,7 +562,7 @@ impl App {
         if let Some(error) = self.saver.as_ref().and_then(|saver| saver.errors.try_iter().last()) {
             self.dialog = Some(Note::plain(Tab::Settings.name(), save_text(&error, &self.file)));
         }
-        if self.clean.collect(&self.set) && !self.start.demo && self.options.fetching.is_none() {
+        if self.clean.collect(ctx, &self.set) && !self.start.demo && self.options.fetching.is_none() {
             // never before the first picture and never while the search needs the drive; whoever is loading them by hand
             // right now waits for that answer
             let wanted = self.set.update_rules;
@@ -933,7 +946,9 @@ impl App {
         if !own && hit(Modifiers::NONE, Key::F5) {
             self.again(ctx);
         }
-        for (key, tab) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6].into_iter().zip(TABS) {
+        for (key, tab) in
+            [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7].into_iter().zip(TABS)
+        {
             if hit(Modifiers::COMMAND, key) {
                 self.go(ctx, tab);
             }
@@ -1002,7 +1017,7 @@ impl App {
         let env = Env { clock: &self.clock, demo: self.start.demo, working, cleaning };
         match self.tab {
             Tab::Clean => self.clean.show(ui, &env, &mut acts),
-            Tab::Space => self.space.show(ui, &env, &mut self.look.space, &self.clean, &mut acts),
+            Tab::Space | Tab::Duplicates => self.space.show(ui, &env, &mut self.look.space, &self.clean, &mut acts),
             Tab::Programs => self.programs.show(ui, &env, &mut acts),
             Tab::Background => self.background.show(ui, &env, &mut acts),
             Tab::Speed => self.speed.show(ui, &env, &mut acts),
@@ -1167,18 +1182,21 @@ impl App {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 for tab in TABS {
-                    if parts::tab(ui, tab.name(), self.tab == tab).clicked() {
+                    if parts::tab(ui, tab.name(), self.in_front() == tab).clicked() {
                         self.go(&ctx, tab);
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let help = parts::tab(ui, t("Hilfe", "Help"), false);
+                    // short of room, the tabs and the news of an update need it more than two words
+                    let news = self.updater.newer(&self.look.update).is_some();
+                    let small = ui.available_width() < if news { 300.0 } else { 180.0 };
+                    let help = t("Hilfe", "Help");
+                    let help =
+                        if small { look::icon_button(ui, icon::QUESTION, help) } else { parts::tab(ui, help, false) };
                     egui::Popup::menu(&help).show(|ui| {
                         look::menu_rows(ui, Some(help.rect), |ui| self.help(ui));
                     });
-                    // short of room, the news of an update need it more than a word
-                    let news = self.updater.newer(&self.look.update).is_some();
-                    let settings = if news && ui.available_width() < 300.0 {
+                    let settings = if small {
                         look::icon_button(ui, icon::GEAR, Tab::Settings.name())
                     } else {
                         parts::tab(ui, Tab::Settings.name(), self.tab == Tab::Settings)
@@ -1186,7 +1204,9 @@ impl App {
                     if settings.clicked() {
                         self.go(&ctx, Tab::Settings);
                     }
-                    ui.add_space(step::S);
+                    if !small {
+                        ui.add_space(step::S);
+                    }
                     // In a small window there is only room for a sign. The words would cover the last tab.
                     let version = self.updater.newer(&self.look.update).filter(|_| ui.available_width() < 200.0);
                     if let Some(version) = version {
@@ -1244,6 +1264,18 @@ impl App {
                     self.begin(ctx, Doing::Clean, self.clean.picked());
                 }
             }
+            10 if self.start.tab == "clean-searching" => {
+                let endless = Stream::start(ctx, |progress, found| {
+                    let few = cleaner_core::demo::findings().into_iter().step_by(3);
+                    few.for_each(|finding| found(crate::world::Found { finding, running: None }));
+                    while !progress.cancelled() {
+                        std::thread::sleep(SOON);
+                    }
+                });
+                self.clean.begin(endless, false);
+            }
+            // that the search has just ended is no part of a picture
+            39 => self.clean.hush(),
             // the first pictures are not finished yet
             40 => {
                 let path = path.clone();

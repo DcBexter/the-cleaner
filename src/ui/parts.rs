@@ -145,6 +145,57 @@ pub fn busy_sign(ui: &mut Ui) {
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
 }
 
+/// What the line of [`news`] is about
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Busy,
+    Done,
+    Failed,
+}
+
+/// Says above a list what is going on with it. While that is busy a light runs along its lower edge, so it also catches the eye
+/// of somebody who looks at the rows. True when its button was clicked.
+pub fn news(ui: &mut Ui, state: State, head: &str, more: &str, button: Option<&str>) -> bool {
+    let p = if ui.visuals().dark_mode { &SELECTED_DARK } else { &SELECTED_LIGHT };
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+    ui.painter().rect_filled(rect, 6.0, p.selected);
+    let inside = egui::UiBuilder::new()
+        .max_rect(rect.shrink2(vec2(step::M, step::XS)))
+        .layout(egui::Layout::right_to_left(egui::Align::Center));
+    let clicked = ui
+        .scope_builder(inside, |ui| {
+            let clicked = button.is_some_and(|name| look::button(ui, name).clicked());
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let mut still = |sign, color| {
+                    let (place, _) = ui.allocate_exact_size(vec2(step::L, step::L), Sense::hover());
+                    put_sign(ui, place.center(), sign, 16.0, color);
+                };
+                match state {
+                    State::Busy => busy_sign(ui),
+                    State::Done => still(icon::CHECK_CIRCLE, p.good),
+                    State::Failed => still(icon::WARNING_CIRCLE, p.warn),
+                }
+                let r = ui.label(RichText::new(head).font(bold(TEXT)).color(p.text));
+                // without the number, which would be read out again and again
+                r.ctx.accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
+                ui.add(egui::Label::new(RichText::new(more).color(p.weak)).truncate());
+            });
+            clicked
+        })
+        .inner;
+    if state == State::Busy {
+        let time = ui.input(|input| input.time);
+        let (long, high) = (rect.width() * 0.25, 3.0);
+        let left = rect.left() - long + (rect.width() + long) * (time * 0.5).fract() as f32;
+        let track = Rect::from_min_max(pos2(rect.left(), rect.bottom() - high), rect.max);
+        let light = Rect::from_min_size(pos2(left, track.top()), vec2(long, high)).intersect(track);
+        ui.painter().rect_filled(light, 1.5, p.accent);
+        // slower than this it stutters
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+    }
+    clicked
+}
+
 /// Where the middle of a line of text goes. Letters sit low in their line, signs do not, so side by side it is a little
 /// higher.
 fn middle(rect: Rect) -> f32 {
@@ -178,7 +229,8 @@ pub fn heads<K: Copy + PartialEq>(ui: &mut Ui, columns: &[(f32, Align2, &str, K)
     let p = pal(ui);
     let mut changed = false;
     for (at, (x, side, name, by)) in columns.iter().enumerate() {
-        let on = order.by == *by;
+        // switched off, the rows are in no order that an arrow could show
+        let on = order.by == *by && ui.is_enabled();
         // numbers and sizes start with the largest, so down is their usual way
         let down = (*side == Align2::RIGHT_CENTER) != order.back;
         let text = match on {
@@ -305,6 +357,23 @@ pub struct Did {
     pub space: bool,
     /// The pointer is over the list, so its rows had better stay where they are.
     pub hovered: bool,
+    /// The row under the pointer
+    pub under: Option<usize>,
+}
+
+/// What keeps the row under the pointer where it is while others come in above it.
+#[derive(Clone, Copy, Default)]
+struct Hold {
+    /// So far the list was scrolled for that. Once the pointer is gone it goes back.
+    by: f32,
+    /// Where it was scrolled to. Until the pointer is gone the list is long enough for it, if need be with empty room.
+    to: f32,
+    hovered: bool,
+}
+
+/// For the next picture of this [`list`]: so much came in above the row under the pointer, which stays where it is.
+pub fn hold(ui: &Ui, name: &str, by: f32) {
+    ui.data_mut(|data| data.insert_temp(Id::unique(("shift", name)), by));
 }
 
 /// A list that draws only the rows in sight. It is one stop for the Tab key; inside of it the arrows, Page up and down,
@@ -323,6 +392,22 @@ pub fn list(
     let (id, offset_id, stop_id) = (of_list("row"), of_list("offset"), of_list("stop"));
     let high = ui.available_height();
     let page = ((high / ROW) as usize).max(2) - 1;
+    let hold_id = of_list("hold");
+    let shift = ui.data_mut(|data| data.remove_temp::<f32>(of_list("shift"))).unwrap_or(0.0);
+    let mut hold = ui.data(|data| data.get_temp::<Hold>(hold_id)).unwrap_or_default();
+    let mut offset = ui.data(|data| data.get_temp::<f32>(offset_id)).unwrap_or(0.0);
+    let mut scroll = None;
+    if shift != 0.0 {
+        offset = (offset + shift).max(0.0);
+        (hold.by, hold.to) = (hold.by + shift, offset);
+        scroll = Some(offset);
+    } else if hold.by != 0.0 && !hold.hovered {
+        // whoever has scrolled since then wants to be there
+        let back = if (offset - hold.to).abs() < 1.0 { offset - hold.by } else { offset };
+        offset = back.min(rows as f32 * ROW - high).max(0.0);
+        hold = Hold::default();
+        scroll = Some(offset);
+    }
     let mut current = current.filter(|&at| at < rows);
     let mut reveal = reveal;
     // the row that was the stop in the last picture, and whether it was the current one
@@ -359,22 +444,24 @@ pub fn list(
         let at = did.moved.unwrap_or(at);
         if at != was {
             ui.memory_mut(|memory| memory.request_focus(id.with(at)));
-            reveal = true;
+            // not away from under the pointer
+            reveal |= shift == 0.0;
         }
         focused = Some(at);
     }
 
     ui.spacing_mut().item_spacing.y = 0.0;
     let mut area = egui::ScrollArea::vertical().id_salt(name).auto_shrink([false, false]);
-    let offset = ui.data(|data| data.get_temp::<f32>(offset_id)).unwrap_or(0.0);
-    if let Some(y) = focused.or(current).filter(|_| reveal).and_then(|at| offset_for(at, offset, high)) {
+    if let Some(y) = focused.or(current).filter(|_| reveal).and_then(|at| offset_for(at, offset, high)).or(scroll) {
         area = area.vertical_scroll_offset(y);
         // egui still takes the length of the last picture for the end of the list. With new rows it would spring back to
         // there, and the row with the keyboard would be out of sight and lose it.
         ui.spacing_mut().scroll.kinetic.rubber_band = false;
     }
     let mut stop = None;
-    let seen = area.show_rows(ui, ROW, rows, |ui, range| {
+    let least = if hold.by == 0.0 { 0 } else { ((hold.to + high) / ROW).ceil() as usize };
+    let seen = area.show_rows(ui, ROW, rows.max(least), |ui, range| {
+        let range = range.start.min(rows)..range.end.min(rows);
         // room for the scroll bar
         let width = ui.available_width() - step::M;
         // What is out of sight is not drawn and cannot be reached with the Tab key, the first row in sight takes over
@@ -399,6 +486,9 @@ pub fn list(
                 ui.memory_mut(|memory| memory.set_focus_lock_filter(r.id, filter));
                 ui.painter().rect_stroke(rect, 6.0, (1.5, pal(ui).accent), egui::StrokeKind::Inside);
             }
+            if r.contains_pointer() {
+                did.under = Some(at);
+            }
             // the menu of a row is about the row that is marked
             if r.clicked() || r.secondary_clicked() {
                 r.request_focus();
@@ -413,7 +503,13 @@ pub fn list(
             data.insert_temp(stop_id, (at, did.moved.or(current) == Some(at)));
         }
     });
-    did.hovered = ui.rect_contains_pointer(seen.inner_rect);
+    // a menu belongs to a row and may reach beyond the list
+    did.hovered = ui.rect_contains_pointer(seen.inner_rect) || egui::Popup::is_any_open(ui.ctx());
+    if hold.hovered && !did.hovered {
+        ui.ctx().request_repaint();
+    }
+    hold.hovered = did.hovered;
+    ui.data_mut(|data| data.insert_temp(hold_id, hold));
     did
 }
 

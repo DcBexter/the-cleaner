@@ -7,6 +7,7 @@ use super::work::Stream;
 use super::{Act, Env};
 use crate::world::{self, Marked, World};
 use eframe::egui::{self, Ui};
+use rust_bausteine::look::step;
 use rust_bausteine::space::{Action, Outcome, Session};
 use rust_bausteine::space_window::{self as window, Settings};
 use std::path::{Path, PathBuf};
@@ -36,6 +37,20 @@ impl View {
             world.invent_space(&mut view.session);
             view
         })
+    }
+
+    pub fn on_duplicates(&self) -> bool {
+        self.view.as_ref().is_some_and(|view| view.tab == window::Tab::Dups)
+    }
+
+    /// To the duplicates, or away from them to the folders. The list of files stays when somebody was there.
+    pub fn turn_to_duplicates(&mut self, on: bool) {
+        let Some(view) = &mut self.view else { return };
+        if on {
+            view.tab = window::Tab::Dups;
+        } else if view.tab == window::Tab::Dups {
+            view.tab = window::Tab::Folders;
+        }
     }
 
     pub fn has_tree(&self) -> bool {
@@ -73,6 +88,17 @@ impl View {
     pub fn show(&mut self, ui: &mut Ui, env: &Env, settings: &mut Settings, found: &clean::View, acts: &mut Vec<Act>) {
         let world = env.world();
         self.open(ui.ctx(), world, settings);
+        if self.on_duplicates() && !self.has_tree() {
+            // the drives below say nothing of duplicates
+            let frame = super::padded(ui, step::L, step::S);
+            egui::Panel::top("duplicates").frame(frame).show(ui, |ui| {
+                let text = t(
+                    "Erst ein Laufwerk oder einen Ordner wählen, dann lassen sich darin Duplikate suchen.",
+                    "First choose a drive or a folder, then duplicates can be looked for in it.",
+                );
+                ui.add(egui::Label::new(text).wrap());
+            });
+        }
         let Some(view) = &mut self.view else { return };
         if !found.searching() {
             self.marked.refresh(world, found.findings(), &mut view.session);
@@ -104,7 +130,7 @@ impl View {
         let Some(view) = &mut self.view else { return };
         let home = |rest: &str| cleaner_core::demo::path(rest);
         match (what, frame) {
-            ("space-drives", _) => {}
+            ("space-drives" | "duplicates", _) => {}
             (_, 3) => view.go_to(&home("Videos/Sommer 2026")),
             ("space" | "space-question", 8) => view.go_to(&home("Projekte/wetterstation/target")),
             ("space-files", 8) => view.tab = Tab::Files,

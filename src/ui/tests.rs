@@ -142,11 +142,13 @@ fn a_folder_is_shown_deleted_and_leads_back_to_its_finding() {
     assert_eq!(files(&mut rig), before - goes);
 }
 
-/// The news of an update needs room beside six tabs, also in the smallest window.
+/// The news of an update needs room beside seven tabs, also in the smallest window.
 #[test]
 fn the_news_of_an_update_covers_no_tab() {
     for size in [[760.0, 520.0], [840.0, 600.0], [1060.0, 700.0]] {
         let mut rig = rig(Tab::Clean, size);
+        let left = rig.get_by_label("Einstellungen").rect().left();
+        assert!(rig.get_by_role_and_label(Role::Tab, "Verlauf").rect().right() <= left, "{size:?}: {left}");
         app(&mut rig).updater = Updater::new(update::Program { version: "1.0.0", ..PROGRAM });
         app(&mut rig).look.update.found = "1.10.12".into();
         settle(&mut rig);
@@ -155,6 +157,29 @@ fn the_news_of_an_update_covers_no_tab() {
         let settings = rig.get_by_label("Einstellungen").rect();
         assert!(tab.right() <= news.left() && news.right() <= settings.left(), "{tab:?} {news:?} {settings:?}");
     }
+}
+
+/// The duplicates are one click away, and the way back leads to the folders.
+#[test]
+fn duplicates_have_a_tab_of_their_own() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    // the page of the disk space has a tab of this name as well, further down
+    let top = |rig: &Rig, name: &str| {
+        let tabs = rig.get_all_by_role_and_label(Role::Tab, name);
+        tabs.min_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().rect().center()
+    };
+    let go = |rig: &mut Rig, name: &str| {
+        let at = top(rig, name);
+        rig.hover_at(at);
+        rig.drag_at(at);
+        rig.drop_at(at);
+        settle(rig);
+    };
+    go(&mut rig, "Duplikate");
+    assert!(app(&mut rig).in_front() == Tab::Duplicates);
+    rig.get_by_label_contains("Erst ein Laufwerk oder einen Ordner wählen");
+    go(&mut rig, "Speicherplatz");
+    assert!(app(&mut rig).in_front() == Tab::Space && !app(&mut rig).space.on_duplicates());
 }
 
 /// The start gets no slower by a tab nobody has opened yet.
@@ -522,6 +547,136 @@ fn nobody_waits_for_docker() {
     }
     settle(&mut rig);
     assert!(rig.query_by_label("Docker zählt noch …").is_none());
+}
+
+/// Hands over findings one lot after the other, whenever the test says so.
+fn in_lots(rig: &mut Rig, lots: Vec<Vec<Finding>>) -> std::sync::mpsc::Sender<()> {
+    let (go_on, wait) = std::sync::mpsc::channel::<()>();
+    let stream = Stream::start(&rig.ctx, move |_, found| {
+        for lot in lots {
+            lot.into_iter().for_each(|finding| found(crate::world::Found { finding, running: None }));
+            let _ = wait.recv();
+        }
+    });
+    app(rig).clean.begin(stream, false);
+    go_on
+}
+
+fn wait_for_lines(rig: &mut Rig, count: usize) {
+    let since = Instant::now();
+    while app(rig).clean.lines.len() < count {
+        assert!(since.elapsed() < Duration::from_secs(10), "the findings never come");
+        rig.run_steps(1);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    rig.run_steps(3);
+}
+
+/// Safe ones, each of a program of its own, and one that costs something.
+fn many_safe(count: usize) -> (Vec<Finding>, Finding) {
+    let all = cleaner_core::demo::findings();
+    let costs = all.iter().find(|finding| finding.risk == Risk::Costs).unwrap().clone();
+    let one = all.into_iter().find(|finding| finding.risk == Risk::Safe && !finding.fresh).unwrap();
+    let safe = |n: usize| {
+        let mut finding = one.clone();
+        (finding.id, finding.title) = (format!("own:test-{n}"), Text::same(format!("Probe {n}")));
+        finding.bytes = 1000 + n as u64;
+        finding
+    };
+    ((0..count).map(safe).collect(), costs)
+}
+
+/// More findings come in above the row under the pointer. It stays there until the pointer is gone, also in a list that
+/// is shorter than its place, and also at the end of the search.
+#[test]
+fn the_row_under_the_pointer_stays_where_it_is() {
+    for start in [2, 30] {
+        let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+        let (mut safe, costs) = many_safe(start + 9);
+        let (name, last) = (get(&costs.title).to_owned(), safe.split_off(start + 4));
+        let next = safe.split_off(start);
+        safe.push(costs);
+        let go_on = in_lots(&mut rig, vec![safe, next, last]);
+        app(&mut rig).clean.unfold();
+        wait_for_lines(&mut rig, start + 1);
+        if start == 30 {
+            rig.hover_at(egui::pos2(500.0, 400.0));
+            rig.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                source: egui::MouseWheelSource::Wheel,
+                delta: egui::vec2(0.0, -5000.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            });
+            rig.run_steps(10);
+        }
+        let place = |rig: &Rig| rig.get_by_role_and_label(Role::Row, &row_label(rig, &name)).rect();
+        let before = place(&rig);
+        rig.hover_at(before.center());
+        rig.run_steps(3);
+        for count in [start + 5, start + 10] {
+            go_on.send(()).unwrap();
+            wait_for_lines(&mut rig, count);
+            assert_eq!(place(&rig), before, "{start} and then {count}");
+        }
+        drop(go_on);
+        settle(&mut rig);
+        assert_eq!(place(&rig), before, "the search is over, the pointer still there");
+        rig.get_by_label("Suche fertig");
+        rig.get_by_label_contains("Sortiert wird, sobald die Maus die Liste verlässt.");
+        rig.hover_at(egui::pos2(5.0, 5.0));
+        settle(&mut rig);
+        assert!(rig.query_by_label("Suche fertig").is_none(), "said for long enough");
+        let label = |at: usize| rig.get_all_by_role(Role::Row).nth(at).unwrap().accesskit_node().label().unwrap();
+        let number = |at| label(at).split([' ', ',']).nth(1).unwrap().parse::<usize>().unwrap();
+        assert_eq!(number(0), number(1) + 1, "sorted, the largest first");
+        assert!(start == 30 || number(0) == start + 8, "and scrolled back to where it was: {}", label(0));
+    }
+}
+
+/// Between the press and the release of a button no row takes the place of the one that is meant.
+#[test]
+fn a_click_is_about_the_row_it_began_on() {
+    let mut rig = rig(Tab::Clean, [1060.0, 700.0]);
+    let (mut safe, costs) = many_safe(6);
+    let (name, id, next) = (get(&costs.title).to_owned(), costs.id.clone(), safe.split_off(2));
+    safe.push(costs);
+    let go_on = in_lots(&mut rig, vec![safe, next]);
+    app(&mut rig).clean.unfold();
+    wait_for_lines(&mut rig, 3);
+    let at = rig.get_by_role_and_label(Role::Row, &row_label(&rig, &name)).rect().center();
+    rig.hover_at(at);
+    rig.drag_at(at);
+    // not many pictures, otherwise it is held down for too long to be a click
+    rig.run_steps(1);
+    go_on.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    rig.run_steps(1);
+    assert_eq!(app(&mut rig).clean.lines.len(), 3, "they wait");
+    rig.drop_at(at);
+    rig.run_steps(1);
+    assert_eq!(app(&mut rig).clean.current().unwrap().finding.id, id);
+    wait_for_lines(&mut rig, 7);
+    drop(go_on);
+    settle(&mut rig);
+}
+
+/// While the search goes on it says so above the list, and the heads of the columns promise no order.
+#[test]
+fn a_running_search_is_seen_at_the_list() {
+    for size in [[760.0, 520.0], [1060.0, 700.0]] {
+        let mut rig = rig(Tab::Clean, size);
+        let head = |rig: &Rig| rig.get_by_role_and_label(Role::ColumnHeader, "Sortieren nach Größe").rect();
+        assert!(!rig.get_by_role_and_label(Role::ColumnHeader, "Sortieren nach Größe").accesskit_node().is_disabled());
+        let (safe, _) = many_safe(3);
+        search_for(&mut rig, safe, false);
+        let line = rig.get_by_label("Suche läuft noch").rect();
+        assert!(line.bottom() < head(&rig).top());
+        rig.get_by_label("3 Funde bisher. Es kommen noch Einträge dazu, sortiert wird am Ende.");
+        assert!(rig.get_by_role_and_label(Role::ColumnHeader, "Sortieren nach Größe").accesskit_node().is_disabled());
+        click(&mut rig, Role::Button, "Suche anhalten");
+        assert!(rig.query_by_label("Suche läuft noch").is_none());
+    }
 }
 
 /// What was found before knows nothing of the new site and would delete its cookies.
